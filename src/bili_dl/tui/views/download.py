@@ -37,7 +37,7 @@ from ..widgets.pills import PillGroup
 _MODE_OPTIONS: list[tuple[str, str]] = [
     ("视 + 音", MediaMode.ALL.value),
     ("仅视频", MediaMode.VIDEO.value),
-    ("仅音频 (无损)", MediaMode.AUDIO.value),
+    ("仅音频", MediaMode.AUDIO.value),
     ("仅字幕", MediaMode.SUBTITLE.value),
 ]
 

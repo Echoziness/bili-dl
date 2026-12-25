@@ -3,7 +3,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/banner-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/banner-light.svg">
-  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/banner-light.svg" alt="bili-dl — Cross-platform Bilibili media, lossless Hi-Res audio, subtitle & comment-tree toolkit" width="760">
+  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/banner-light.svg" alt="bili-dl — Cross-platform Bilibili media, subtitle, cover & comment-tree toolkit" width="760">
 </picture>
 
 <br>
@@ -58,8 +58,8 @@ Pass any Bilibili URL, BV/AV ID, `b23.tv` short link, or share text:
 
 ```bash
 bili-dl                                           # Launch borderless full-screen TUI (4 calibrated themes)
-bili-dl BV1Got26ZE5K                              # Download video + lossless audio with native MP4/M4A metadata tags
-bili-dl -a BV1Got26ZE5K                           # Extract lossless audio only (repairs 24-bit FLAC tail packets, preserves AAC delay)
+bili-dl BV1Got26ZE5K                              # Download video + audio with native MP4/M4A metadata tags
+bili-dl -a BV1Got26ZE5K                           # Extract audio only (stream copy without re-encoding)
 bili-dl -s --all-subs BV1Got26ZE5K                # Export all WBI-signed subtitle tracks as UTF-8 BOM + CRLF SRT
 bili-dl comments BV1Got26ZE5K --with-replies      # Export nested comment + reply tree JSON with rate-limit guardrails
 bili-dl --json info BV1Got26ZE5K                  # Machine-readable JSON / NDJSON output for scripts, CI & AI agents
@@ -78,7 +78,7 @@ Built on Clean Architecture with **AST-enforced zero UI dependencies** in the co
 ## Engineering Highlights
 
 - **Atomic Publish & PCDN Avoidance**: Invokes `yt_dlp.YoutubeDL` in-process with per-instance UPOS promotion (avoiding throttled PCDN/MCDN nodes with automatic single-shot fallback). Every output writes to a same-volume staging directory and publishes atomically — interruptions never corrupt existing files. Default `skip` conflict policy; `all` mode reuses existing local video to extract missing audio without re-downloading.
-- **Bit-Accurate Lossless Hi-Res Audio & Container Metadata**: Single-pass `-c:a copy -f mp4 -movflags +faststart` remuxing backed by a bounded pure-Python ISO BMFF parser that restores hidden 24-bit FLAC tail packets while preserving AAC encoder priming delay and video PTS. Embeds `title`, `artist`, `album`, `date`, `genre`, `description`, and `comment` natively without re-encoding (`--no-metadata` to opt out).
+- **Zero-Reencode Container Handling & Metadata**: Single-pass `-c copy -f mp4 -movflags +faststart` remuxing without transcoding, backed by a bounded pure-Python ISO BMFF parser that preserves AAC priming delay, handles E-AC-3, and restores FLAC tail packets when present in source streams. Embeds `title`, `artist`, `album`, `date`, `genre`, `description`, and `comment` natively (`--no-metadata` to opt out).
 - **Complete Comment Reply Trees, WBI Subtitles & Utilities**: Streams `schema_version: 2` JSON for main comments, specific reply threads, or full `--with-replies` trees (deduplicated, skips zero-reply roots, aborts immediately on HTTP 412 risk control). Includes WBI-signed multi-track subtitles, `info` metadata inspection, and cookie-less `cover` extraction.
 - **Isolated QR Auth & Privacy**: Pure QR login with a 4-step atomic daily renewal state machine stored in a single `0600` `session.json` (guarded by cross-process file locks). Injects cookies into `yt-dlp` purely in memory — zero plaintext Netscape files on disk. Short links, subtitle CDNs, and cover CDNs never receive cookies. Unified `httpx[socks]` transport supporting HTTP / HTTPS / SOCKS4 / SOCKS5 and explicit direct connections (`--proxy ""`).
 
@@ -144,7 +144,7 @@ with BiliClient(credential=cred, proxy="socks5://127.0.0.1:1080") as client:
 | Task | Command |
 | --- | --- |
 | Launch full-screen TUI | `bili-dl` (or `bili-dl tui`) |
-| Quick download (video + lossless audio) | `bili-dl URL` (alias for `bili-dl download URL`) |
+| Quick download (video + audio) | `bili-dl URL` (alias for `bili-dl download URL`) |
 | Video / Audio / Subtitles only | `bili-dl -v URL` / `bili-dl -a URL` / `bili-dl -s URL` |
 | Multi-part & quality / codec selection | `bili-dl download URL -p 1-3 --quality 1080p --vcodec hevc` |
 | Language preference or all subtitle tracks | `bili-dl -s URL --sub-lang zh-CN --sub-lang en-US` / `--all-subs` |

@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "bili-dl"
 dynamic = ["version"]
-description = "All-in-one Bilibili media, subtitle, cover & comment-tree toolkit: zero-UI Python SDK, NDJSON CLI, and full-screen Textual TUI with bundled FFmpeg and lossless Hi-Res audio handling."
+description = "All-in-one Bilibili media, subtitle, cover & comment-tree toolkit: zero-UI Python SDK, NDJSON CLI, and full-screen Textual TUI with bundled FFmpeg."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
@@ -20,8 +20,6 @@ keywords = [
     "ndjson",
     "yt-dlp",
     "ffmpeg",
-    "flac",
-    "hires-audio",
     "subtitles",
     "comments",
 ]

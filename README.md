@@ -3,7 +3,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/banner-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/banner-light.svg">
-  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/banner-light.svg" alt="bili-dl — Cross-platform Bilibili media, lossless Hi-Res audio, subtitle & comment-tree toolkit" width="760">
+  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/banner-light.svg" alt="bili-dl — Cross-platform Bilibili media, subtitle, cover & comment-tree toolkit" width="760">
 </picture>
 
 <br>
@@ -58,8 +58,8 @@ pip install bili-dl
 
 ```bash
 bili-dl                                           # 打开无边框全屏 TUI 工作台（暗色 / 灰调 / 亮色 / 透明 4 套主题）
-bili-dl BV1Got26ZE5K                              # 快捷下载视频 + 无损独立音频（默认自动写入标题/UP 主/简介等容器元数据）
-bili-dl -a BV1Got26ZE5K                           # 仅提取无损音频（24-bit Hi-Res FLAC 自动精修尾包，保留 AAC 编码延迟）
+bili-dl BV1Got26ZE5K                              # 快捷下载视频 + 独立音频（默认自动写入标题/UP 主/简介等容器元数据）
+bili-dl -a BV1Got26ZE5K                           # 仅提取音频（原流直出不二次转码，保留原轨编码）
 bili-dl -s --all-subs BV1Got26ZE5K                # WBI 签名导出全部字幕轨（UTF-8 BOM + CRLF SRT，播放器不乱码）
 bili-dl comments BV1Got26ZE5K --with-replies      # 导出主评论 + 完整楼中楼回复树 JSON（支持限流护栏与 412 风控中止）
 bili-dl --json info BV1Got26ZE5K                  # 机器可读 JSON / NDJSON 输出（适合脚本、CI、数据管道与 AI Agent）
@@ -78,7 +78,7 @@ bili-dl --json info BV1Got26ZE5K                  # 机器可读 JSON / NDJSON �
 ## 工程细节与护城河
 
 - **原子发布与 PCDN 规避**：进程内调用 `yt_dlp.YoutubeDL`，命中 PCDN / MCDN 节点时优先提权 B 站自带的商业 UPOS 备用签名链接（失败自动清理临时目录并回退原始节点一次）；全部写入先落同卷隔离临时目录，校验通过后原子替换，中断绝不写坏旧文件；默认 `skip` 防覆盖，`all` 模式下已有本地视频直接复用提取音频。
-- **无损 Hi-Res 音频与原生容器元数据**：全程单遍 `-c:a copy -f mp4 -movflags +faststart` 无损封装，内置有边界 ISO BMFF 盒解析，专为 24-bit Hi-Res FLAC 恢复被编辑列表隐藏的尾包，同时完整保留 E-AC-3 与 AAC 编码延迟；默认零重编码嵌入 `title` / `artist` / `album` / `date` / `genre` / `description` / `comment` 元数据（支持 `--no-metadata` 关闭）。
+- **原流重封装与容器元数据**：音视频与音频提取全程单遍 `-c copy -f mp4 -movflags +faststart` 不二次转码；内置有边界 ISO BMFF 盒解析，正确处理源站 AAC 编码延迟、E-AC-3 与 FLAC 尾包，并默认零重编码写入 `title` / `artist` / `album` / `date` / `genre` / `description` / `comment` 元数据（支持 `--no-metadata` 关闭）。
 - **评论完整回复树、WBI 字幕与工具箱**：支持主评论、指定楼中楼与 `--with-replies` 完整回复树流式原子导出（`schema_version: 2`，自动去重、跳过零回复、遇 412 风控立即中止）；字幕经 WBI 签名导出；内置 `info` 元数据解析与 `cover` 高清封面提取工具。
 - **隔离扫码会话与隐私安全**：纯扫码登录，凭证与四步原子每日自动续期状态统一保存在单一 `0600` 文件 `session.json`（跨进程锁保护）；`yt-dlp` 经内存 `CookieJar` 域隔离注入，磁盘不留明文 Netscape Cookie；短链、字幕 CDN 与封面 CDN 严格不携带 Cookie；统一基于 `httpx[socks]` 支持 HTTP / HTTPS / SOCKS4 / SOCKS5 与显式直连（`--proxy ""`）。
 
@@ -144,7 +144,7 @@ with BiliClient(credential=cred, proxy="socks5://127.0.0.1:1080") as client:
 | 场景 | 命令 |
 | --- | --- |
 | 打开全屏 TUI 工作台 | `bili-dl`（或 `bili-dl tui`） |
-| 快捷下载（视频 + 无损独立音频） | `bili-dl URL`（等同 `bili-dl download URL`） |
+| 快捷下载（视频 + 独立音频） | `bili-dl URL`（等同 `bili-dl download URL`） |
 | 仅视频 / 仅音频 / 仅字幕 | `bili-dl -v URL` / `bili-dl -a URL` / `bili-dl -s URL` |
 | 多 P 与画质 / 编码偏好 | `bili-dl download URL -p 1-3 --quality 1080p --vcodec hevc` |
 | 指定语言或全部字幕轨 | `bili-dl -s URL --sub-lang zh-CN --sub-lang en-US` / `--all-subs` |
