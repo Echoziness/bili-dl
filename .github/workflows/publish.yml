@@ -42,6 +42,8 @@ jobs:
           forbidden = {
               "tmp",
               "output",
+              "session.json",
+              ".session.lock",
               "auth_state.json",
               "cookies_all.txt",
               "cookies_bilibili.txt",

@@ -2,279 +2,124 @@
 
 [返回项目首页](../README.md)
 
-[安装与升级](#安装与升级) · [登录与会话](#登录与会话) · [交互界面](#交互界面) · [字幕](#字幕) · [评论与楼中楼](#评论与楼中楼) · [目录与配置](#目录与配置) · [隐私与文件安全](#隐私与文件安全) · [常见问题](#常见问题)
+[安装与升级](#安装与升级) · [登录与会话](#登录与会话) · [下载与命名](#下载与命名) · [字幕与评论](#字幕与评论) · [交互菜单](#交互菜单) · [配置与目录](#配置与目录) · [Python SDK](#python-sdk) · [常见问题](#常见问题)
 
 ## 安装与升级
 
-需要 Python 3.11+ 和 pipx：
+需要 Python 3.11+，推荐使用 pipx：
 
 ```bash
 pipx install bili-dl
 pipx upgrade bili-dl
 ```
 
-yt-dlp 和 imageio-ffmpeg 是项目依赖，pipx 安装时一起获取。yt-dlp 由同一 Python 环境启动；FFmpeg 默认使用 imageio-ffmpeg 随 wheel 提供的可执行文件，不要求系统 PATH 中另有这两个命令。工具更新由包管理器完成，bili-dl 不自行下载或替换程序。
-
-需要重新解析并安装全部依赖时，可运行 `pipx reinstall bili-dl`，重建它的隔离环境。使用普通虚拟环境时，可运行 `python -m pip install --upgrade --upgrade-strategy eager bili-dl`，同时更新满足项目约束的依赖。
-
-### 系统与架构
-
-imageio-ffmpeg 0.6 系列的内置程序支持如下平台；还需满足 Python 3.11+ 自身的系统要求：
-
-| 系统 | 架构 | 内置 FFmpeg |
-| --- | --- | --- |
-| Windows | x86-64、x86 32 位 | 提供；32 位构建版本较旧 |
-| macOS | Intel x86-64 | 提供；wheel 标记 macOS 10.9+ |
-| macOS | Apple Silicon ARM64 | 提供；macOS 11+ |
-| Linux | x86-64、ARM64 / aarch64 | 提供；manylinux2014 / glibc 2.17+ |
-
-Windows 原生 ARM64、Alpine / musl、32 位 ARM / Linux 没有对应的内置程序包。在这些平台安装源码包不会自动下载 FFmpeg，可安装系统 FFmpeg 并加入 PATH，或按下面方式指定可执行文件。字幕、评论、登录与账号状态不需要运行媒体工具。
-
-### 指定外部 FFmpeg
-
-查找顺序为 `IMAGEIO_FFMPEG_EXE` > 包内程序 > 当前环境的 Conda FFmpeg > 系统 PATH。找到的同一个程序用于 yt-dlp 合并和 bili-dl 的音频处理。指定路径不需要连同 ffprobe 一起提供。
-
-PowerShell：
-
-```powershell
-$env:IMAGEIO_FFMPEG_EXE = 'C:\tools\ffmpeg\bin\ffmpeg.exe'
-bili-dl
-```
-
-macOS / Linux：
-
-```bash
-IMAGEIO_FFMPEG_EXE=/usr/local/bin/ffmpeg bili-dl
-```
-
-填写可执行文件路径，不要把参数写进变量。显式指定的程序不存在、无法执行或版本检查超时，将报告 FFmpeg 不可用，不悄悄改用另一个程序；可修正路径或清除变量以恢复自动查找。
-
-媒体任务固定忽略独立 yt-dlp 的配置文件。请通过 bili-dl 的选项和 `config.toml` 配置下载，避免其他程序的后处理设置影响结果。
+`yt-dlp` 与平台内置 FFmpeg（经 `imageio-ffmpeg`）随依赖自动安装；Windows 原生 ARM64、Alpine/musl 等未提供内置二进制的平台可安装系统 FFmpeg 或通过 `IMAGEIO_FFMPEG_EXE` 指定可执行文件路径。
 
 ## 登录与会话
 
-### 扫码登录
-
 ```bash
-bili-dl login
-bili-dl login --url-only
-bili-dl --status
+bili-dl auth login              # 终端扫码登录（空间不足时自动仅展示确认网址）
+bili-dl auth login --url-only   # 仅输出确认网址
+bili-dl auth status             # 只读查看账号与续期状态
+bili-dl auth logout             # 清除本地 session.json
 ```
 
-`login` 建立独立的 B 站 Web 会话，不读取浏览器 Profile 或 Cookie。需要交互终端，无需 yt-dlp 或 ffmpeg。只有显式执行登录或在菜单中选择登录，才会等待扫码。
+扫码登录建立独立的 B 站 Web 会话，不读取浏览器配置或 Cookie。会话凭据与自动续期状态统一保存在受限权限（POSIX `0600`）的单一 `session.json` 文件中，由跨进程锁保护。下载前按 UTC 日至多检查一次服务端是否要求续期，仅在需要时自动刷新并确认旧凭证。
 
-二维码完整放得下时显示二维码，否则显示同一个确认网址。`--url-only` 跳过绘图，仍会等待手机确认并保存会话。网址通常约 180 秒内有效，在手机上打开后能否唤起 B 站 App 取决于设备与 App；电脑浏览器打开网址不等于完成授权。
-
-进入确认页后切换 App 账号，可能一直停在“已扫码未确认”。此时取消并重新运行 `login`，为新账号生成新的二维码。确认网址包含临时登录信息，只在自己控制的设备上打开。
-
-扫码成功后先用 B 站 `nav` 接口验证新会话，再原子替换 `cookies_bilibili.txt`。验证失败时保留原 Cookie。具备续期条件时，将续期凭证及会话指纹保存在同目录的 `auth_state.json`。
-
-### 导入已有 Cookie
-
-在浏览器中登录 B 站，导出 **Netscape 格式**的 Cookie 文本，将 `.txt` 文件放入[会话目录](#目录与配置)，文件名任意。下次任务会自动识别并提取 B 站条目，其他站点条目不进入输出文件。
-
-典型 Cookie 行由 Tab 分隔：
-
-```text
-# Netscape HTTP Cookie File
-.bilibili.com	TRUE	/	FALSE	0	SESSDATA	<session>
-.bilibili.com	TRUE	/	FALSE	0	bili_jct	<csrf>
-```
-
-可用 `--cookie-dir DIR` 指定另一会话目录。导入的会话可用于下载，但不一定具备自动续期所需的凭证。
-
-### 续期与状态
-
-下载前先验证 Cookie；每 UTC 日首次下载至多查询一次 B 站是否要求续期。只有服务端要求时才刷新。新 Cookie 验证、保存后再确认旧续期凭证；确认失败会保存待确认状态，下次下载前重试。
-
-续期凭证绑定当前 Cookie 的单向 SHA-256 指纹。导入或更换 Cookie 后不会误用另一会话的旧凭证。扫码落盘与续期事务使用跨进程锁；下载遇到锁竞争时跳过本次续期，继续使用已有有效 Cookie。
-
-网络或续期协议失败会保留当前有效会话并告警；会话被撤销后需重新登录。自动续期不保证永久登录。
-
-`--status` 只读查询登录账号、B 站当前是否要求续期、自动续期是否启用，不下载、不续期、不生成二维码，也不预测下次续期时间。
-
-## 交互界面
-
-运行 `bili-dl` 进入菜单；打开首页不需要登录、联网或安装外部下载器。
-
-| 操作 | 按键或方式 |
-| --- | --- |
-| 选择 / 确认 | 方向键 / Enter |
-| 取消当前操作并回首页 | Ctrl+C |
-| 首页退出 | Ctrl+C 或选择“退出” |
-| 查看超出当前页面的内容 | PgUp / PgDn |
-| 输入路径 | 支持补全，含空格的路径可直接输入 |
-
-终端缩放或改变窗口尺寸后，页面和输入框一起重排，保留已输入内容和选中项。信息页等待明确返回；导航切换当前页，显示所在位置。`TERM=dumb` 或 stderr 重定向时使用数字菜单，输入 `q` 返回；EOF 干净退出。
-
-执行前显示任务摘要，可临时调整目录、模式、代理等。任务中的调整仅作用于当前任务；首页设置作用于本次交互会话。主动导出才会新建 TOML，导出不覆盖已有文件、不保存代理认证信息。导出到默认 `config.toml` 时下次启动自动读取，其他位置用 `--config FILE` 指定。输入历史不持久保存。
-
-音视频下载保留预查询和 yt-dlp 原生进度；下载阶段停止界面刷新，将终端交给子进程。音视频流可能分别达到 100%，随后仍需合并、提取或整理容器。失败或有警告时保留原始下载诊断，直至离开结果页。批量任务可仅重试失败项。
-
-评论显示实际获取条数和页数，不用可能包含子回复的接口总数计算百分比。`--no-color` 或非空 `NO_COLOR` 禁用颜色。
-
-## 字幕
+## 下载与命名
 
 ```bash
-bili-dl -s "https://www.bilibili.com/video/BV1Got26ZE5K/"
-bili-dl -s "https://www.bilibili.com/video/BV1Got26ZE5K/?p=2" --output-dir ./subtitles
-bili-dl -s --batch-file urls.txt --output-dir ./subtitles
+bili-dl BV1Got26ZE5K                                # 快捷下载（视频 + 独立音频）
+bili-dl -v BV1Got26ZE5K                             # 仅视频（保留声音）
+bili-dl -a BV1Got26ZE5K                             # 仅音频（无损 faststart 容器）
+bili-dl download BV1Got26ZE5K -p 1-3 --quality 1080p
+bili-dl download BV1Got26ZE5K --vcodec hevc --acodec flac
+bili-dl download --batch urls.txt --overwrite
 ```
 
-交互菜单中选择下载后选择“字幕”，或用 `mode = "s"` 配置默认模式。字幕复用登录、续期、代理与视频输出目录，无需 yt-dlp 或 ffmpeg。
+- **统一安全命名**：默认单 P 为 `标题 [BVxxx].ext`，多 P 自动带 `pN`（如 `标题 [BVxxx] p2.mp4`），避免同标题或多分 P 互相覆盖；可用 `--template "{title} [{bvid}]/{title}"` 自定义相对路径模板。
+- **冲突保护与原子发布**：所有下载与后处理均在同卷隐藏临时目录中完成，校验通过后原子移动至目标目录；默认冲突策略为 `skip`（跳过已有非空文件），可通过 `--overwrite` 或 `--conflict rename` 调整。
+- **机器输出与退出码**：任意命令附加 `--json` 向 stdout 输出结构化 NDJSON 事件流与最终结果对象。退出码：`0` 成功/跳过、`1` 失败或部分完成、`2` 参数/配置错误、`3` 未登录或会话失效、`130` 用户取消。
 
-- 支持普通投稿 BV / AV 链接、裸 BV / AV 号和 `b23.tv` 短链；不支持番剧、课程链接。
-- 按接口顺序只取第一条轨道，不排序、不选择语言、不回退到后续轨道，不做语音识别。
-- `?p=N` 指定分 P，默认 P1。每句保留起止时间，精确到毫秒。
-- 输出名如 `标题 [BV…] p1.ai-zh.srt`。文件名清理跨平台非法字符，并截短过长标题。
-- SRT 在所有平台使用 **UTF-8 BOM + CRLF**。Python 读取时可用 `encoding="utf-8-sig"`。
-- 无字幕或请求失败时返回失败；完整写入后才替换旧文件。
-
-字幕 API 始终校验 TLS；短链与字幕 CDN 请求不携带登录 Cookie。`-k` 仅影响 yt-dlp。
-
-## 评论与楼中楼
+## 字幕与评论
 
 ```bash
-# 全部可获取的主评论，默认最新排序
+# 字幕（自动 WBI 签名，UTF-8 BOM + CRLF SRT）
+bili-dl -s BV1Got26ZE5K
+bili-dl -s BV1Got26ZE5K --sub-lang zh-CN --sub-lang en-US
+bili-dl -s BV1Got26ZE5K --all-subs -p all
+
+# 主评论、楼中楼与批量导出（原子流式 UTF-8 JSON, schema_version: 2）
 bili-dl comments BV1Got26ZE5K
-
-# 热门排序，最多 100 条主评论
 bili-dl comments BV1Got26ZE5K --sort hot --limit 100
-
-# 一条主评论及其回复，最多 50 条，包含主评论本身
-bili-dl replies BV1cSec6tEux 317745878352 --limit 50
-
-# 保留原始字段
-bili-dl comments BV1Got26ZE5K --full
+bili-dl comments BV1Got26ZE5K --root 317745878352 --limit 50
+bili-dl comments --batch urls.txt --full
 ```
 
-两种命令均支持普通视频链接、裸 BV / AV 号及 `b23.tv`，复用登录、续期和代理，不调用 yt-dlp / ffmpeg。`ROOT_ID` 来自主评论导出 JSON 的 `comments` 数组中主评论的 `rpid_str`。
+- 字幕 CDN 与 `b23.tv` 短链解析绝不携带登录 Cookie；默认取首条可用轨道，支持按语言优先级匹配或 `--all-subs`。
+- 评论默认导出阅读友好的精简字段（`--full` 保留原始字段，两种模式均去掉嵌套回复预览）；仅在接口明确结束或楼中楼返回空页时 `result.complete` 才为 `true`。失败或 Ctrl+C 保留已有旧文件。
 
-### 范围与排序
+## 交互菜单
 
-主评论默认 `newest`，置顶优先并计入上限；`hot` 使用服务端热门顺序。`--limit N` 为正整数，限制去重后的记录数；楼中楼包含根评论，因此 `--limit 50` 至多保存主评论及 49 条回复。
+直接运行 `bili-dl`（或 `bili-dl tui`）打开轻量引导菜单，覆盖下载、评论/楼中楼、批量任务（支持仅重试失败项）、扫码登录与账号状态、会话设置及安全配置导出。下载与评论过程中实时展示 Rich 进度条，按 Ctrl+C 立即取消并返回首页；在 `TERM=dumb` 或非增强终端下自动降级为数字菜单。
 
-“全部”表示本次运行当前账号可枚举的内容，不保证与网页总数一致。B 站主评论总数可能包含子回复，删除、审核和下载期间新增也会影响数字。
+## 配置与目录
 
-热门页可能返回相同 offset 却继续推进内容，因此同一会话串行获取，不能只靠 offset 恢复。热门传输失败时停止，避免重放已推进的请求而漏页。最新排序和楼中楼数字页对暂态网络、429、5xx 做有限重试；每页 WBI 签名被拒绝时至多重新获取一次密钥。
-
-### 文件与字段
-
-输出为 UTF-8 JSON（`schema_version: 2`），包含视频元数据、请求、评论数组和最终结果；每条评论在文件中独占一行。
-
-| 输出 | 文件名示例 |
-| --- | --- |
-| 最新主评论 | `标题 [BV…].comments.json` |
-| 热门主评论 | `标题 [BV…].comments.hot.json` |
-| 楼中楼 | `标题 [BV…].comment-ROOT_ID.json` |
-
-默认保留便于阅读与处理的字段：
-
-- `rpid_str`、`root_str`、`parent_str`：字符串 ID，避免大整数精度损失。
-- `ctime`、`time`：时间戳及本地时区可读时间。
-- `like`、`rcount`：点赞和回复数。
-- 作者 `mid`、`uname`、可用时的等级与认证信息。
-- 正文、图片网址，以及可用时的 `up_liked`、`location`、`pinned`。
-
-`--full` 保留原始评论对象；两种模式都去掉内嵌 `replies` 预览，避免已保存条数与上限语义冲突。头像、装扮等协议展示数据在默认模式中不保存。处理结果可通过 `request.fields` 的 `lean` / `full` 区分。
-
-### 完整性与中断
-
-只有主评论 API 明确结束或楼中楼返回空页时，`result.complete` 才为真。短页、数量达到服务端 count 都不单独证明完成。到达上限时为 `stopped_reason = "limit"`、`complete = false`。文件还记录任务起止时间和首次、末次接口总数，便于理解实时快照。
-
-完整写入后才原子替换旧文件。失败或 Ctrl+C 保留旧文件并丢弃本次临时数据；命令行 Ctrl+C 返回 130。当前不支持续传。
-
-## 目录与配置
-
-以下路径保留符号占位，不展开当前机器用户名。
-
-| 系统 | 配置与会话 | 视频 / 字幕 / 评论 | 音频 |
-| --- | --- | --- | --- |
-| Windows | `%APPDATA%\bili-dl` | `%USERPROFILE%\Videos\bilibili_videos` | `%USERPROFILE%\Music\bilibili_audio` |
-| macOS | `~/Library/Application Support/bili-dl` | `~/Movies/bilibili_videos` | `~/Music/bilibili_audio` |
-| Linux | `$XDG_CONFIG_HOME/bili-dl` | `$XDG_DOWNLOAD_DIR/bilibili_videos` | `$XDG_DOWNLOAD_DIR/bilibili_audio` |
-
-Linux 未设置 `XDG_CONFIG_HOME` 时使用 `~/.config`，未设置 `XDG_DOWNLOAD_DIR` 时使用 `~/Downloads`。当前读取环境变量，不读取 `user-dirs.dirs`；会话文件与配置放在同一目录。Windows 不查询重定向的 Known Folders，重定向目录请显式指定。
-
-### 默认配置
-
-在配置目录自行创建 `config.toml`，或通过交互菜单导出。所有字段可选：
+跨平台目录通过 `platformdirs` 自动适配（尊重 Windows 迁盘的库目录与 Linux XDG `user-dirs.dirs`）。运行 `bili-dl config path` 查看本机路径，`bili-dl config init` 生成默认 `config.toml`（默认不覆盖已有文件）：
 
 ```toml
-mode = "a"                      # all / v / a / s
-proxy = ""                      # 明确直连；未配置时读取环境代理
-insecure = false                 # 仅影响 yt-dlp 的证书校验
-video_dir = "./downloads/video"  # 同时保存字幕和评论
-audio_dir = "./downloads/audio"
-cookie_dir = "./session"
+version = 1
+
+[paths]
+output_dir = "~/Videos/bilibili_videos"
+audio_dir = "~/Music/bilibili_audio"
+# session_dir = "~/.config/bili-dl"
+
+[network]
+proxy = ""          # 空串显式直连；省略时读取环境代理；支持 http/https/socks4/socks5
+insecure = false    # 仅影响 yt-dlp；认证与内容 API 始终校验 TLS
+timeout = 15
+
+[download]
+mode = "all"        # all | video | audio | subtitle
+conflict = "skip"   # skip | overwrite | rename
+quality = "best"    # best | 4k | 1080p | 720p
+vcodec = "any"      # any | avc | hevc | av1
+acodec = "any"      # any | flac | aac
+
+[subtitles]
+languages = []
+
+[comments]
+sort = "newest"     # newest | hot
+fields = "lean"     # lean | full
 ```
 
-相对路径以执行命令时的工作目录为基准；Windows 路径可用正斜杠，或用 TOML 单引号字符串保留反斜杠。手写配置路径不会自动展开 `~` 或环境变量，请填写实际路径。交互路径输入支持展开 `~` 和环境变量。
+配置文件、命令行与交互输入中的路径均统一展开 `~` 与环境变量。代理优先级为 `命令行 --proxy > config.toml > HTTPS_PROXY / https_proxy / HTTP_PROXY / http_proxy > 直连`。
 
-命令行参数覆盖配置，未配置项使用内置默认值。代理按以下顺序解析一次，并显式传给下载及 B 站 API：
+## Python SDK
 
-```text
---proxy > config.toml 的 proxy > HTTPS_PROXY > https_proxy > HTTP_PROXY > http_proxy > 直连
+```python
+from bili_dl import BiliClient, CancelToken, Credential, MediaMode, MediaRequest
+
+cancel = CancelToken()
+with BiliClient(credential=Credential(sessdata="...", bili_jct="...")) as client:
+    result = client.download_media(
+        "BV1Got26ZE5K",
+        MediaRequest(mode=MediaMode.ALL),
+        on_event=lambda ev: print(ev.to_dict()),
+        cancel=cancel,
+    )
 ```
 
-空字符串是明确禁用环境代理。程序不发现、测试或管理代理。`-k/--insecure` 只跳过 yt-dlp 的 TLS 校验，登录、续期、字幕和评论 API 始终使用默认校验。
-
-### 自定义位置
-
-```bash
-bili-dl -a URL --audio-dir ./audio
-bili-dl comments BV1Got26ZE5K --output-dir ./comments
-bili-dl login --config my.toml
-bili-dl --config my.toml --status
-```
-
-子命令选项放在子命令之后。`--cookie-dir` 仅改变会话目录，不移动配置文件；配置位置由 `--config FILE` 指定。`login`、状态查询与下载共用同一份配置解析规则。
-
-### 批量文件
-
-```text
-# 每行一个链接，UTF-8
-https://www.bilibili.com/video/BV1Got26ZE5K/
-https://www.bilibili.com/video/BV1cSec6tEux/
-```
-
-```bash
-bili-dl --batch-file urls.txt
-bili-dl -s --batch-file urls.txt --output-dir ./subtitles
-```
-
-忽略空行和以 `#` 开头的行，按当前模式顺序执行，不并发。命令行全部成功返回 0，任一失败返回 1。
-
-## 隐私与文件安全
-
-- Cookie 导入仅提取 B 站条目，其他站点条目不保存或外发。导入替换已有输出前会尝试备份原 Cookie。
-- 扫码、会话校验与续期只经 B 站相关接口，不读取浏览器资料，无遥测。音视频由 yt-dlp 访问输入链接及其下载地址；字幕和评论使用 B 站内容 / CDN 接口。
-- `cookies_bilibili.txt` 是登录凭证；`auth_state.json` 含续期凭证、会话指纹，必要时还含等待确认的旧凭证。不要公开分享这些文件。
-- 续期状态及临时文件在 POSIX 上使用 `0600`；项目忽略 Cookie、续期状态和锁文件。`.auth_state.lock` 不含凭证，用于协调会话事务。
-- 交互配置导出不保存代理认证信息，不覆盖现有 TOML；下载结果、配置导出和会话文件各自遵循相应写入规则。
+`BiliClient` 零 UI 依赖、无全局状态，可在异步 TUI/GUI 的工作线程中安全运行并通过 `CancelToken` 与 `EventSink` 与界面层通信。
 
 ## 常见问题
 
+### Windows 受控文件夹访问（CFA）拦截 FFmpeg
+
+开启 Windows Defender「受控文件夹访问」时，未获放行的 FFmpeg 可能无法写入视频或音乐库，表现为 `No such file or directory` 或 `Bad file descriptor`。请在 **Windows 安全中心 → 勒索软件防护 → 受控文件夹访问 → 允许应用** 中放行 `imageio-ffmpeg` 安装目录内的 FFmpeg 程序（或外部指定的 FFmpeg）。
+
 ### Hi-Res / 杜比与音频编码
 
-音频模式自动选择账号当前可获取的最佳 M4A 音轨，没有手动指定 Dolby / Hi-Res 的选项。`.m4a` 是容器扩展名，内容可能是 AAC、FLAC 或 E-AC-3，不能只根据文件名或视频标题判断实际编码。整理与提取保持原编码，不重编码或自动降级为普通 AAC；播放高规格音频还需播放器支持对应编码。
-
-### Windows 下载成功，提取音频却失败
-
-如果开启 Windows Defender“受控文件夹访问”，未获允许的 ffmpeg 可能无法写入视频或音乐库，错误可能表现为 `No such file or directory` 或 `Bad file descriptor`。
-
-确认拦截后，在 **Windows 安全中心 → 病毒和威胁防护 → 勒索软件防护 → 受控文件夹访问 → 允许应用** 中添加需要的可执行文件。默认 FFmpeg 位于 pipx 环境的 `site-packages/imageio_ffmpeg/binaries/` 中；用 `pipx runpip bili-dl show imageio-ffmpeg` 查看安装位置，再在 `binaries` 中找到程序。使用外部 FFmpeg 时放行实际指定的程序；升级后路径变化时需重新检查。
-
-### 进度已到 100%，为什么还在工作
-
-yt-dlp 可能分别下载音频和视频，之后还需合并、提取音频或整理容器。单条流的 100% 不代表整个任务结束，以最终结果页或命令退出为准。
-
-### 能否下载整个合集或跳过已有文件
-
-媒体下载固定使用 `--no-playlist`，不自动遍历合集、收藏夹或多分 P；请分别提供各分 P 链接或写入批量文件。当前没有已完成文件跳过或续传的产品选项；重新运行时可能下载或替换已有产物，请按目录安排保留需要的版本。
-
-旧式分段 FLV 可能把单个链接展开为多个输出目标。此类任务会在预查询后停止，不开始下载；批量文件中的其他链接仍按顺序处理。
-
-### 如何报告问题
-
-附上版本（`bili-dl -V`）、操作系统、所执行命令及错误信息，前往 [Issues](https://github.com/Echoziness/bili-dl/issues)。分享前去掉 Cookie、续期凭证、带账号密码的代理地址和个人路径。
+音频提取与整理全程 `-c:a copy` 无损重封装为标准 MP4 容器（保留原 FLAC / E-AC-3 / AAC 编码、采样率与位深），不转码降级；播放高规格音频需要播放器支持对应编码。

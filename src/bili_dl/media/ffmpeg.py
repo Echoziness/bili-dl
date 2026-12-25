@@ -1,0 +1,296 @@
+"""FFmpeg discovery and lossless container remux / single-pass audio extraction.
+
+Preserves all original codecs, sample rates, bit depths, and channel layouts:
+- Explicitly passes ``-f mp4`` so ``.m4a`` never selects the restricted iPod muxer
+  that rejects Bilibili Hi-Res FLAC and E-AC-3 tracks.
+- Disables MP4 edit lists (``-use_editlist 0``) strictly for ``fLaC`` tracks via
+  structured ISO BMFF inspection, keeping AAC priming delay handling intact.
+- Restores FLAC tail packets hidden by merger edit lists in MP4 videos using
+  ``-ignore_editlist 1`` + ``-movflags +faststart+negative_cts_offsets``.
+- Performs audio extraction in a single atomic pass with ``+faststart``.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import shutil
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+from typing import Optional
+
+from ..core.errors import PostProcessError
+from . import isobmff
+
+REPAIR_MIN_SIZE_RATIO = 0.5
+
+
+def find_ffmpeg() -> Optional[str]:
+    """Resolve explicit ``IMAGEIO_FFMPEG_EXE``, bundled binary, Conda, or PATH.
+
+    An explicit environment override is strictly validated via ``-version`` and
+    never silently replaced with another executable when invalid.
+    """
+    override = os.environ.get("IMAGEIO_FFMPEG_EXE")
+    if override:
+        executable = shutil.which(override)
+        if not executable:
+            return None
+        try:
+            result = subprocess.run(
+                [executable, "-version"],
+                capture_output=True,
+                timeout=5,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return executable if result.returncode == 0 else None
+
+    try:
+        from imageio_ffmpeg import get_ffmpeg_exe
+
+        candidate: str = get_ffmpeg_exe()
+    except (ImportError, RuntimeError):
+        return None
+    return shutil.which(candidate)
+
+
+def _run_ffmpeg(args: list[str]) -> tuple[int, str]:
+    """Run FFmpeg with UTF-8 diagnostic decoding (safe on Windows CP936 Unicode paths)."""
+    try:
+        result = subprocess.run(
+            args,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except OSError as exc:
+        return 1, str(exc)
+    return result.returncode, result.stderr.strip()
+
+
+def _stderr_detail(stderr: str) -> str:
+    if not stderr:
+        return ""
+    lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+    return f": {lines[-1]}" if lines else ""
+
+
+def _audio_muxer_args(source: Path) -> list[str]:
+    args = ["-f", "mp4"]
+    if isobmff.has_flac_sample_entry(source):
+        args.extend(["-use_editlist", "0"])
+    return args
+
+
+def _cfa_enabled() -> bool:
+    """Best-effort Windows Controlled Folder Access registry check."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg
+
+        key = winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Windows Defender\Windows Defender Exploit Guard"
+            r"\Controlled Folder Access",
+        )
+        try:
+            value, _ = winreg.QueryValueEx(key, "EnableControlledFolderAccess")
+            return int(value) == 1
+        finally:
+            winreg.CloseKey(key)
+    except OSError:
+        return False
+
+
+def _cfa_hint(path: Path) -> Optional[str]:
+    """Return a targeted hint when Windows Defender CFA plausibly blocked writing."""
+    if sys.platform != "win32":
+        return None
+    parent = path.parent
+    if not parent.exists() or not os.access(parent, os.W_OK):
+        return None
+    if not _cfa_enabled():
+        return None
+    return (
+        "目标目录存在且可写，但文件未能创建——可能被 Windows 受控文件夹访问（CFA）拦截；"
+        "请将当前 ffmpeg 加入白名单（详见 docs/usage.md 常见问题）。"
+    )
+
+
+def _format_failure(prefix: str, stderr: str, target_path: Path) -> str:
+    detail = _stderr_detail(stderr)
+    hint = _cfa_hint(target_path)
+    base = f"{prefix}{detail}"
+    return f"{base}；{hint}" if hint else base
+
+
+def repair_audio_container(source: Path, ffmpeg_bin: str, *, dest: Optional[Path] = None) -> Path:
+    """Lossless zero-copy remux to a faststart ISOM container.
+
+    If *dest* is omitted, atomically replaces *source* via a sibling temporary file.
+    On failure, raises :class:`PostProcessError` and preserves *source*.
+    """
+    if not source.exists():
+        raise PostProcessError(f"待整理的音频文件不存在：{source}")
+
+    in_place = dest is None
+    output = (
+        source.with_name(f"._remux_{source.stem}_{uuid.uuid4().hex[:8]}.m4a") if in_place else dest
+    )
+    assert output is not None
+
+    try:
+        output.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise PostProcessError(f"无法创建音频输出目录：{exc}") from exc
+
+    try:
+        rc, stderr = _run_ffmpeg(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                str(source),
+                "-map",
+                "0:a",
+                "-c:a",
+                "copy",
+                "-map_metadata",
+                "0",
+                "-movflags",
+                "+faststart",
+                *_audio_muxer_args(source),
+                str(output),
+            ]
+        )
+        if rc != 0 or not output.exists():
+            raise PostProcessError(_format_failure("音频容器整理失败", stderr, output))
+
+        orig_size = source.stat().st_size
+        new_size = output.stat().st_size
+        if new_size <= orig_size * REPAIR_MIN_SIZE_RATIO:
+            raise PostProcessError("音频容器整理输出异常截断，已保留原文件")
+
+        if in_place:
+            os.replace(output, source)
+            return source
+        return output
+    except PostProcessError:
+        with contextlib.suppress(OSError):
+            output.unlink(missing_ok=True)
+        raise
+    except OSError as exc:
+        with contextlib.suppress(OSError):
+            output.unlink(missing_ok=True)
+        raise PostProcessError(f"音频容器整理写入失败：{exc}") from exc
+
+
+def extract_audio_single_pass(video_path: Path, output_path: Path, ffmpeg_bin: str) -> Path:
+    """Extract the primary audio stream into a faststart MP4/M4A in a single FFmpeg pass."""
+    if not video_path.exists():
+        raise PostProcessError(f"待提取音频的视频文件不存在：{video_path}")
+
+    temp_path = output_path.with_name(f"._extract_{output_path.stem}_{uuid.uuid4().hex[:8]}.m4a")
+    try:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise PostProcessError(f"无法创建音频输出目录：{exc}") from exc
+
+    try:
+        rc, stderr = _run_ffmpeg(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                str(video_path),
+                "-map",
+                "0:a:0?",
+                "-vn",
+                "-c:a",
+                "copy",
+                "-map_metadata",
+                "0",
+                "-movflags",
+                "+faststart",
+                *_audio_muxer_args(video_path),
+                str(temp_path),
+            ]
+        )
+        if rc != 0 or not temp_path.exists() or temp_path.stat().st_size == 0:
+            raise PostProcessError(_format_failure("独立音频提取失败", stderr, output_path))
+        os.replace(temp_path, output_path)
+        return output_path
+    except PostProcessError:
+        with contextlib.suppress(OSError):
+            temp_path.unlink(missing_ok=True)
+        raise
+    except OSError as exc:
+        with contextlib.suppress(OSError):
+            temp_path.unlink(missing_ok=True)
+        raise PostProcessError(f"独立音频提取写入失败：{exc}") from exc
+
+
+def repair_flac_video_container(video_path: Path, ffmpeg_bin: str) -> bool:
+    """Restore FLAC tail packets hidden by merger MP4 edit lists, preserving video PTS.
+
+    Returns ``True`` if a FLAC video container was remuxed, ``False`` if *video_path*
+    contains no FLAC track (ordinary AAC videos are untouched).
+    """
+    if not isobmff.has_flac_sample_entry(video_path):
+        return False
+
+    temporary = video_path.with_name(f"._flacfix_{video_path.stem}_{uuid.uuid4().hex[:8]}.mp4")
+    try:
+        rc, stderr = _run_ffmpeg(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-ignore_editlist",
+                "1",
+                "-i",
+                str(video_path),
+                "-map",
+                "0",
+                "-c",
+                "copy",
+                "-map_metadata",
+                "0",
+                "-movflags",
+                "+faststart+negative_cts_offsets",
+                "-f",
+                "mp4",
+                "-use_editlist",
+                "0",
+                str(temporary),
+            ]
+        )
+        if rc != 0 or not temporary.exists():
+            raise PostProcessError(
+                _format_failure("视频内 FLAC 音轨容器整理失败", stderr, video_path)
+            )
+        if temporary.stat().st_size <= video_path.stat().st_size * REPAIR_MIN_SIZE_RATIO:
+            raise PostProcessError("视频内 FLAC 音轨容器整理输出异常截断，已保留原视频")
+        os.replace(temporary, video_path)
+        return True
+    except PostProcessError:
+        with contextlib.suppress(OSError):
+            temporary.unlink(missing_ok=True)
+        raise
+    except OSError as exc:
+        with contextlib.suppress(OSError):
+            temporary.unlink(missing_ok=True)
+        raise PostProcessError(f"视频内 FLAC 音轨容器整理写入失败：{exc}") from exc

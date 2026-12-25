@@ -1,0 +1,338 @@
+"""Public SDK facade: BiliClient orchestrates auth, media, subtitles, comments, and batches."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from types import TracebackType
+from typing import Optional
+
+import httpx
+
+from .auth.credential import Credential
+from .auth.qr import QrSession
+from .auth.service import AuthService, AuthStatus, LoginResult
+from .auth.store import FileSessionStore, MemorySessionStore, SessionSnapshot, SessionStore
+from .content.comments import CommentService
+from .content.subtitles import SubtitleService, SubtitleTrack
+from .core.config import AppConfig, load_config
+from .core.errors import BiliError, CancelledError
+from .core.events import CancelToken, EventSink, WarningEvent, emit_event
+from .core.http import BiliHttpClient
+from .core.models import (
+    BatchResult,
+    CommentRequest,
+    MediaMode,
+    MediaRequest,
+    SubtitleRequest,
+    TaskResult,
+    TaskStatus,
+)
+from .core.paths import default_config_file
+from .core.wbi import WbiSigner
+from .media.service import MediaService
+from .targets.resolver import PageMeta, VideoMeta, resolve_video_meta
+
+
+class BiliClient:
+    """Thread-friendly, zero-UI SDK facade shared by CLI, TUI, GUI, and third-party callers."""
+
+    def __init__(
+        self,
+        *,
+        config: Optional[AppConfig] = None,
+        credential: Optional[Credential] = None,
+        session_store: Optional[SessionStore] = None,
+        proxy: Optional[str] = None,
+        session_dir: Optional[Path] = None,
+        ffmpeg_bin: Optional[str] = None,
+        transport: Optional[httpx.BaseTransport] = None,
+        page_delay: Optional[float] = None,
+    ) -> None:
+        self.config = config or AppConfig()
+        self.proxy = self.config.resolved_proxy(proxy)
+        self._transport = transport
+
+        if session_store is not None:
+            self.session_store: SessionStore = session_store
+        elif credential is not None:
+            self.session_store = MemorySessionStore(SessionSnapshot(credential=credential))
+        else:
+            self.session_store = FileSessionStore(self.config.resolved_session_dir(session_dir))
+
+        self.auth = AuthService(self.session_store, proxy=self.proxy, transport=transport)
+        self.media = MediaService(self.config, proxy=self.proxy, ffmpeg_bin=ffmpeg_bin)
+        self.subtitles = SubtitleService(self.config)
+        self.comments = (
+            CommentService(self.config)
+            if page_delay is None
+            else CommentService(self.config, page_delay=page_delay)
+        )
+
+        self._http: Optional[BiliHttpClient] = None
+        self._http_fingerprint: Optional[str] = None
+        self._wbi: Optional[WbiSigner] = None
+
+    @classmethod
+    def from_default_config(
+        cls,
+        *,
+        config_path: Optional[Path] = None,
+        proxy: Optional[str] = None,
+        session_dir: Optional[Path] = None,
+        ffmpeg_bin: Optional[str] = None,
+    ) -> BiliClient:
+        cfg = load_config(config_path or default_config_file())
+        return cls(
+            config=cfg,
+            proxy=proxy,
+            session_dir=session_dir,
+            ffmpeg_bin=ffmpeg_bin,
+        )
+
+    def close(self) -> None:
+        if self._http is not None:
+            self._http.close()
+            self._http = None
+            self._http_fingerprint = None
+            self._wbi = None
+
+    def __enter__(self) -> BiliClient:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: Optional[type[BaseException]],
+        exc: Optional[BaseException],
+        tb: Optional[TracebackType],
+    ) -> None:
+        self.close()
+
+    def _ensure_http(
+        self,
+        *,
+        on_event: Optional[EventSink] = None,
+        credential: Optional[Credential] = None,
+    ) -> tuple[Credential, BiliHttpClient, WbiSigner]:
+        if credential is None:
+            credential = self.auth.ensure_session(
+                on_warning=lambda warn: emit_event(
+                    on_event, WarningEvent(task_id="auth", code=warn.code, message=warn.message)
+                )
+            )
+        if self._http is None or self._http_fingerprint != credential.fingerprint:
+            if self._http is not None:
+                self._http.close()
+            self._http = BiliHttpClient(
+                proxy=self.proxy,
+                timeout=self.config.network.timeout,
+                cookies=credential.to_httpx_cookies(),
+                transport=self._transport,
+            )
+            self._http_fingerprint = credential.fingerprint
+            self._wbi = WbiSigner(self._http)
+        assert self._wbi is not None
+        return credential, self._http, self._wbi
+
+    # ── Authentication ────────────────────────────────────────────────────
+
+    def auth_status(self) -> AuthStatus:
+        return self.auth.status()
+
+    def login_qr(
+        self,
+        *,
+        on_session: Callable[[QrSession], None],
+        on_scanned: Optional[Callable[[], None]] = None,
+        cancel: Optional[CancelToken] = None,
+    ) -> LoginResult:
+        result = self.auth.login_qr(
+            on_session=on_session,
+            on_scanned=on_scanned,
+            cancel=cancel,
+        )
+        # Drop cached HTTP session so subsequent calls pick up the newly logged-in credential.
+        self.close()
+        return result
+
+    def logout(self) -> None:
+        self.auth.logout()
+        self.close()
+
+    # ── Metadata & Discovery ──────────────────────────────────────────────
+
+    def resolve_video(self, target: str, *, parts: Optional[str] = None) -> VideoMeta:
+        _cred, http, _wbi = self._ensure_http()
+        return resolve_video_meta(http, target, parts=parts)
+
+    def list_subtitles(
+        self, target: str, *, parts: Optional[str] = None
+    ) -> list[tuple[PageMeta, tuple[SubtitleTrack, ...]]]:
+        _cred, http, wbi = self._ensure_http()
+        return self.subtitles.list_tracks(http, wbi, target, parts=parts)
+
+    # ── Downloads ─────────────────────────────────────────────────────────
+
+    def download_media(
+        self,
+        target: str,
+        request: Optional[MediaRequest] = None,
+        *,
+        on_event: Optional[EventSink] = None,
+        cancel: Optional[CancelToken] = None,
+    ) -> TaskResult:
+        req = request or MediaRequest(
+            mode=self.config.download.mode,
+            conflict=self.config.download.conflict,
+            quality=self.config.download.quality,
+            vcodec=self.config.download.vcodec,
+            acodec=self.config.download.acodec,
+            filename_template=self.config.download.filename_template,
+        )
+        if req.mode == MediaMode.SUBTITLE:
+            return self.download_subtitles(
+                target,
+                SubtitleRequest(
+                    output_dir=req.output_dir,
+                    languages=self.config.subtitles.languages,
+                    conflict=req.conflict,
+                    filename_template=req.filename_template,
+                    parts=req.parts,
+                ),
+                on_event=on_event,
+                cancel=cancel,
+            )
+
+        try:
+            cred, http, _wbi = self._ensure_http(on_event=on_event)
+        except BiliError as exc:
+            return TaskResult(target=target, status=TaskStatus.FAILED, error=exc.to_info())
+
+        return self.media.download(
+            target,
+            req,
+            credential=cred,
+            http=http,
+            on_event=on_event,
+            cancel=cancel,
+        )
+
+    def download_subtitles(
+        self,
+        target: str,
+        request: Optional[SubtitleRequest] = None,
+        *,
+        on_event: Optional[EventSink] = None,
+        cancel: Optional[CancelToken] = None,
+    ) -> TaskResult:
+        req = request or SubtitleRequest(
+            languages=self.config.subtitles.languages,
+            conflict=self.config.download.conflict,
+            filename_template=self.config.download.filename_template,
+        )
+        try:
+            _cred, http, wbi = self._ensure_http(on_event=on_event)
+        except BiliError as exc:
+            return TaskResult(target=target, status=TaskStatus.FAILED, error=exc.to_info())
+        return self.subtitles.download(http, wbi, target, req, on_event=on_event, cancel=cancel)
+
+    def download_comments(
+        self,
+        target: str,
+        request: Optional[CommentRequest] = None,
+        *,
+        on_event: Optional[EventSink] = None,
+        cancel: Optional[CancelToken] = None,
+    ) -> TaskResult:
+        req = request or CommentRequest(
+            sort=self.config.comments.sort,
+            fields=self.config.comments.fields,
+            conflict=self.config.download.conflict,
+            filename_template=self.config.download.filename_template,
+        )
+        try:
+            _cred, http, wbi = self._ensure_http(on_event=on_event)
+        except BiliError as exc:
+            return TaskResult(target=target, status=TaskStatus.FAILED, error=exc.to_info())
+        return self.comments.download(http, wbi, target, req, on_event=on_event, cancel=cancel)
+
+    def download_batch(
+        self,
+        targets: Sequence[str],
+        *,
+        media_request: Optional[MediaRequest] = None,
+        subtitle_request: Optional[SubtitleRequest] = None,
+        comment_request: Optional[CommentRequest] = None,
+        on_event: Optional[EventSink] = None,
+        cancel: Optional[CancelToken] = None,
+    ) -> BatchResult:
+        """Sequentially process multiple targets with single upfront auth verification."""
+        if not targets:
+            return BatchResult(items=())
+
+        try:
+            cred, http, wbi = self._ensure_http(on_event=on_event)
+        except BiliError as exc:
+            err = exc.to_info()
+            return BatchResult(
+                items=tuple(
+                    TaskResult(target=t, status=TaskStatus.FAILED, error=err) for t in targets
+                )
+            )
+
+        results: list[TaskResult] = []
+        for target in targets:
+            if cancel is not None and cancel.is_cancelled:
+                results.append(
+                    TaskResult(
+                        target=target,
+                        status=TaskStatus.CANCELLED,
+                        error=CancelledError().to_info(),
+                    )
+                )
+                continue
+            if comment_request is not None:
+                res = self.comments.download(
+                    http, wbi, target, comment_request, on_event=on_event, cancel=cancel
+                )
+            elif subtitle_request is not None:
+                res = self.subtitles.download(
+                    http, wbi, target, subtitle_request, on_event=on_event, cancel=cancel
+                )
+            else:
+                req = media_request or MediaRequest(
+                    mode=self.config.download.mode,
+                    conflict=self.config.download.conflict,
+                    quality=self.config.download.quality,
+                    vcodec=self.config.download.vcodec,
+                    acodec=self.config.download.acodec,
+                    filename_template=self.config.download.filename_template,
+                )
+                if req.mode == MediaMode.SUBTITLE:
+                    res = self.subtitles.download(
+                        http,
+                        wbi,
+                        target,
+                        SubtitleRequest(
+                            output_dir=req.output_dir,
+                            languages=self.config.subtitles.languages,
+                            conflict=req.conflict,
+                            filename_template=req.filename_template,
+                            parts=req.parts,
+                        ),
+                        on_event=on_event,
+                        cancel=cancel,
+                    )
+                else:
+                    res = self.media.download(
+                        target,
+                        req,
+                        credential=cred,
+                        http=http,
+                        on_event=on_event,
+                        cancel=cancel,
+                    )
+            results.append(res)
+            if res.status == TaskStatus.CANCELLED:
+                break
+        return BatchResult(items=tuple(results))

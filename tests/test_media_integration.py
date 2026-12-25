@@ -1,35 +1,35 @@
-"""Real dependency binaries and yt-dlp over loopback, without system tools."""
+"""Real bundled FFmpeg and in-process yt-dlp integration tests over loopback HTTP."""
 
 from __future__ import annotations
 
 import functools
 import http.server
 import re
-import struct
 import subprocess
 import threading
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from bili_dl import downloader, ffmpeg, media
-from bili_dl.models import DownloadConfig
+from bili_dl.auth import Credential
+from bili_dl.core import (
+    AppConfig,
+    ArtifactKind,
+    CancelToken,
+    ConflictPolicy,
+    Event,
+    MediaMode,
+    MediaRequest,
+    PostProcessError,
+    ProgressEvent,
+    StageEvent,
+    TaskStatus,
+)
+from bili_dl.media import MediaService, ffmpeg, isobmff, ytdlp_adapter
 
 pytestmark = pytest.mark.media
-
-
-def test_invalid_unicode_audio_keeps_original_and_returns_error(tmp_path: Path) -> None:
-    executable = ffmpeg.find_ffmpeg()
-    assert executable is not None
-    audio = tmp_path / "损坏音频🌟.m4a"
-    content = b"not valid media"
-    audio.write_bytes(content)
-    result = ffmpeg.repair_audio_container(audio, executable)
-    assert not result.success
-    assert audio.read_bytes() == content
-    assert any(level == "error" and "保留原文件" in message for level, message in result.messages)
-    assert not list(tmp_path.glob("_temp_*.m4a"))
 
 
 def _run_ffmpeg(
@@ -46,9 +46,83 @@ def _run_ffmpeg(
     )
 
 
+def _audio_hash(executable: str, path: Path, codec: str) -> str:
+    return _run_ffmpeg(
+        executable,
+        "-i",
+        str(path),
+        "-map",
+        "0:a:0",
+        "-c:a",
+        codec,
+        "-f",
+        "hash",
+        "-hash",
+        "sha256",
+        "-",
+    ).stdout.strip()
+
+
+def _assert_media(executable: str, path: Path, *, video: bool, audio: bool) -> None:
+    assert path.is_file() and path.stat().st_size > 1000
+    _run_ffmpeg(executable, "-xerror", "-i", str(path), "-f", "null", "-")
+    inspection = subprocess.run(
+        [executable, "-hide_banner", "-i", str(path)],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=10,
+    )
+    assert ("Video:" in inspection.stderr) == video
+    assert ("Audio:" in inspection.stderr) == audio
+    duration = re.search(r"Duration: (\d+):(\d+):([\d.]+)", inspection.stderr)
+    assert duration is not None
+    assert (
+        sum(float(t) * scale for t, scale in zip(duration.groups(), (3600, 60, 1), strict=True))
+        >= 1.9
+    )
+    if not video:
+        boxes = isobmff.top_level_boxes(path)
+        assert boxes.index(b"moov") < boxes.index(b"mdat")
+
+
+def test_invalid_unicode_audio_keeps_original_and_raises(tmp_path: Path) -> None:
+    executable = ffmpeg.find_ffmpeg()
+    assert executable is not None
+    audio = tmp_path / "损坏音频🌟.m4a"
+    content = b"not valid media"
+    audio.write_bytes(content)
+    with pytest.raises(PostProcessError):
+        ffmpeg.repair_audio_container(audio, executable)
+    assert audio.read_bytes() == content
+    assert not list(tmp_path.glob("._remux_*.m4a"))
+
+
+def test_repair_preserves_aac_encoder_delay(tmp_path: Path) -> None:
+    executable = ffmpeg.find_ffmpeg()
+    assert executable is not None
+    path = tmp_path / "aac-with-priming.m4a"
+    _run_ffmpeg(
+        executable,
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:sample_rate=48000",
+        "-t",
+        "2",
+        "-c:a",
+        "aac",
+        str(path),
+    )
+    before = _audio_hash(executable, path, "pcm_s32le")
+    ffmpeg.repair_audio_container(path, executable)
+    assert before == _audio_hash(executable, path, "pcm_s32le")
+    _assert_media(executable, path, video=False, audio=True)
+
+
 @pytest.fixture(scope="module")
-def samples(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[str, str, Path]]:
-    directory = tmp_path_factory.mktemp("managed-media")
+def samples(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[str, str, Path, list[str]]]:
+    directory = tmp_path_factory.mktemp("managed-media-v1")
     executable = ffmpeg.find_ffmpeg()
     assert executable is not None
     progressive = directory / "sample.mp4"
@@ -100,8 +174,6 @@ def samples(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[str, str
     )
     for codec in ("flac", "eac3", "alac"):
         video = directory / f"premium-{codec}.mp4"
-        # Synthetic E-AC-3 tests six-channel container support, not Atmos/JOC
-        # metadata. Lossless samples exercise 24-bit audio at higher rates.
         audio_options = (
             ["-ac", "6", "-ar", "48000"]
             if codec == "eac3"
@@ -147,7 +219,13 @@ def samples(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[str, str
         str(directory / "premium-flac-with-edits.mp4"),
     )
 
+    seen_cookies: list[str] = []
+
     class Handler(http.server.SimpleHTTPRequestHandler):
+        def do_GET(self) -> None:
+            seen_cookies.append(self.headers.get("Cookie", ""))
+            super().do_GET()
+
         def log_message(self, *_args: object) -> None:
             pass
 
@@ -158,150 +236,84 @@ def samples(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[str, str
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
     try:
-        yield f"http://127.0.0.1:{server.server_port}", executable, directory
+        yield f"http://127.0.0.1:{server.server_port}", executable, directory, seen_cookies
     finally:
         server.shutdown()
         server.server_close()
         worker.join(timeout=5)
 
 
-def _audio_hash(executable: str, path: Path, codec: str) -> str:
-    return _run_ffmpeg(
-        executable,
-        "-i",
-        str(path),
-        "-map",
-        "0:a:0",
-        "-c:a",
-        codec,
-        "-f",
-        "hash",
-        "-hash",
-        "sha256",
-        "-",
-    ).stdout.strip()
-
-
-def test_repair_preserves_aac_encoder_delay(tmp_path: Path) -> None:
-    executable = ffmpeg.find_ffmpeg()
-    assert executable is not None
-    path = tmp_path / "aac-with-priming.m4a"
-    _run_ffmpeg(
-        executable,
-        "-f",
-        "lavfi",
-        "-i",
-        "sine=frequency=440:sample_rate=48000",
-        "-t",
-        "2",
-        "-c:a",
-        "aac",
-        str(path),
-    )
-    before = _audio_hash(executable, path, "pcm_s32le")
-    result = ffmpeg.repair_audio_container(path, executable)
-    assert result.success, result.messages
-    assert before == _audio_hash(executable, path, "pcm_s32le")
-    _assert_media(executable, path, video=False, audio=True)
-
-
-def _assert_media(executable: str, path: Path, *, video: bool, audio: bool) -> None:
-    assert path.is_file() and path.stat().st_size > 1000
-    _run_ffmpeg(executable, "-xerror", "-i", str(path), "-f", "null", "-")
-    inspection = subprocess.run(
-        [executable, "-hide_banner", "-i", str(path)],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    assert ("Video:" in inspection.stderr) == video
-    assert ("Audio:" in inspection.stderr) == audio
-    duration = re.search(r"Duration: (\d+):(\d+):([\d.]+)", inspection.stderr)
-    assert duration is not None
-    assert (
-        sum(float(t) * scale for t, scale in zip(duration.groups(), (3600, 60, 1), strict=True))
-        >= 1.9
-    )
-    if not video:
-        # Parse top-level ISO BMFF boxes; compressed media may contain these
-        # byte sequences too, so searching raw bytes does not prove faststart.
-        boxes = []
-        contents = path.read_bytes()
-        offset = 0
-        while offset + 8 <= len(contents):
-            size, kind = struct.unpack_from(">I4s", contents, offset)
-            if size == 1:
-                size = struct.unpack_from(">Q", contents, offset + 8)[0]
-            boxes.append(kind)
-            if size == 0:
-                break
-            assert size >= 8
-            offset += size
-        assert boxes.index(b"moov") < boxes.index(b"mdat")
-
-
 @pytest.mark.parametrize(
     ("mode", "resource"),
     [
-        ("v", "sample.mpd"),
-        ("all", "sample.mpd"),
-        ("a", "sample.mpd"),
-        ("v", "sample.mp4"),
-        ("all", "sample.mp4"),
-        ("a", "sample.m4a"),
-        ("a", "premium-flac.m4a"),
-        ("all", "premium-flac.mp4"),
-        ("a", "premium-eac3.m4a"),
-        ("all", "premium-eac3.mp4"),
-        ("a", "premium-alac.m4a"),
-        ("all", "premium-alac.mp4"),
-        ("all", "premium-flac-with-edits.mp4"),
-        ("v", "premium-flac-with-edits.mp4"),
+        (MediaMode.VIDEO, "sample.mpd"),
+        (MediaMode.ALL, "sample.mpd"),
+        (MediaMode.AUDIO, "sample.mpd"),
+        (MediaMode.VIDEO, "sample.mp4"),
+        (MediaMode.ALL, "sample.mp4"),
+        (MediaMode.AUDIO, "sample.m4a"),
+        (MediaMode.AUDIO, "premium-flac.m4a"),
+        (MediaMode.ALL, "premium-flac.mp4"),
+        (MediaMode.AUDIO, "premium-eac3.m4a"),
+        (MediaMode.ALL, "premium-eac3.mp4"),
+        (MediaMode.AUDIO, "premium-alac.m4a"),
+        (MediaMode.ALL, "premium-alac.mp4"),
+        (MediaMode.ALL, "premium-flac-with-edits.mp4"),
+        (MediaMode.VIDEO, "premium-flac-with-edits.mp4"),
     ],
 )
-def test_managed_dependencies_download_and_process(
-    samples: tuple[str, str, Path],
+def test_inprocess_ytdlp_and_single_pass_ffmpeg_pipeline(
+    samples: tuple[str, str, Path, list[str]],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    mode: str,
+    mode: MediaMode,
     resource: str,
 ) -> None:
-    base, executable, source_directory = samples
+    base, executable, source_directory, _seen = samples
     monkeypatch.setenv("PATH", "")
     monkeypatch.delenv("IMAGEIO_FFMPEG_EXE", raising=False)
     monkeypatch.chdir(tmp_path)
-    # A nearby user's yt-dlp configuration must not change bili-dl behavior.
+    # Nearby yt-dlp.conf must not influence in-process YoutubeDL.
     (tmp_path / "yt-dlp.conf").write_text("--format nonexistent-format\n", encoding="utf-8")
     assert ffmpeg.find_ffmpeg() == executable
-    assert media.find_ytdlp() is not None
-    assert not (Path(executable).parent / "ffprobe").exists()
-    assert not (Path(executable).parent / "ffprobe.exe").exists()
-    cookie = tmp_path / "cookies.txt"
-    cookie.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
-    stages = []
-    config = DownloadConfig(
-        mode,
-        tmp_path / "video output",
-        tmp_path / "audio output",
-        cookie,
-        ytdlp=media.find_ytdlp(),
-        ffmpeg_bin=executable,
-        stage=lambda phase, path: stages.append(phase),
-        no_color=True,
+    assert ytdlp_adapter.ytdlp_available()
+
+    events: list[Event] = []
+    svc = MediaService(AppConfig(), proxy="", ffmpeg_bin=executable)
+    result = svc.download(
+        f"{base}/{resource}",
+        MediaRequest(
+            mode=mode,
+            output_dir=tmp_path / "video output",
+            audio_dir=tmp_path / "audio output",
+            conflict=ConflictPolicy.OVERWRITE,
+        ),
+        on_event=events.append,
     )
-    result = downloader.download(f"{base}/{resource}", config)
-    assert result.success, result.messages
-    assert all(level != "error" for level, _ in result.messages), result.messages
-    assert stages[:2] == ["prepare", "download"]
-    assert result.output_path is not None
-    _assert_media(executable, result.output_path, video=mode != "a", audio=True)
-    if mode == "all":
-        assert stages[-1] == "extract" and len(result.additional_paths) == 1
-        _assert_media(executable, result.additional_paths[0], video=False, audio=True)
-    elif mode == "a":
-        assert stages[-1] == "repair"
+
+    assert result.status == TaskStatus.SUCCEEDED, result
+    assert any(isinstance(ev, StageEvent) and ev.stage == "downloading" for ev in events)
+    assert any(isinstance(ev, ProgressEvent) for ev in events)
+
+    by_kind = {art.kind: art.path for art in result.artifacts}
+    if mode == MediaMode.AUDIO:
+        assert list(by_kind) == [ArtifactKind.AUDIO]
+        _assert_media(executable, by_kind[ArtifactKind.AUDIO], video=False, audio=True)
+    elif mode == MediaMode.VIDEO:
+        assert list(by_kind) == [ArtifactKind.VIDEO]
+        _assert_media(executable, by_kind[ArtifactKind.VIDEO], video=True, audio=True)
+    else:
+        assert set(by_kind) == {ArtifactKind.VIDEO, ArtifactKind.AUDIO}
+        _assert_media(executable, by_kind[ArtifactKind.VIDEO], video=True, audio=True)
+        _assert_media(executable, by_kind[ArtifactKind.AUDIO], video=False, audio=True)
+
+    # Zero staging directory leftovers
+    for folder in (tmp_path / "video output", tmp_path / "audio output"):
+        if folder.exists():
+            assert not list(folder.glob(".bili-dl-stage-*"))
+
     if resource.startswith("premium-"):
-        audio = result.additional_paths[0] if mode == "all" else result.output_path
+        audio = by_kind.get(ArtifactKind.AUDIO) or by_kind[ArtifactKind.VIDEO]
         expected_codec = Path(resource).stem.split("-")[1]
         inspection = subprocess.run(
             [executable, "-hide_banner", "-i", str(audio)],
@@ -315,17 +327,15 @@ def test_managed_dependencies_download_and_process(
             assert "48000 Hz, 5.1" in inspection.stderr
         else:
             assert "96000 Hz" in inspection.stderr and "24 bit" in inspection.stderr
-        # Compare both compressed packets and decoded PCM, so success cannot
-        # silently mean transcoding or changing sample precision/channels.
+
         for audio_codec in ("copy", "pcm_s32le"):
             reference = source_directory / (
                 "premium-flac.m4a" if "with-edits" in resource else resource
             )
             hashes = [_audio_hash(executable, target, audio_codec) for target in (reference, audio)]
             assert hashes[0] and hashes[0] == hashes[1]
+
         if "with-edits" in resource:
-            # Video data and presentation timing must survive the FLAC fix;
-            # decoding timestamps may change to use signed CTS offsets.
             frames = [
                 _run_ffmpeg(
                     executable,
@@ -339,7 +349,7 @@ def test_managed_dependencies_download_and_process(
                     "framehash",
                     "-",
                 ).stdout.splitlines()
-                for path in (source_directory / resource, result.output_path)
+                for path in (source_directory / resource, by_kind[ArtifactKind.VIDEO])
             ]
             signatures = [
                 [
@@ -350,3 +360,68 @@ def test_managed_dependencies_download_and_process(
                 for rows in frames
             ]
             assert signatures[0] and signatures[0] == signatures[1]
+
+
+def test_direct_proxy_blocks_env_proxy_and_conflict_and_cancel_policies(
+    samples: tuple[str, str, Path, list[str]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base, executable, _source, seen_cookies = samples
+    # Even with an unreachable HTTP_PROXY in env, proxy="" must connect directly!
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+
+    out_dir = tmp_path / "out"
+    svc = MediaService(AppConfig(), proxy="", ffmpeg_bin=executable)
+    cred = Credential(sessdata="mem_only_sess", bili_jct="mem_only_csrf")
+    seen_cookies.clear()
+
+    # First download creates file cleanly, zero Netscape cookie files written to disk,
+    # and Bilibili-scoped cookies are NEVER leaked to non-Bilibili loopback host!
+    first = svc.download(
+        f"{base}/sample.mp4",
+        MediaRequest(mode=MediaMode.VIDEO, output_dir=out_dir, conflict=ConflictPolicy.SKIP),
+        credential=cred,
+    )
+    assert first.status == TaskStatus.SUCCEEDED
+    first_path = first.artifacts[0].path
+    assert first_path.is_file()
+    assert not list(tmp_path.rglob("*.txt"))
+    assert all("mem_only_sess" not in hdr for hdr in seen_cookies)
+
+    # Second run with SKIP preserves existing file
+    original_bytes = first_path.read_bytes()
+    second = svc.download(
+        f"{base}/sample.mp4",
+        MediaRequest(mode=MediaMode.VIDEO, output_dir=out_dir, conflict=ConflictPolicy.SKIP),
+    )
+    assert second.status == TaskStatus.SKIPPED
+    assert second.artifacts[0].skipped is True
+    assert first_path.read_bytes() == original_bytes
+
+    # Third run with RENAME produces sample (1).mp4
+    third = svc.download(
+        f"{base}/sample.mp4",
+        MediaRequest(mode=MediaMode.VIDEO, output_dir=out_dir, conflict=ConflictPolicy.RENAME),
+    )
+    assert third.status == TaskStatus.SUCCEEDED
+    assert third.artifacts[0].path.name == f"{first_path.stem} (1){first_path.suffix}"
+
+    # Cooperative CancelToken inside progress hook aborts cleanly with zero leftover files
+    cancel_dir = tmp_path / "cancelled"
+    token = CancelToken()
+
+    def cancel_on_progress(event: Any) -> None:
+        if isinstance(event, ProgressEvent):
+            token.cancel()
+
+    cancelled = svc.download(
+        f"{base}/sample.mp4",
+        MediaRequest(mode=MediaMode.VIDEO, output_dir=cancel_dir),
+        on_event=cancel_on_progress,
+        cancel=token,
+    )
+    assert cancelled.status == TaskStatus.CANCELLED
+    assert not list(cancel_dir.glob("*.mp4")) if cancel_dir.exists() else True
+    assert not list(cancel_dir.glob(".bili-dl-stage-*")) if cancel_dir.exists() else True
