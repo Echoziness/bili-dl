@@ -303,6 +303,7 @@ class MediaService:
                 credential=credential,
                 proxy=self.proxy,
                 insecure=insecure,
+                timeout=self.config.network.timeout,
                 ffmpeg_bin=ffmpeg_bin,
                 task_id=task_id,
                 on_event=on_event,

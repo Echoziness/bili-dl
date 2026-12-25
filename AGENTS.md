@@ -20,7 +20,7 @@
 
 ### 媒体与文件
 
-- 音视频下载通过 `media/ytdlp_adapter.py` 在进程内调用 `yt_dlp.YoutubeDL`，废除旧版双阶段子进程。登录凭证通过 `Credential.to_cookie_jar(ydl.cookiejar)` 纯内存桥接，磁盘不写 Netscape 文件。
+- 音视频下载通过 `media/ytdlp_adapter.py` 在进程内调用 `yt_dlp.YoutubeDL`，废除旧版双阶段子进程。登录凭证通过 `Credential.to_cookie_jar(ydl.cookiejar)` 纯内存桥接，磁盘不写 Netscape 文件；并在 `YoutubeDL` 实例上注册局部 B 站提取器优先规避 PCDN/MCDN 节点（提升 B 站自带的商业 UPOS 备用签名链接，失败清理临时目录并回退原始节点一次），配置 `buffersize=65536` 与 `socket_timeout`。
 - 所有写入（媒体、字幕、评论）先落同卷隔离 `staging_dir`，全部校验完成后经 `atomic_publish` 原子替换；默认冲突策略为 `skip`（支持 `overwrite`/`rename`），后处理失败返回 `TaskStatus.PARTIAL` 而非 `SUCCEEDED`。
 - FFmpeg 由 `media/ffmpeg.py::find_ffmpeg()` 惰性解析：`IMAGEIO_FFMPEG_EXE`（须通过 `-version` 校验）优先，其次 imageio-ffmpeg 包内/Conda/PATH；同一路径同时传给 `yt-dlp` 的 `ffmpeg_location` 和项目音频处理。捕获 FFmpeg 诊断固定 UTF-8 + `errors="replace"`。
 - 音频提取（`extract_audio_single_pass`）与音频修复（`repair_audio_container`）均显式 `-f mp4 -movflags +faststart`，避免 `.m4a` 选中不支持 FLAC/E-AC-3 的 iPod 封装器；`media/isobmff.py` 通过有边界 ISO BMFF box 解析仅对 `fLaC` 设 `-use_editlist 0`，保留 AAC 编码延迟处理。

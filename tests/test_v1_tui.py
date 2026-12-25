@@ -432,6 +432,7 @@ def test_tui_comments_batch_retry_account_and_settings_export(tmp_path: Path) ->
                 lambda: (
                     isinstance(app.screen, ExportConfigModal)
                     and bool(app.screen.query("#export-path-input"))
+                    and bool(app.screen.query("#btn-export-confirm"))
                 ),
             )
             app.screen.query_one("#export-path-input", Input).value = str(exported_cfg)

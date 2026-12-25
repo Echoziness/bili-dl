@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.6] - 2026-12-25
+
+### Improved
+
+- **Bilibili PCDN/MCDN avoidance & media transport tuning** (`media/ytdlp_adapter.py`):
+  - Added pure Bilibili CDN policy module (`media/cdn.py`) and per-instance
+    Bilibili extractors (`BiliBili`, `BiliBiliBangumi`, `BilibiliCheese`, zero
+    global class mutation) that detect residential PCDN/MCDN edge URLs
+    (`*.mcdn.bilivideo.*`, `*.mountaintoys.cn`, `*.szbdyd.com`,
+    `*.ppio.bilivideo.*`, `xy*xy.*`, `*pcdn*`, non-loopback IP literals, and
+    `os=mcdn`) and promote Bilibili's own signed commercial UPOS (or other
+    non-PCDN) backup URLs across DASH video/audio/Dolby/FLAC and `durl` streams
+    without forging hosts or breaking `format_id` selection.
+  - Added automatic single-attempt fallback to unmodified URLs (with isolated
+    staging cleanup and a `cdn_fallback` warning) if a promoted node fails
+    before post-processing, guaranteeing strict reliability monotonicity.
+  - Raised initial HTTP read buffer (`buffersize = 65536`) and forwarded
+    `config.network.timeout` to `yt-dlp`'s `socket_timeout`, while redacting
+    signed CDN query parameters from captured `yt-dlp` error/warning diagnostics.
+
 ## [1.1.5] - 2026-12-25
 
 ### Added
@@ -861,7 +881,8 @@ the system *larger* without making it *simpler*.
 - `--version` is now exposed as `-V` (capital), since `-v` is taken by
   `--video`. Matches yt-dlp / curl / pip convention.
 
-[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.1.5...HEAD
+[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.1.6...HEAD
+[1.1.6]: https://github.com/Echoziness/bili-dl/compare/v1.1.5...v1.1.6
 [1.1.5]: https://github.com/Echoziness/bili-dl/compare/v1.1.0...v1.1.5
 [1.1.0]: https://github.com/Echoziness/bili-dl/compare/v0.5.2...v1.1.0
 [0.5.2]: https://github.com/Echoziness/bili-dl/compare/v0.5.1...v0.5.2

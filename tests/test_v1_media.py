@@ -15,8 +15,10 @@ from bili_dl.core import (
     BiliHttpClient,
     ConflictPolicy,
     ErrorCode,
+    MediaError,
     MediaMode,
     MediaRequest,
+    NetworkConfig,
     PostProcessError,
     QualityPreference,
     TaskStatus,
@@ -28,6 +30,7 @@ from bili_dl.media import (
     MediaService,
     StagedDownload,
     build_format_selector,
+    cdn,
     isobmff,
     ytdlp_adapter,
 )
@@ -246,3 +249,362 @@ def test_media_service_all_skip_reuses_existing_video_for_missing_audio(
     assert res.artifacts[1].skipped is False
     assert res.artifacts[1].path == audio_dir / f"复用视频 [{BV}].m4a"
     assert res.artifacts[1].path.read_bytes() == b"extracted-m4a-bytes"
+
+
+def test_pcdn_and_upos_url_classification() -> None:
+    pcdn_urls = [
+        "https://xy27x159x98x116xy.mcdn.bilivideo.cn/v1/resource/123-1-30080.m4s?os=bcache",
+        "https://mcdn.bilivideo.com/v1/resource/123.m4s",
+        "https://edge.mcdn.bilivideo.net/v1/resource/123.m4s",
+        "https://b-baaa4jp77h.edge.mountaintoys.cn/upgcxcode/04/123.m4s?os=mcdn",
+        "https://12345.v1d.szbdyd.com/upgcxcode/04/123.m4s",
+        "https://node1.ppio.bilivideo.com/upgcxcode/04/123.m4s",
+        "https://xy58x144x119x130xy.future-edge.example.cn/v1/resource/123.m4s",
+        "https://pcdn-gz.biliapi.net/upgcxcode/04/123.m4s",
+        "https://114.114.114.114:4480/v1/resource/123.m4s",
+        "https://cn-jsnt-ct-01-01.bilivideo.com/upgcxcode/04/123.m4s?os=mcdn",
+    ]
+    for url in pcdn_urls:
+        assert cdn.is_pcdn_url(url) is True, url
+        assert cdn.is_upos_url(url) is False, url
+
+    upos_urls = [
+        "https://upos-sz-estgoss.bilivideo.com/upgcxcode/04/123-1-30080.m4s?os=estgoss",
+        "https://upos-sz-mirrorhwo1.bilivideo.com/upgcxcode/04/123-1-30080.m4s?os=hwo1bv",
+        "https://upos-sz-mirrorcoso1.bilivideo.cn/upgcxcode/04/123.m4s",
+        "https://upos-hz-mirrorakam.akamaized.net/upgcxcode/04/123.m4s?os=akam",
+    ]
+    for url in upos_urls:
+        assert cdn.is_upos_url(url) is True, url
+        assert cdn.is_pcdn_url(url) is False, url
+
+    # Non-PCDN regional bcache, loopback test server, and label-boundary non-matches.
+    non_pcdn_non_upos = [
+        "https://cn-hbyc-ct-01-05.bilivideo.com/upgcxcode/04/123.m4s?os=bcache",
+        "https://notmcdn.bilivideo.cn/upgcxcode/04/123.m4s",
+        "https://upos-fake.mcdn.bilivideo.cn/v1/resource/123.m4s",
+        "https://upos-untrusted.example.com/upgcxcode/04/123.m4s",
+        "http://127.0.0.1:8080/video.mp4",
+        "ftp://upos-sz-estgoss.bilivideo.com/file.m4s",
+        "not-a-url",
+    ]
+    assert cdn.is_upos_url(non_pcdn_non_upos[2]) is False
+    assert cdn.is_pcdn_url(non_pcdn_non_upos[2]) is True
+    for url in (
+        non_pcdn_non_upos[0],
+        non_pcdn_non_upos[1],
+        non_pcdn_non_upos[3],
+        non_pcdn_non_upos[4],
+        non_pcdn_non_upos[5],
+        non_pcdn_non_upos[6],
+    ):
+        assert cdn.is_pcdn_url(url) is False, url
+        assert cdn.is_upos_url(url) is False, url
+
+
+def test_prefer_commercial_url_priority_and_preservation() -> None:
+    mcdn = "https://xy27x159x98x116xy.mcdn.bilivideo.cn/v1/resource/1-1-100026.m4s?os=bcache"
+    mountain = "https://b-baaa1.edge.mountaintoys.cn/upgcxcode/1-1-100026.m4s?os=mcdn"
+    bcache = "https://cn-jsnt-ct-01-11.bilivideo.com/upgcxcode/1-1-100026.m4s?os=bcache"
+    upos = "https://upos-sz-mirrorhwo1.bilivideo.com/upgcxcode/1-1-100026.m4s?os=hwo1bv"
+
+    # Prefer UPOS over both PCDN and regional bcache.
+    assert cdn.prefer_commercial_url(mcdn, [mountain, bcache, upos]) == (upos, True)
+    # Fall back to regional bcache when no UPOS backup exists.
+    assert cdn.prefer_commercial_url(mcdn, [mountain, bcache]) == (bcache, True)
+    # All-PCDN backups preserve original base URL untouched.
+    assert cdn.prefer_commercial_url(mcdn, [mountain]) == (mcdn, False)
+    # Non-PCDN base URLs (regional bcache or UPOS) are never unnecessarily rewritten.
+    assert cdn.prefer_commercial_url(bcache, [upos]) == (bcache, False)
+    assert cdn.prefer_commercial_url(upos, [bcache]) == (upos, False)
+    # Invalid / non-HTTP backup entries are ignored safely.
+    assert cdn.prefer_commercial_url(mcdn, ["", "file:///etc/passwd", upos]) == (
+        upos,
+        True,
+    )
+
+
+def test_rewrite_play_info_urls_all_sections_without_mutating_input() -> None:
+    mcdn_v = "https://xy1x2x3x4xy.mcdn.bilivideo.cn/v1/resource/99-1-100026.m4s?os=bcache"
+    upos_v = "https://upos-sz-mirrorhwo1.bilivideo.com/upgcxcode/99-1-100026.m4s?os=hwo1bv"
+    mcdn_a = "https://b-baaa.edge.mountaintoys.cn/upgcxcode/99-1-30280.m4s?os=mcdn"
+    upos_a = "https://upos-sz-estgoss.bilivideo.com/upgcxcode/99-1-30280.m4s?os=estgoss"
+    mcdn_dolby = "https://123.v1d.szbdyd.com/upgcxcode/99-1-30250.m4s"
+    bcache_dolby = "https://cn-zjjh-ct-04-06.bilivideo.com/upgcxcode/99-1-30250.m4s?os=bcache"
+    mcdn_flac = "https://xy9x8x7x6xy.mcdn.bilivideo.cn/v1/resource/99-1-30251.m4s?os=bcache"
+    upos_flac = "https://upos-sz-estgcos.bilivideo.com/upgcxcode/99-1-30251.m4s?os=estgcos"
+    mcdn_durl = "https://xy1x1x1x1xy.mcdn.bilivideo.cn/v1/resource/legacy.mp4"
+    upos_durl = "https://upos-sz-mirrorbd.bilivideo.com/upgcxcode/legacy.mp4"
+
+    original: dict[str, Any] = {
+        "dash": {
+            "video": [
+                {
+                    "id": 80,
+                    "baseUrl": mcdn_v,
+                    "base_url": mcdn_v,
+                    "backupUrl": [upos_v],
+                    "backup_url": [upos_v],
+                },
+                {
+                    "id": 64,
+                    "baseUrl": upos_v,
+                    "backupUrl": [mcdn_v],
+                },
+            ],
+            "audio": [{"id": 30280, "base_url": mcdn_a, "backup_url": [upos_a]}],
+            "dolby": {"audio": [{"id": 30250, "baseUrl": mcdn_dolby, "backupUrl": [bcache_dolby]}]},
+            "flac": {"audio": {"id": 30251, "baseUrl": mcdn_flac, "backupUrl": [upos_flac]}},
+        },
+        "durl": [{"url": mcdn_durl, "backup_url": [upos_durl], "length": 1000, "size": 2048}],
+    }
+
+    rewritten, count = cdn.rewrite_play_info_urls(original)
+    assert count == 5
+    # Input dictionary remains completely unmutated.
+    assert original["dash"]["video"][0]["baseUrl"] == mcdn_v
+    assert original["dash"]["video"][0]["base_url"] == mcdn_v
+    assert original["dash"]["flac"]["audio"]["baseUrl"] == mcdn_flac
+    assert original["durl"][0]["url"] == mcdn_durl
+
+    assert rewritten["dash"]["video"][0]["baseUrl"] == upos_v
+    assert rewritten["dash"]["video"][0]["base_url"] == upos_v
+    assert rewritten["dash"]["video"][0]["backupUrl"] == [mcdn_v]
+    assert rewritten["dash"]["video"][1]["baseUrl"] == upos_v
+    assert rewritten["dash"]["audio"][0]["base_url"] == upos_a
+    assert rewritten["dash"]["dolby"]["audio"][0]["baseUrl"] == bcache_dolby
+    assert rewritten["dash"]["flac"]["audio"]["baseUrl"] == upos_flac
+    assert rewritten["durl"][0]["url"] == upos_durl
+
+
+def test_install_upos_extractors_is_per_instance_and_preserves_format_ids() -> None:
+    import yt_dlp
+    from yt_dlp.extractor import bilibili as bili_extractors
+
+    orig_extract_formats = bili_extractors.BiliBiliIE.extract_formats
+    with yt_dlp.YoutubeDL({"quiet": True}) as ydl:
+        idx_before = list(ydl._ies.keys()).index("BiliBili")
+        stats = ytdlp_adapter._install_upos_extractors(ydl)
+        idx_after = list(ydl._ies.keys()).index("BiliBili")
+        assert idx_before == idx_after
+
+        for key, base_cls in (
+            ("BiliBili", bili_extractors.BiliBiliIE),
+            ("BiliBiliBangumi", bili_extractors.BiliBiliBangumiIE),
+            ("BilibiliCheese", bili_extractors.BilibiliCheeseIE),
+        ):
+            ie = ydl.get_info_extractor(key)
+            assert isinstance(ie, base_cls)
+            assert ie.IE_NAME == base_cls.IE_NAME
+            assert ie.ie_key() == base_cls.ie_key()
+
+        mcdn_url = (
+            "https://xy27x159x98x116xy.mcdn.bilivideo.cn/v1/resource/4468-1-100026.m4s?os=bcache"
+        )
+        upos_url = "https://upos-sz-mirrorhwo1.bilivideo.com/upgcxcode/4468-1-100026.m4s?os=hwo1bv"
+        formats = ydl.get_info_extractor("BiliBili").extract_formats(
+            {
+                "support_formats": [{"quality": 80, "new_description": "1080P 高清"}],
+                "dash": {
+                    "video": [
+                        {
+                            "id": 80,
+                            "baseUrl": mcdn_url,
+                            "base_url": mcdn_url,
+                            "backupUrl": [upos_url],
+                            "backup_url": [upos_url],
+                            "mimeType": "video/mp4",
+                            "codecs": "av01.0.05M.08",
+                            "width": 1920,
+                            "height": 1080,
+                            "bandwidth": 2_000_000,
+                        }
+                    ],
+                    "audio": [],
+                },
+            }
+        )
+        assert stats.promoted_streams == 1
+        assert len(formats) == 1
+        assert formats[0]["url"] == upos_url
+        assert formats[0]["format_id"] == "100026"
+
+    # Global yt-dlp extractor class is untouched.
+    assert bili_extractors.BiliBiliIE.extract_formats is orig_extract_formats
+
+
+def test_download_to_staging_forwards_buffer_timeout_and_sanitizes_errors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import yt_dlp
+
+    captured_params: list[dict[str, Any]] = []
+
+    class FakeYDL:
+        def __init__(self, params: dict[str, Any]) -> None:
+            captured_params.append(params)
+            self.cookiejar: list[Any] = []
+            self._ies: dict[str, Any] = {}
+
+        def __enter__(self) -> FakeYDL:
+            return self
+
+        def __exit__(self, *_a: Any) -> None:
+            return None
+
+        def add_info_extractor(self, ie: Any) -> None:
+            self._ies[ie.ie_key()] = ie
+
+        def extract_info(self, _url: str, download: bool = True) -> dict[str, Any]:
+            assert download is True
+            out = tmp_path / "download.mp4"
+            out.write_bytes(b"ok-bytes")
+            return {"id": BV, "title": "演示", "requested_downloads": [{"filepath": str(out)}]}
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)
+
+    staged = ytdlp_adapter.download_to_staging(
+        f"https://www.bilibili.com/video/{BV}",
+        staging_path=tmp_path,
+        mode=MediaMode.VIDEO,
+        format_selector=FMT_AV_DEFAULT,
+        timeout=23.5,
+    )
+    assert staged.filepath == tmp_path / "download.mp4"
+    assert len(captured_params) == 1
+    assert captured_params[0]["buffersize"] == ytdlp_adapter.DEFAULT_BUFFERSIZE
+    assert captured_params[0]["socket_timeout"] == 23.5
+
+    # Verify MediaService threads AppConfig.network.timeout into download_to_staging.
+    recorded_timeouts: list[float] = []
+
+    def fake_dl(
+        _url: str, *, staging_path: Path, timeout: float = 0.0, **_kw: Any
+    ) -> StagedDownload:
+        recorded_timeouts.append(timeout)
+        p = staging_path / "download.mp4"
+        p.write_bytes(b"vid")
+        return StagedDownload(filepath=p, title="T", ext="mp4", bvid=BV)
+
+    monkeypatch.setattr(ytdlp_adapter, "download_to_staging", fake_dl)
+    monkeypatch.setattr(ff, "repair_flac_video_container", lambda _p, _e: False)
+    svc = MediaService(AppConfig(network=NetworkConfig(timeout=31.0)), ffmpeg_bin="ffmpeg")
+    res = svc.download(
+        "http://127.0.0.1:9999/test.mp4",
+        MediaRequest(mode=MediaMode.VIDEO, output_dir=tmp_path / "out"),
+    )
+    assert res.status == TaskStatus.SUCCEEDED
+    assert recorded_timeouts == [31.0]
+
+
+def test_download_to_staging_falls_back_once_when_promoted_cdn_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import yt_dlp
+
+    attempts: list[bool] = []
+    part_file = tmp_path / "download.f100026.mp4.part"
+
+    class FallbackYDL:
+        def __init__(self, params: dict[str, Any]) -> None:
+            self.params = params
+            self.cookiejar: list[Any] = []
+            self._has_override = False
+
+        def __enter__(self) -> FallbackYDL:
+            return self
+
+        def __exit__(self, *_a: Any) -> None:
+            return None
+
+        def add_info_extractor(self, _ie: Any) -> None:
+            self._has_override = True
+
+        def extract_info(self, _url: str, download: bool = True) -> dict[str, Any]:
+            attempts.append(self._has_override)
+            if self._has_override:
+                part_file.write_bytes(b"partial-upos-bytes")
+                self.params["logger"].error(
+                    "HTTP Error 403 on https://upos-sz-estgoss.bilivideo.com/a.m4s?upsig=SECRET123&deadline=999"
+                )
+                raise yt_dlp.utils.DownloadError("HTTP Error 403")
+            # Staging dir must be clean before the fallback attempt starts.
+            assert not part_file.exists()
+            out = tmp_path / "download.mp4"
+            out.write_bytes(b"fallback-ok")
+            return {"id": BV, "title": "回退成功", "requested_downloads": [{"filepath": str(out)}]}
+
+    def fake_install(ydl: Any) -> ytdlp_adapter._CdnRewriteStats:
+        ydl.add_info_extractor(object())
+        return ytdlp_adapter._CdnRewriteStats(promoted_streams=2)
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", FallbackYDL)
+    monkeypatch.setattr(ytdlp_adapter, "_install_upos_extractors", fake_install)
+
+    staged = ytdlp_adapter.download_to_staging(
+        f"https://www.bilibili.com/video/{BV}",
+        staging_path=tmp_path,
+        mode=MediaMode.VIDEO,
+        format_selector=FMT_AV_DEFAULT,
+    )
+    assert attempts == [True, False]
+    assert staged.filepath.read_bytes() == b"fallback-ok"
+    assert any(w.code == "cdn_fallback" for w in staged.warnings)
+
+
+@pytest.mark.parametrize(
+    ("label", "promoted_count", "trigger_pp", "err_msg"),
+    [
+        ("unpromoted", 0, False, "HTTP Error 403 on https://x.bilivideo.com/a.m4s?upsig=TOPSECRET"),
+        ("format_missing", 2, False, "ERROR: Requested format is not available."),
+        ("postprocess_error", 2, True, "Postprocessing: ffmpeg exited with code 1"),
+    ],
+)
+def test_download_to_staging_no_fallback_on_unpromoted_format_or_postprocess_error(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    label: str,
+    promoted_count: int,
+    trigger_pp: bool,
+    err_msg: str,
+) -> None:
+    import yt_dlp
+
+    calls = 0
+
+    class FailYDL:
+        def __init__(self, params: dict[str, Any]) -> None:
+            self.params = params
+            self.cookiejar: list[Any] = []
+
+        def __enter__(self) -> FailYDL:
+            return self
+
+        def __exit__(self, *_a: Any) -> None:
+            return None
+
+        def extract_info(self, _url: str, download: bool = True) -> dict[str, Any]:
+            nonlocal calls
+            calls += 1
+            if trigger_pp:
+                for hook in self.params["postprocessor_hooks"]:
+                    hook({"status": "started", "postprocessor": "FFmpegMerger"})
+            self.params["logger"].error(err_msg)
+            raise yt_dlp.utils.DownloadError(err_msg)
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", FailYDL)
+    monkeypatch.setattr(
+        ytdlp_adapter,
+        "_install_upos_extractors",
+        lambda _ydl: ytdlp_adapter._CdnRewriteStats(promoted_streams=promoted_count),
+    )
+
+    with pytest.raises(MediaError) as exc_info:
+        ytdlp_adapter.download_to_staging(
+            f"https://www.bilibili.com/video/{BV}",
+            staging_path=tmp_path,
+            mode=MediaMode.VIDEO,
+            format_selector=FMT_AV_DEFAULT,
+        )
+    assert calls == 1, f"case {label} should not trigger fallback retry"
+    assert "TOPSECRET" not in exc_info.value.message

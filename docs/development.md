@@ -36,7 +36,7 @@ Core 全部为同步阻塞接口且无全局可变状态，通过 `CancelToken`�
 
 ## 媒体引擎与无损容器处理（`media/`）
 
-- `media/ytdlp_adapter.py` 在进程内通过 `yt_dlp.YoutubeDL` 执行单阶段下载（废除旧版 `--print filename` 预查询与终端抢占）：下载落入同卷隔离 `staging_dir` 的固定安全文件名 `download.%(ext)s`，通过 `progress_hooks` 产出字节流 `ProgressEvent` 并响应 `CancelToken`，从 `requested_downloads` 校验唯一路径后交给后处理与 `atomic_publish`。
+- `media/ytdlp_adapter.py` 在进程内通过 `yt_dlp.YoutubeDL` 执行单阶段下载（废除旧版 `--print filename` 预查询与终端抢占）：下载落入同卷隔离 `staging_dir` 的固定安全文件名 `download.%(ext)s`，通过 `progress_hooks` 产出字节流 `ProgressEvent` 并响应 `CancelToken`，从 `requested_downloads` 校验唯一路径后交给后处理与 `atomic_publish`；配合纯函数策略模块 `media/cdn.py` 在 `YoutubeDL` 实例上注册局部 B 站提取器（仅覆写 `extract_formats`，不修改全局类），在 `baseUrl` 命中 PCDN/MCDN 节点时优先提升 B 站下发的商业 UPOS（或非 PCDN）备用签名地址，失败自动清理临时目录并回退原始节点一次，同时设置 `buffersize=65536` 与 `socket_timeout` 并对诊断信息中的签名查询串脱敏。
 - `media/isobmff.py` 提供有边界的纯 Python ISO BMFF box 解析（不依赖 `ffprobe`），检查 `stsd` 中的 `fLaC` sample entry。
 - `media/ffmpeg.py`：
   - `find_ffmpeg()` 优先严格验证 `IMAGEIO_FFMPEG_EXE`（`-version`，5s 超时，无效不静默回退），其次由 `imageio-ffmpeg` 解析包内/Conda/PATH，同一路径传入 `yt-dlp` 的 `ffmpeg_location`。捕获 stderr 固定 UTF-8 + `errors="replace"`。
