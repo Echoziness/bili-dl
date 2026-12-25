@@ -12,9 +12,11 @@ from bili_dl import (
     AppConfig,
     BiliClient,
     CancelToken,
+    CommentDepth,
     CommentRequest,
     CoverRequest,
     Credential,
+    DigestRequest,
     ErrorCode,
     MediaMode,
     MediaRequest,
@@ -175,6 +177,21 @@ def test_sdk_download_batch_aggregates_comments_and_covers(tmp_path: Path) -> No
             cover_request=CoverRequest(output_dir=tmp_path),
         )
         assert cover_batch.ok and cover_batch.succeeded == 2
+
+        digest_obj = client.build_digest(BV1, DigestRequest(comment_depth=CommentDepth.BRIEF))
+        assert digest_obj["video"]["bvid"] == BV1
+        assert digest_obj["subtitles"]["status"] == "ok"
+        assert digest_obj["comments"]["fetched"] == 1
+
+        digest_batch = client.download_batch(
+            [BV1, BV2],
+            digest_request=DigestRequest(output_dir=tmp_path, comment_depth=CommentDepth.BRIEF),
+        )
+        assert digest_batch.ok and digest_batch.succeeded == 2
+        assert digest_batch.items[0].artifacts[0].path.suffix == ".md"
+        # BV2 hit -352 on comments -> still succeeded with rate_limited comment marker + warning
+        bv2_md = digest_batch.items[1].artifacts[0].path.read_text(encoding="utf-8")
+        assert "rate_limited" in bv2_md
 
 
 def test_sdk_download_batch_stops_when_cancelled(tmp_path: Path) -> None:

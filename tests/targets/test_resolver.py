@@ -159,6 +159,35 @@ def test_resolve_video_meta_enriches_fields_and_falls_back_to_tname_v2() -> None
         meta_range = resolve_video_meta(http, BV, parts="1,3")
         assert [p.cid for p in meta_range.selected_parts] == [101, 103]
 
+
+def test_resolve_video_meta_upgrades_http_cover_and_rejects_untrusted_host() -> None:
+    def make_transport(pic_value: str) -> httpx.MockTransport:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/x/web-interface/view":
+                return httpx.Response(
+                    200,
+                    json={
+                        "code": 0,
+                        "data": {
+                            "aid": 1,
+                            "bvid": BV,
+                            "title": "封面校验",
+                            "owner": {"name": "UP"},
+                            "pic": pic_value,
+                            "pages": [{"page": 1, "cid": 10, "part": "P1"}],
+                        },
+                    },
+                )
+            return httpx.Response(404)
+
+        return httpx.MockTransport(handler)
+
+    with BiliHttpClient(transport=make_transport("http://i0.hdslb.com/bfs/archive/a.jpg")) as http:
+        assert resolve_video_meta(http, BV).cover_url == "https://i0.hdslb.com/bfs/archive/a.jpg"
+
+    with BiliHttpClient(transport=make_transport("https://evil.example/a.jpg")) as http:
+        assert resolve_video_meta(http, BV).cover_url is None
+
         with pytest.raises(UnsupportedTargetError):
             resolve_video_meta(http, "https://www.bilibili.com/bangumi/play/ep12345")
 

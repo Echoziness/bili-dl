@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "bili-dl"
 dynamic = ["version"]
-description = "All-in-one Bilibili media, subtitle, cover & comment-tree toolkit: zero-UI Python SDK, NDJSON CLI, and full-screen Textual TUI with bundled FFmpeg."
+description = "Cross-platform Bilibili toolkit for humans and AI agents: video, audio, subtitles, covers, comments & AI-ready digests via TUI, CLI, and Python SDK."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
@@ -13,11 +13,12 @@ authors = [{ name = "Echoziness", email = "217080389+Echoziness@users.noreply.gi
 keywords = [
     "bilibili",
     "bilibili-downloader",
+    "ai-agent",
+    "digest",
     "python-sdk",
     "cli",
     "tui",
     "textual",
-    "ndjson",
     "yt-dlp",
     "ffmpeg",
     "subtitles",

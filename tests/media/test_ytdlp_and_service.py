@@ -435,3 +435,130 @@ def test_media_service_threads_timeout_and_honors_embed_metadata_opt_out(
     )
     assert res.status == TaskStatus.SUCCEEDED
     assert recorded_timeouts == [31.0]
+
+
+def test_media_service_fetches_cover_cookieless_once_and_passes_to_video_and_audio(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    cover_requests: list[dict[str, str]] = []
+    seen_covers: list[tuple[str, Path | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/x/web-interface/view":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "aid": 1,
+                        "bvid": BV,
+                        "title": "封面内嵌测试",
+                        "owner": {"name": "作者"},
+                        "pic": "https://i0.hdslb.com/bfs/archive/pic.jpg",
+                        "pages": [{"page": 1, "cid": 11, "part": "P1"}],
+                    },
+                },
+            )
+        if request.url.host == "i0.hdslb.com":
+            cover_requests.append({k.lower(): v for k, v in request.headers.items()})
+            return httpx.Response(200, content=b"\xff\xd8\xff\xe0fakejpeg")
+        return httpx.Response(404)
+
+    def fake_dl(_url: str, *, staging_path: Path, **_kw: Any) -> StagedDownload:
+        p = staging_path / "download.mp4"
+        p.write_bytes(b"video-bytes")
+        return StagedDownload(filepath=p, title="封面内嵌测试", ext="mp4", bvid=BV)
+
+    def fake_embed(
+        _media: Path, _exe: str, _meta: Any = None, *, cover_path: Path | None = None
+    ) -> bool:
+        seen_covers.append(("video", cover_path))
+        return True
+
+    def fake_extract(
+        _video: Path, dest: Path, _exe: str, *, metadata: Any = None, cover_path: Path | None = None
+    ) -> Path:
+        seen_covers.append(("audio", cover_path))
+        dest.write_bytes(b"audio-bytes")
+        return dest
+
+    monkeypatch.setattr(ytdlp_adapter, "download_to_staging", fake_dl)
+    monkeypatch.setattr(ff, "repair_flac_video_container", lambda *_a, **_kw: False)
+    monkeypatch.setattr(ff, "embed_media_metadata", fake_embed)
+    monkeypatch.setattr(ff, "extract_audio_single_pass", fake_extract)
+
+    svc = MediaService(AppConfig(), ffmpeg_bin="ffmpeg")
+    with BiliHttpClient(
+        proxy="", cookies={"SESSDATA": "secret"}, transport=httpx.MockTransport(handler)
+    ) as http:
+        res = svc.download(
+            BV,
+            MediaRequest(
+                mode=MediaMode.ALL,
+                output_dir=tmp_path / "vid",
+                audio_dir=tmp_path / "aud",
+            ),
+            http=http,
+        )
+
+    assert res.status == TaskStatus.SUCCEEDED
+    assert len(cover_requests) == 1
+    assert "cookie" not in cover_requests[0]
+    assert len(seen_covers) == 2
+    assert seen_covers[0][0] == "video" and seen_covers[0][1] is not None
+    assert seen_covers[1] == ("audio", seen_covers[0][1])
+    # Temporary cover cache directory is cleaned up after download completes.
+    assert not seen_covers[0][1].exists()
+
+
+def test_media_service_soft_degrades_when_cover_download_or_embed_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/x/web-interface/view":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "aid": 2,
+                        "bvid": BV,
+                        "title": "软降级视频",
+                        "owner": {"name": "作者"},
+                        "pic": "https://i0.hdslb.com/bfs/archive/missing.jpg",
+                        "pages": [{"page": 1, "cid": 22, "part": "P1"}],
+                    },
+                },
+            )
+        if request.url.host == "i0.hdslb.com":
+            return httpx.Response(404, text="not found")
+        return httpx.Response(404)
+
+    def fake_dl(_url: str, *, staging_path: Path, **_kw: Any) -> StagedDownload:
+        p = staging_path / "download.mp4"
+        p.write_bytes(b"video-bytes")
+        return StagedDownload(filepath=p, title="软降级视频", ext="mp4", bvid=BV)
+
+    embed_calls: list[Path | None] = []
+
+    def fake_embed(
+        _media: Path, _exe: str, _meta: Any = None, *, cover_path: Path | None = None
+    ) -> bool:
+        embed_calls.append(cover_path)
+        return True
+
+    monkeypatch.setattr(ytdlp_adapter, "download_to_staging", fake_dl)
+    monkeypatch.setattr(ff, "repair_flac_video_container", lambda *_a, **_kw: False)
+    monkeypatch.setattr(ff, "embed_media_metadata", fake_embed)
+
+    svc = MediaService(AppConfig(), ffmpeg_bin="ffmpeg")
+    with BiliHttpClient(proxy="", transport=httpx.MockTransport(handler)) as http:
+        res = svc.download(
+            BV,
+            MediaRequest(mode=MediaMode.VIDEO, output_dir=tmp_path / "vid"),
+            http=http,
+        )
+
+    assert res.status == TaskStatus.SUCCEEDED
+    assert embed_calls == [None]
+    assert any(w.code == "cover_embed_skipped" for w in res.warnings)

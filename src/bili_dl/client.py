@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from types import TracebackType
-from typing import Optional
+from typing import Any, Optional
 
 import httpx
 
@@ -15,6 +15,7 @@ from .auth.service import AuthService, AuthStatus, LoginResult
 from .auth.store import FileSessionStore, MemorySessionStore, SessionSnapshot, SessionStore
 from .content.comments import CommentService
 from .content.cover import CoverService
+from .content.digest import DigestService
 from .content.subtitles import SubtitleService, SubtitleTrack
 from .core.config import AppConfig, load_config
 from .core.errors import BiliError, CancelledError
@@ -24,6 +25,7 @@ from .core.models import (
     BatchResult,
     CommentRequest,
     CoverRequest,
+    DigestRequest,
     MediaMode,
     MediaRequest,
     SubtitleRequest,
@@ -70,6 +72,11 @@ class BiliClient:
             CommentService(self.config)
             if page_delay is None
             else CommentService(self.config, page_delay=page_delay)
+        )
+        self.digest = (
+            DigestService(self.config)
+            if page_delay is None
+            else DigestService(self.config, page_delay=page_delay)
         )
 
         self._http: Optional[BiliHttpClient] = None
@@ -277,6 +284,45 @@ class BiliClient:
             return TaskResult(target=target, status=TaskStatus.FAILED, error=exc.to_info())
         return self.comments.download(http, wbi, target, req, on_event=on_event, cancel=cancel)
 
+    def build_digest(
+        self,
+        target: str,
+        request: Optional[DigestRequest] = None,
+        *,
+        on_event: Optional[EventSink] = None,
+        cancel: Optional[CancelToken] = None,
+    ) -> dict[str, Any]:
+        """Build a single-document structured JSON digest (metadata + subtitles + comments)."""
+        req = request or DigestRequest(
+            languages=self.config.subtitles.languages,
+            conflict=self.config.download.conflict,
+            filename_template=self.config.download.filename_template,
+        )
+        _cred, http, wbi = self._ensure_http(on_event=on_event)
+        payload, _warnings = self.digest.build(
+            http, wbi, target, req, on_event=on_event, cancel=cancel
+        )
+        return payload
+
+    def download_digest(
+        self,
+        target: str,
+        request: Optional[DigestRequest] = None,
+        *,
+        on_event: Optional[EventSink] = None,
+        cancel: Optional[CancelToken] = None,
+    ) -> TaskResult:
+        req = request or DigestRequest(
+            languages=self.config.subtitles.languages,
+            conflict=self.config.download.conflict,
+            filename_template=self.config.download.filename_template,
+        )
+        try:
+            _cred, http, wbi = self._ensure_http(on_event=on_event)
+        except BiliError as exc:
+            return TaskResult(target=target, status=TaskStatus.FAILED, error=exc.to_info())
+        return self.digest.download(http, wbi, target, req, on_event=on_event, cancel=cancel)
+
     def download_batch(
         self,
         targets: Sequence[str],
@@ -285,6 +331,7 @@ class BiliClient:
         subtitle_request: Optional[SubtitleRequest] = None,
         cover_request: Optional[CoverRequest] = None,
         comment_request: Optional[CommentRequest] = None,
+        digest_request: Optional[DigestRequest] = None,
         on_event: Optional[EventSink] = None,
         cancel: Optional[CancelToken] = None,
     ) -> BatchResult:
@@ -316,6 +363,10 @@ class BiliClient:
             if comment_request is not None:
                 res = self.comments.download(
                     http, wbi, target, comment_request, on_event=on_event, cancel=cancel
+                )
+            elif digest_request is not None:
+                res = self.digest.download(
+                    http, wbi, target, digest_request, on_event=on_event, cancel=cancel
                 )
             elif cover_request is not None:
                 res = self.cover.download(

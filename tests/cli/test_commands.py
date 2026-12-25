@@ -249,6 +249,95 @@ def test_info_and_cover_commands(
     assert ("cover_batch", [BV, BV2]) in recorded
 
 
+def test_digest_cli_stdout_depths_batch_and_exclusions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    recorded: list[tuple[str, Any]] = []
+
+    class FakeClient:
+        def __init__(self, **_kw: Any) -> None:
+            pass
+
+        def __enter__(self) -> FakeClient:
+            return self
+
+        def __exit__(self, *_a: Any) -> None:
+            return None
+
+        def build_digest(self, target: str, req: Any, **_kw: Any) -> dict[str, Any]:
+            recorded.append(
+                (
+                    "build",
+                    target,
+                    req.output_format.value,
+                    req.comment_depth.value,
+                    req.comment_limit,
+                )
+            )
+            return {
+                "schema_version": 1,
+                "video": {
+                    "bvid": target,
+                    "title": "测试标题",
+                    "url": f"https://www.bilibili.com/video/{target}",
+                },
+                "subtitles": {"status": "unavailable", "tracks": []},
+                "comments": {"status": "disabled", "depth": "none", "items": []},
+            }
+
+        def download_digest(self, target: str, req: Any, **_kw: Any) -> TaskResult:
+            recorded.append(
+                (
+                    "download",
+                    target,
+                    req.output_format.value,
+                    req.comment_depth.value,
+                    req.comment_limit,
+                )
+            )
+            return TaskResult(
+                target,
+                TaskStatus.SUCCEEDED,
+                artifacts=(Artifact(ArtifactKind.DIGEST, tmp_path / "out.md"),),
+            )
+
+        def download_batch(self, targets: list[str], **_kw: Any) -> BatchResult:
+            recorded.append(("batch", list(targets)))
+            return BatchResult(tuple(TaskResult(t, TaskStatus.SUCCEEDED) for t in targets))
+
+    monkeypatch.setattr("bili_dl.cli.context.BiliClient", FakeClient)
+
+    assert main(["digest", BV, "--stdout", "--comment-depth", "deep"]) == 0
+    stdout_md = capsys.readouterr().out
+    assert stdout_md.startswith("# 测试标题")
+    assert ("build", BV, "md", "deep", None) in recorded
+
+    assert main(["digest", BV, "--stdout", "--format", "json"]) == 0
+    stdout_json = capsys.readouterr().out
+    assert "\n" in stdout_json.strip()
+    assert json.loads(stdout_json)["video"]["bvid"] == BV
+    assert ("build", BV, "json", "standard", None) in recorded
+
+    assert main(["digest", BV, "--comments", "0"]) == 0
+    capsys.readouterr()
+    assert ("download", BV, "md", "none", 0) in recorded
+
+    batch_file = tmp_path / "digests.txt"
+    batch_file.write_text(f"{BV}\n{BV2}\n", encoding="utf-8")
+    assert main(["digest", "--batch", str(batch_file)]) == 0
+    capsys.readouterr()
+    assert ("batch", [BV, BV2]) in recorded
+
+    # Mutual exclusions & invalid options -> exit 2
+    assert main(["--json", "digest", BV, "--stdout"]) == 2
+    assert main(["digest", BV, BV2, "--stdout"]) == 2
+    assert main(["digest", "--batch", str(batch_file), "--stdout"]) == 2
+    assert main(["digest", BV, "--comments", "-5"]) == 2
+    assert main(["digest", BV, "--comment-depth", "none", "--comments", "5"]) == 2
+    assert main(["digest"]) == 2
+    capsys.readouterr()
+
+
 def test_auth_cli_status_login_and_logout(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: list[dict[str, Any]] = []
 

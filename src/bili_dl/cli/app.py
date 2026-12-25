@@ -16,6 +16,7 @@ from .commands.auth import auth_group
 from .commands.comments import comments_cmd
 from .commands.config import config_group
 from .commands.cover import cover_cmd
+from .commands.digest import digest_cmd
 from .commands.download import download_cmd
 from .commands.info import info_cmd
 from .context import CliContext, common_options
@@ -84,6 +85,7 @@ class DefaultDownloadGroup(click.Group):
         "  bili-dl -a BV1ra411d7xU       仅提取音频（原流封装不二次转码）\n"
         "  bili-dl info BV1ra411d7xU     解析视频元数据与分 P\n"
         "  bili-dl cover BV1ra411d7xU    独立下载高清封面图\n"
+        "  bili-dl digest BV1ra411d7xU   导出 AI 摘要文档（元数据+字幕+热评）\n"
         "  bili-dl comments BV1ra411d7xU 导出主评论 / 完整回复树 JSON"
     ),
 )
@@ -188,6 +190,7 @@ cli.add_command(download_cmd)
 cli.add_command(comments_cmd)
 cli.add_command(info_cmd)
 cli.add_command(cover_cmd)
+cli.add_command(digest_cmd)
 cli.add_command(auth_group)
 cli.add_command(config_group)
 

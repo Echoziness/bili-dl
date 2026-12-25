@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-26
+
+### Added
+
+- **Native cover artwork embedding (`attached_pic`) for MP4 & M4A** (`media/ffmpeg.py`, `media/service.py`):
+  - Automatically downloads the video cover once per task via cookie-less `http.public()` and embeds it as an `attached_pic` stream alongside container metadata tags during MP4/M4A remux and single-pass audio extraction (JPEG/PNG pass-through with zero re-encoding; WebP automatically converted to single-frame JPEG).
+  - Reuses the existing `embed_metadata` / `--no-metadata` opt-out and soft-degrades with a `cover_embed_skipped` warning if cover fetch or muxing fails so media downloads are never broken.
+- **Single-file AI & editor digest (`bili-dl digest`)** (`content/digest.py`, `cli/commands/digest.py`, `tui/views/tools.py`):
+  - Added `DigestService`, `DigestRequest`, `DigestFormat` (`md` / `json`), `CommentDepth` (`none` / `brief` / `standard` / `deep`), `render_digest_markdown()`, `BiliClient.build_digest()`, `BiliClient.download_digest()`, and `BiliClient.download_batch(..., digest_request=...)`.
+  - Exports a single clean `{title} [{bvid}].md` minimal structured document by default (combining video metadata, `[MM:SS]` subtitle lines, and bounded noise-stripped hot comments + top reply threads with pinned/UP markers and truncation status), with `--format json` for standard indented JSON (`schema_version: 1`) and `--stdout` for direct piping to AI agents/scripts.
+  - Integrated digest export with comment-depth selection into the TUI `4 工具` toolbox view.
+
+### Changed
+
+- Rewrote `README.md`, `README.en.md`, and package metadata to focus on user clarity and dual human + AI agent usability, removing internal implementation jargon.
+
 ## [1.2.1] - 2026-12-26
 
 ### Fixed
@@ -963,7 +979,8 @@ the system *larger* without making it *simpler*.
 - `--version` is now exposed as `-V` (capital), since `-v` is taken by
   `--video`. Matches yt-dlp / curl / pip convention.
 
-[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/Echoziness/bili-dl/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/Echoziness/bili-dl/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/Echoziness/bili-dl/compare/v1.1.7...v1.2.0
 [1.1.7]: https://github.com/Echoziness/bili-dl/compare/v1.1.6...v1.1.7

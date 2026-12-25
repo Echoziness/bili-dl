@@ -20,7 +20,14 @@ from .auth import (
     SessionStore,
 )
 from .client import BiliClient
-from .content import SubtitleTrack
+from .content import (
+    COMMENT_DEPTH_PRESETS,
+    DIGEST_SCHEMA_VERSION,
+    CommentDepthBudget,
+    SubtitleTrack,
+    format_digest,
+    render_digest_markdown,
+)
 from .core import (
     DEFAULT_REPLY_LIMIT,
     AppConfig,
@@ -35,6 +42,7 @@ from .core import (
     CancelledError,
     CancelToken,
     CommentDefaults,
+    CommentDepth,
     CommentFields,
     CommentProtocolError,
     CommentRequest,
@@ -44,6 +52,8 @@ from .core import (
     ContentError,
     CoverRequest,
     DependencyMissingError,
+    DigestFormat,
+    DigestRequest,
     DownloadDefaults,
     ErrorCode,
     ErrorInfo,
@@ -83,10 +93,12 @@ from .core import (
 )
 from .targets import PageMeta, ParsedReference, PartSelector, TargetKind, VideoMeta, VideoStats
 
-__version__ = "1.2.1"
+__version__ = "1.3.0"
 
 __all__ = [
+    "COMMENT_DEPTH_PRESETS",
     "DEFAULT_REPLY_LIMIT",
+    "DIGEST_SCHEMA_VERSION",
     "AppConfig",
     "Artifact",
     "ArtifactEvent",
@@ -102,6 +114,8 @@ __all__ = [
     "CancelToken",
     "CancelledError",
     "CommentDefaults",
+    "CommentDepth",
+    "CommentDepthBudget",
     "CommentFields",
     "CommentProtocolError",
     "CommentRequest",
@@ -113,6 +127,8 @@ __all__ = [
     "CoverRequest",
     "Credential",
     "DependencyMissingError",
+    "DigestFormat",
+    "DigestRequest",
     "DownloadDefaults",
     "ErrorCode",
     "ErrorInfo",
@@ -162,6 +178,8 @@ __all__ = [
     "WarningInfo",
     "WbiError",
     "__version__",
+    "format_digest",
     "load_config",
+    "render_digest_markdown",
     "write_config",
 ]

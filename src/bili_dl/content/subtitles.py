@@ -96,11 +96,11 @@ def _format_timestamp(seconds: int | float) -> str:
     return f"{hours:02}:{minutes:02}:{seconds_int:02},{ms:03}"
 
 
-def cues_to_srt(body: Any) -> str:
-    """Strictly validate every cue and render timed SRT text."""
+def parse_subtitle_cues(body: Any) -> list[tuple[float, float, str]]:
+    """Strictly validate every subtitle cue and return ``(start, end, text)`` tuples."""
     if not isinstance(body, list) or not body:
         raise ContentError(ErrorCode.SUBTITLE_ERROR, "字幕轨内容为空或格式异常")
-    cues: list[str] = []
+    cues: list[tuple[float, float, str]] = []
     for index, cue in enumerate(body, 1):
         if not isinstance(cue, dict):
             raise ContentError(ErrorCode.SUBTITLE_ERROR, f"第 {index} 条字幕格式异常")
@@ -119,8 +119,16 @@ def cues_to_srt(body: Any) -> str:
         ):
             raise ContentError(ErrorCode.SUBTITLE_ERROR, f"第 {index} 条字幕的时间戳或正文异常")
         text = "\n".join(line for line in content.splitlines() if line.strip())
-        cues.append(f"{index}\n{_format_timestamp(start)} --> {_format_timestamp(end)}\n{text}\n\n")
-    return "".join(cues)
+        cues.append((float(start), float(end), text))
+    return cues
+
+
+def cues_to_srt(body: Any) -> str:
+    """Strictly validate every cue and render timed SRT text."""
+    return "".join(
+        f"{index}\n{_format_timestamp(start)} --> {_format_timestamp(end)}\n{text}\n\n"
+        for index, (start, end, text) in enumerate(parse_subtitle_cues(body), 1)
+    )
 
 
 def fetch_part_tracks(

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
+import functools
+import tempfile
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional, TypeVar
 
 from ..auth.credential import Credential
 from ..core.config import AppConfig
@@ -28,7 +31,7 @@ from ..core.fs import (
     resolve_destination,
     staging_dir,
 )
-from ..core.http import BiliHttpClient
+from ..core.http import DEFAULT_TIMEOUT, BiliHttpClient
 from ..core.models import (
     Artifact,
     ArtifactKind,
@@ -43,6 +46,26 @@ from ..targets.resolver import PageMeta, TargetKind, VideoMeta, resolve_target, 
 from . import ffmpeg as ff
 from . import ytdlp_adapter
 
+_MAX_EMBED_COVER_BYTES = 20 * 1024 * 1024
+_T = TypeVar("_T")
+
+
+def _run_with_cover_fallback(
+    op: Callable[..., _T],
+    *args: Any,
+    metadata: Optional[ff.ContainerMetadata],
+    cover_path: Optional[Path],
+    label: str,
+    add_warning: Callable[[str, str], None],
+) -> _T:
+    base_kwargs: dict[str, Any] = {"metadata": metadata} if metadata is not None else {}
+    if cover_path is not None:
+        try:
+            return op(*args, **base_kwargs, cover_path=cover_path)
+        except PostProcessError as exc:
+            add_warning("cover_embed_skipped", f"{label}封面内嵌失败，已跳过封面：{exc.message}")
+    return op(*args, **base_kwargs)
+
 
 @dataclass(frozen=True)
 class _PlannedEntry:
@@ -50,6 +73,82 @@ class _PlannedEntry:
     variables: Optional[dict[str, str | int]]
     default_template: str
     container_metadata: Optional[ff.ContainerMetadata] = None
+    cover_url: Optional[str] = None
+
+
+class _LazyCoverCache:
+    """Best-effort cookie-less cover fetcher scoped to a single download task."""
+
+    def __init__(
+        self,
+        *,
+        enabled: bool,
+        ffmpeg_bin: Optional[str],
+        http: Optional[BiliHttpClient],
+        proxy: str,
+        timeout: float,
+        add_warning: Callable[[str, str], None],
+    ) -> None:
+        self._enabled = enabled and ffmpeg_bin is not None
+        self._ffmpeg_bin = ffmpeg_bin
+        self._http = http
+        self._proxy = proxy
+        self._timeout = timeout
+        self._add_warning = add_warning
+        self._temp_dir: Optional[tempfile.TemporaryDirectory[str]] = None
+        self._cache: dict[str, Optional[Path]] = {}
+
+    def get(self, cover_url: Optional[str]) -> Optional[Path]:
+        if not self._enabled or not cover_url or self._ffmpeg_bin is None:
+            return None
+        if cover_url in self._cache:
+            return self._cache[cover_url]
+
+        owned_http: Optional[BiliHttpClient] = None
+        try:
+            public_http = self._http.public() if self._http is not None else None
+            if public_http is None:
+                owned_http = BiliHttpClient(proxy=self._proxy, timeout=self._timeout)
+                public_http = owned_http
+            data, _content_type = public_http.get_bytes(
+                cover_url, timeout=min(self._timeout, DEFAULT_TIMEOUT)
+            )
+            if not data:
+                self._add_warning("cover_embed_skipped", "跳过封面内嵌：封面响应为空")
+                self._cache[cover_url] = None
+                return None
+            if len(data) > _MAX_EMBED_COVER_BYTES:
+                self._add_warning("cover_embed_skipped", "跳过封面内嵌：封面体积超过上限")
+                self._cache[cover_url] = None
+                return None
+            if self._temp_dir is None:
+                self._temp_dir = tempfile.TemporaryDirectory(prefix=".bili_dl_cover_")
+            cache_dir = Path(self._temp_dir.name)
+            raw_path = cache_dir / f"raw_{uuid.uuid4().hex[:8]}.img"
+            raw_path.write_bytes(data)
+            prepared = ff.prepare_cover_image(raw_path, cache_dir, self._ffmpeg_bin)
+            self._cache[cover_url] = prepared
+            return prepared
+        except (BiliError, OSError) as exc:
+            detail = exc.message if isinstance(exc, BiliError) else str(exc)
+            self._add_warning("cover_embed_skipped", f"跳过封面内嵌：{detail}")
+            self._cache[cover_url] = None
+            return None
+        finally:
+            if owned_http is not None:
+                owned_http.close()
+
+    def close(self) -> None:
+        if self._temp_dir is not None:
+            with contextlib.suppress(OSError):
+                self._temp_dir.cleanup()
+            self._temp_dir = None
+
+    def __enter__(self) -> _LazyCoverCache:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.close()
 
 
 def _build_container_metadata(meta: VideoMeta, page: PageMeta) -> ff.ContainerMetadata:
@@ -139,36 +238,45 @@ class MediaService:
             artifacts: list[Artifact] = []
             partial_error: Optional[BiliError] = None
 
-            for entry in plan:
-                if cancel is not None:
-                    cancel.raise_if_cancelled()
-                template = (
-                    request.filename_template
-                    or self.config.download.filename_template
-                    or entry.default_template
-                )
-                entry_artifacts, entry_partial = self._download_one(
-                    entry.url,
-                    variables=entry.variables,
-                    template=template,
-                    container_metadata=(
-                        entry.container_metadata if request.embed_metadata else None
-                    ),
-                    request=request,
-                    output_dir=output_dir,
-                    audio_dir=audio_dir,
-                    format_selector=format_selector,
-                    credential=credential,
-                    insecure=insecure,
-                    ffmpeg_bin=ffmpeg_bin,
-                    task_id=task_id,
-                    on_event=on_event,
-                    cancel=cancel,
-                    add_warning=add_warning,
-                )
-                artifacts.extend(entry_artifacts)
-                if entry_partial is not None and partial_error is None:
-                    partial_error = entry_partial
+            with _LazyCoverCache(
+                enabled=request.embed_metadata,
+                ffmpeg_bin=ffmpeg_bin,
+                http=http,
+                proxy=self.proxy,
+                timeout=self.config.network.timeout,
+                add_warning=add_warning,
+            ) as cover_cache:
+                for entry in plan:
+                    if cancel is not None:
+                        cancel.raise_if_cancelled()
+                    template = (
+                        request.filename_template
+                        or self.config.download.filename_template
+                        or entry.default_template
+                    )
+                    entry_artifacts, entry_partial = self._download_one(
+                        entry.url,
+                        variables=entry.variables,
+                        template=template,
+                        container_metadata=(
+                            entry.container_metadata if request.embed_metadata else None
+                        ),
+                        get_cover=functools.partial(cover_cache.get, entry.cover_url),
+                        request=request,
+                        output_dir=output_dir,
+                        audio_dir=audio_dir,
+                        format_selector=format_selector,
+                        credential=credential,
+                        insecure=insecure,
+                        ffmpeg_bin=ffmpeg_bin,
+                        task_id=task_id,
+                        on_event=on_event,
+                        cancel=cancel,
+                        add_warning=add_warning,
+                    )
+                    artifacts.extend(entry_artifacts)
+                    if entry_partial is not None and partial_error is None:
+                        partial_error = entry_partial
 
             if partial_error is not None:
                 return TaskResult(
@@ -270,6 +378,7 @@ class MediaService:
                     variables=variables,
                     default_template=default_tpl,
                     container_metadata=_build_container_metadata(meta, page),
+                    cover_url=meta.cover_url,
                 )
             )
         return items
@@ -281,6 +390,7 @@ class MediaService:
         variables: Optional[dict[str, str | int]],
         template: str,
         container_metadata: Optional[ff.ContainerMetadata],
+        get_cover: Callable[[], Optional[Path]],
         request: MediaRequest,
         output_dir: Path,
         audio_dir: Path,
@@ -335,6 +445,7 @@ class MediaService:
                         policy,
                         ffmpeg_bin,
                         container_metadata,
+                        get_cover(),
                         task_id,
                         on_event,
                         add_warning,
@@ -378,6 +489,7 @@ class MediaService:
                 else ("{title} [{bvid}]" if staged.bvid else "{title}")
             )
 
+            cover_path = get_cover()
             if request.mode == MediaMode.AUDIO:
                 return self._finish_audio_only(
                     staged.filepath,
@@ -388,6 +500,7 @@ class MediaService:
                     policy,
                     ffmpeg_bin,
                     container_metadata,
+                    cover_path,
                     task_id,
                     on_event,
                     add_warning,
@@ -404,6 +517,7 @@ class MediaService:
                 policy,
                 ffmpeg_bin,
                 container_metadata,
+                cover_path,
                 task_id,
                 on_event,
                 add_warning,
@@ -419,6 +533,7 @@ class MediaService:
         policy: ConflictPolicy,
         ffmpeg_bin: Optional[str],
         container_metadata: Optional[ff.ContainerMetadata],
+        cover_path: Optional[Path],
         task_id: str,
         on_event: Optional[EventSink],
         add_warning: Callable[[str, str], None],
@@ -429,10 +544,15 @@ class MediaService:
                 on_event, StageEvent(task_id=task_id, stage="postprocessing", detail="repair_audio")
             )
             try:
-                if container_metadata is not None:
-                    ff.repair_audio_container(staged_file, ffmpeg_bin, metadata=container_metadata)
-                else:
-                    ff.repair_audio_container(staged_file, ffmpeg_bin)
+                _run_with_cover_fallback(
+                    ff.repair_audio_container,
+                    staged_file,
+                    ffmpeg_bin,
+                    metadata=container_metadata,
+                    cover_path=cover_path,
+                    label="音频",
+                    add_warning=add_warning,
+                )
             except PostProcessError as exc:
                 add_warning("audio_repair_failed", exc.message)
                 partial_error = exc
@@ -460,6 +580,7 @@ class MediaService:
         policy: ConflictPolicy,
         ffmpeg_bin: Optional[str],
         container_metadata: Optional[ff.ContainerMetadata],
+        cover_path: Optional[Path],
         task_id: str,
         on_event: Optional[EventSink],
         add_warning: Callable[[str, str], None],
@@ -474,22 +595,25 @@ class MediaService:
             )
             repaired_flac = False
             try:
-                if container_metadata is not None:
-                    repaired_flac = ff.repair_flac_video_container(
-                        staged_file, ffmpeg_bin, metadata=container_metadata
-                    )
-                else:
-                    repaired_flac = ff.repair_flac_video_container(staged_file, ffmpeg_bin)
+                repaired_flac = _run_with_cover_fallback(
+                    ff.repair_flac_video_container,
+                    staged_file,
+                    ffmpeg_bin,
+                    metadata=container_metadata,
+                    cover_path=cover_path,
+                    label="视频",
+                    add_warning=add_warning,
+                )
             except PostProcessError as exc:
                 add_warning("flac_video_repair_failed", exc.message)
                 partial_error = exc
                 flac_repair_failed = True
 
+            has_meta = container_metadata is not None and not container_metadata.is_empty()
             if (
                 not repaired_flac
                 and not flac_repair_failed
-                and container_metadata is not None
-                and not container_metadata.is_empty()
+                and (has_meta or cover_path is not None)
                 and ext.lower() == "mp4"
             ):
                 emit_event(
@@ -497,7 +621,16 @@ class MediaService:
                     StageEvent(task_id=task_id, stage="postprocessing", detail="embed_metadata"),
                 )
                 try:
-                    ff.embed_media_metadata(staged_file, ffmpeg_bin, container_metadata)
+                    _run_with_cover_fallback(
+                        ff.embed_media_metadata,
+                        staged_file,
+                        ffmpeg_bin,
+                        container_metadata if has_meta else None,
+                        metadata=None,
+                        cover_path=cover_path,
+                        label="视频",
+                        add_warning=add_warning,
+                    )
                 except PostProcessError as exc:
                     add_warning("metadata_embed_failed", exc.message)
                     if partial_error is None:
@@ -525,6 +658,7 @@ class MediaService:
                 policy,
                 ffmpeg_bin,
                 container_metadata,
+                cover_path,
                 task_id,
                 on_event,
                 add_warning,
@@ -544,6 +678,7 @@ class MediaService:
         policy: ConflictPolicy,
         ffmpeg_bin: Optional[str],
         container_metadata: Optional[ff.ContainerMetadata],
+        cover_path: Optional[Path],
         task_id: str,
         on_event: Optional[EventSink],
         add_warning: Callable[[str, str], None],
@@ -564,12 +699,16 @@ class MediaService:
         try:
             with staging_dir(audio_dir) as audio_stage:
                 staged_audio = audio_stage / "extracted.m4a"
-                if container_metadata is not None:
-                    ff.extract_audio_single_pass(
-                        source_video, staged_audio, ffmpeg_bin, metadata=container_metadata
-                    )
-                else:
-                    ff.extract_audio_single_pass(source_video, staged_audio, ffmpeg_bin)
+                _run_with_cover_fallback(
+                    ff.extract_audio_single_pass,
+                    source_video,
+                    staged_audio,
+                    ffmpeg_bin,
+                    metadata=container_metadata,
+                    cover_path=cover_path,
+                    label="音频",
+                    add_warning=add_warning,
+                )
                 published_audio, skipped_audio = atomic_publish(staged_audio, audio_dest, policy)
             a_art = Artifact(ArtifactKind.AUDIO, published_audio, skipped=skipped_audio)
             emit_event(on_event, ArtifactEvent(task_id=task_id, artifact=a_art))

@@ -34,13 +34,15 @@ bili-dl -v BV1ra411d7xU                             # 仅视频（保留声音�
 bili-dl -a BV1ra411d7xU                             # 仅音频（原流直出不二次转码）
 bili-dl download BV1ra411d7xU -p 1-3 --quality 1080p
 bili-dl download BV1ra411d7xU --vcodec hevc --acodec flac
-bili-dl download BV1ra411d7xU --no-metadata         # 不写入容器元数据
+bili-dl download BV1ra411d7xU --no-metadata         # 不写入容器元数据与封面图
 bili-dl info BV1ra411d7xU                           # 只读解析视频完整元数据与分 P
 bili-dl cover BV1ra411d7xU                          # 独立下载高清封面原图
+bili-dl digest BV1ra411d7xU                         # 导出单文件 AI 摘要 .md（元数据 + 字幕 + 高赞评论）
+bili-dl digest BV1ra411d7xU --stdout                # 直接将摘要输出到 stdout（便于管道传给 AI / Agent）
 bili-dl download --batch urls.txt --overwrite
 ```
 
-- **原生容器元数据**：下载 MP4 视频与 M4A 音频时默认通过 FFmpeg `-f ffmetadata` + `-c copy` 无损写入标题、UP 主、发布日期、分区、简介与规范链接（可用 `--no-metadata` 关闭），不重编码、不破坏无损 FLAC 与 AAC 延迟。
+- **原生容器元数据与封面内嵌**：下载 MP4 视频与 M4A 音频时默认通过 FFmpeg `-f ffmetadata` + `-c copy` 写入标题、UP 主、发布日期、分区、简介与规范链接，同时将高清封面原图以 `attached_pic` 嵌入容器（JPEG/PNG 零重编码直通，WebP 自动转单帧 JPEG；封面拉取异常自动软降级跳过，不影响主下载；可用 `--no-metadata` 统一关闭）。
 
 - **统一安全命名**：默认单 P 为 `{title} [{bvid}].ext`，多 P 自动带 `p{part}`（如 `标题 [BVxxx] p2.mp4`），避免同标题或多分 P 互相覆盖。
 - **自定义相对模板**：支持 `--template` 或在 `config.toml` 中配置 `download.filename_template`，可用占位符包括 `{title}`、`{bvid}`、`{aid}`、`{part}`、`{part_title}`、`{owner}`、`{lan}`、`{root_id}`、`{sort}`，支持整数补零（如 `{part:02d}`）与正斜杠子目录（如 `{title} [{bvid}]/{title}`），自动清洗非法字符、转义 Windows 保留名并拒绝越界路径。
@@ -61,8 +63,17 @@ bili-dl comments BV1ra411d7xU --sort hot --limit 100
 bili-dl comments BV1ra411d7xU --with-replies --reply-limit 20
 bili-dl comments BV1ra411d7xU --root 317745878352 --limit 50
 bili-dl comments --batch urls.txt --full
+# 面向 AI 与人阅读的单文件摘要（默认极简结构化 .md，可选 --format json）
+bili-dl digest BV1ra411d7xU                                  # 默认 standard：20 条热评 + 前 5 条各 5 条楼中楼
+bili-dl digest BV1ra411d7xU --comment-depth none             # 只要视频信息与字幕，不拉评论
+bili-dl digest BV1ra411d7xU --comment-depth brief            # 前 20 条热评，不展开楼中楼
+bili-dl digest BV1ra411d7xU --comment-depth deep             # 前 50 条热评 + 前 15 条各 10 条楼中楼
+bili-dl digest BV1ra411d7xU --format json                    # 导出标准缩进 JSON（.digest.json）
+bili-dl digest BV1ra411d7xU --stdout                         # 直接输出到标准输出，适合管道接入 AI / Agent
+bili-dl digest --batch urls.txt
 ```
 
+- `digest` 默认输出单后缀 `{title} [{bvid}].md` 极简结构化文本（零冗余装饰、比缩进 JSON 省约一半 Token、在编辑器和 AI 平台中均易读），汇总视频元信息、`[00:00]` 字幕正文（无官方字幕时诚实标注 `unavailable`）与高信噪比有界评论（标注 `[置顶]` / `[UP]` / `[UP赞]` 与截断状态）；需要机器解析字段时可加 `--format json` 或调用 Python SDK `build_digest()`。不做无上限全量拉取，需要全量评论请使用 `comments` 子命令。
 - 字幕接口 `/x/player/wbi/v2` 自动使用 WBI 签名；字幕 CDN、封面原图与 `b23.tv` 短链解析绝不携带登录 Cookie。默认取首条可用轨道，支持按语言优先级匹配或 `--all-subs`。
 - 评论默认导出阅读友好的精简字段（`--full` 保留原始字段，两种模式均去掉嵌套回复预览）；开启 `--with-replies` 时跳过 `rcount == 0` 的主评并按 `--reply-limit`（默认 20，`0` 不限）受控节流拉取楼中楼，结果写入 `.comments.tree.json`（`kind: "comment_tree"`）。失败或 Ctrl+C 保留已有旧文件。
 
@@ -71,7 +82,7 @@ bili-dl comments --batch urls.txt --full
 直接运行 `bili-dl`（或 `bili-dl tui`）打开基于 Textual 的全屏无框交互界面：
 
 - **无框极简左栏 + 居中留白舞台**：去掉传统边框堆叠与常驻空白监控区，以柔和灰阶分层承载 `1 下载`、`2 评论`、`3 批量`、`4 工具`、`5 账号`、`6 设置` 六个视图（窄屏自动折成顶部横栏），所有选项改用一键可点的横向胶囊。
-- **按需展开与实用工具箱**：下载页支持一键「解析预览」（展示完整元信息、互动数据与分 P，并可顺手保存封面）和字幕「探查轨道」；独立「工具」页集中提供高清封面提取与视频信息解析；任务运行时底部轻盈浮起播放器式进度条（速率 + ETA + 取消），按 `Ctrl+L` / `L` 按需拉开活动日志抽屉，空闲时零噪点。
+- **按需展开与实用工具箱**：下载页支持一键「解析预览」（展示完整元信息、互动数据与分 P，并可顺手保存封面）和字幕「探查轨道」；独立「工具」页集中提供高清封面提取、AI 摘要导出（可选评论采样深度）与视频信息解析；任务运行时底部轻盈浮起播放器式进度条（速率 + ETA + 取消），按 `Ctrl+L` / `L` 按需拉开活动日志抽屉，空闲时零噪点。
 - **批量与账号闭环**：批量页支持直接多行粘贴或导入清单文件，结果表逐条展示状态并支持一键「仅重试失败项」；启动时绝不主动探测网络或登录，执行任务遇到未登录自动弹出居中扫码弹窗并在完成后续跑。
 - **主题与终端兼容**：内置 **暗色 / 灰调 / 亮色 / 透明背景** 四套配色方案（`Ctrl+T` / `T` 循环切换，`F1` / `?` 帮助）；二维码登录自动全屏铺开，最大化适配中小终端窗口；遵循 `--no-color` / `NO_COLOR`，`TERM=dumb` 下给出明确 CLI 提示。
 

@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 独立前端层 | `cli/`、`tui/` | Click + Rich 命令行（含 `--json`）与全屏 Textual 交互工作台；彼此平级解耦，只消费公开 SDK |
 | Public SDK 门面 | `__init__.py`、`client.py` | `BiliClient` 统一编排、连接池生命周期与批量调度 |
-| 领域层 | `auth/`、`targets/`、`media/`、`content/` | 认证与续期事务、目标与多 P 解析、进程内媒体引擎、原生字幕与评论 |
+| 领域层 | `auth/`、`targets/`、`media/`、`content/` | 认证与续期事务、目标与多 P 解析、进程内媒体引擎、字幕/封面/评论/摘要 |
 | 核心基础设施 | `core/` | 类型化异常/事件/模型、`httpx[socks]` 传输、WBI 签名、安全命名与原子 staging、`platformdirs` 路径与分组配置 |
 
 `tests/test_architecture_guard.py` 通过 AST 强制约束：
@@ -40,7 +40,7 @@ Core 全部为同步阻塞接口且无全局可变状态，通过 `CancelToken`�
 - `media/isobmff.py` 提供有边界的纯 Python ISO BMFF box 解析（不依赖 `ffprobe`），检查 `stsd` 中的 `fLaC` sample entry。
 - `media/ffmpeg.py`：
   - `find_ffmpeg()` 优先严格验证 `IMAGEIO_FFMPEG_EXE`（`-version`，5s 超时，无效不静默回退），其次由 `imageio-ffmpeg` 解析包内/Conda/PATH，同一路径传入 `yt-dlp` 的 `ffmpeg_location`。捕获 stderr 固定 UTF-8 + `errors="replace"`。
-  - `repair_audio_container()`、单遍 `extract_audio_single_pass()`、`repair_flac_video_container()` 与非 FLAC 场景的 `embed_media_metadata()` 均通过临时 `-f ffmetadata` 文件 + `-c copy -movflags +faststart` 无损写入公开容器元数据（避免命令行转义/长度限制，可通过 `--no-metadata` / `embed_metadata=False` 关闭），仅为 `fLaC` 设 `-use_editlist 0`（保留 AAC 编码延迟处理）。
+  - `repair_audio_container()`、单遍 `extract_audio_single_pass()`、`repair_flac_video_container()` 与非 FLAC 场景的 `embed_media_metadata()` 均通过临时 `-f ffmetadata` 文件 + `-c copy -movflags +faststart` 写入公开容器元数据，并支持同步内嵌 `attached_pic` 高清封面（JPEG/PNG 零重编码直通，WebP 自动转单帧 JPEG；单次任务经 cookie-less `http.public()` 惰性缓存复用，失败软降级告警，可通过 `--no-metadata` / `embed_metadata=False` 统一关闭），仅为 `fLaC` 设 `-use_editlist 0`（保留 AAC 编码延迟处理）。
   - `repair_flac_video_container()` 仅对含 `fLaC` 的合并视频执行 `-ignore_editlist 1 -c copy -use_editlist 0 -movflags +faststart+negative_cts_offsets`，恢复隐藏尾包并保持视频帧哈希与 PTS。
   - `all` 模式搭配 `ConflictPolicy.SKIP` 时，若本地目标视频已存在且非空而音频缺失，直接复用本地视频执行单遍音频提取，不重复触发下载。
   - 后处理失败保留已落盘视频并返回 `TaskStatus.PARTIAL`（退出码 `1`），不再伪装为成功。

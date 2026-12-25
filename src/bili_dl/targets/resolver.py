@@ -22,6 +22,7 @@ from ..core.http import DEFAULT_TIMEOUT, BiliHttpClient, unwrap_api_data
 VIDEO_INFO_API = "https://api.bilibili.com/x/web-interface/view"
 
 _BILI_HOSTS = frozenset({"bilibili.com", "www.bilibili.com", "m.bilibili.com"})
+_COVER_HOSTS = ("hdslb.com", "bilibili.com")
 _SHORT_HOSTS = frozenset({"b23.tv", "www.b23.tv"})
 _URL_IN_TEXT = re.compile(r"https?://[^\s<>]+")
 _TRAILING_PUNCT = "，。；！）】),.;!]"
@@ -289,6 +290,28 @@ def resolve_target(http: BiliHttpClient, raw: str) -> ParsedReference:
     return parse_reference(extracted)
 
 
+def _normalize_cover_url(value: Any) -> Optional[str]:
+    """Validate Bilibili cover CDN URLs and upgrade plaintext HTTP to HTTPS."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    raw = value.strip()
+    if raw.startswith("//"):
+        raw = "https:" + raw
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return None
+    host = (parsed.hostname or "").lower()
+    if (
+        parsed.scheme not in {"http", "https"}
+        or parsed.username is not None
+        or parsed.password is not None
+        or not any(host == domain or host.endswith("." + domain) for domain in _COVER_HOSTS)
+    ):
+        return None
+    return str(urllib.parse.urlunsplit(parsed._replace(scheme="https")))
+
+
 def resolve_video_meta(
     http: BiliHttpClient,
     raw: str,
@@ -322,8 +345,7 @@ def resolve_video_meta(
     owner_name = str(owner.get("name") or "") if isinstance(owner, dict) else ""
     owner_mid_raw = owner.get("mid") if isinstance(owner, dict) else None
     owner_mid = owner_mid_raw if type(owner_mid_raw) is int and owner_mid_raw > 0 else None
-    pic = data.get("pic")
-    cover_url = pic if isinstance(pic, str) and pic.startswith(("http://", "https://")) else None
+    cover_url = _normalize_cover_url(data.get("pic"))
     desc_raw = data.get("desc")
     description = desc_raw.strip() if isinstance(desc_raw, str) else ""
     pubdate_raw = data.get("pubdate")

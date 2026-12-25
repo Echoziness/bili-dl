@@ -8,6 +8,7 @@ from .ffmpeg import (
     embed_media_metadata,
     extract_audio_single_pass,
     find_ffmpeg,
+    prepare_cover_image,
     repair_audio_container,
     repair_flac_video_container,
 )
@@ -36,6 +37,7 @@ __all__ = [
     "find_ffmpeg",
     "has_flac_sample_entry",
     "iter_boxes",
+    "prepare_cover_image",
     "repair_audio_container",
     "repair_flac_video_container",
     "top_level_boxes",

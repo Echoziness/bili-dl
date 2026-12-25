@@ -203,12 +203,97 @@ def _format_failure(prefix: str, stderr: str, target_path: Path) -> str:
     return f"{base}；{hint}" if hint else base
 
 
+_JPEG_MAGIC = b"\xff\xd8\xff"
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+
+def prepare_cover_image(source_cover: Path, directory: Path, ffmpeg_bin: str) -> Path:
+    """Return a JPEG/PNG cover path suitable for MP4/M4A ``attached_pic`` embedding.
+
+    JPEG and PNG images are returned untouched (zero re-encoding). Other image
+    formats such as WebP are transcoded to a single-frame JPEG in *directory*.
+    """
+    try:
+        with source_cover.open("rb") as handle:
+            header = handle.read(16)
+    except OSError as exc:
+        raise PostProcessError(f"无法读取封面图片：{exc}") from exc
+
+    if not header:
+        raise PostProcessError("封面图片为空，无法内嵌")
+    if header.startswith(_JPEG_MAGIC) or header.startswith(_PNG_MAGIC):
+        return source_cover
+
+    converted = directory / f"._cover_{uuid.uuid4().hex[:8]}.jpg"
+    rc, stderr = _run_ffmpeg(
+        [
+            ffmpeg_bin,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            str(source_cover),
+            "-frames:v",
+            "1",
+            "-q:v",
+            "2",
+            str(converted),
+        ]
+    )
+    if rc != 0 or not converted.exists() or converted.stat().st_size == 0:
+        with contextlib.suppress(OSError):
+            converted.unlink(missing_ok=True)
+        raise PostProcessError(_format_failure("封面转码为 JPEG 失败", stderr, converted))
+    return converted
+
+
+@contextlib.contextmanager
+def _prepared_cover(
+    directory: Path, cover_path: Optional[Path], ffmpeg_bin: str
+) -> Iterator[Optional[Path]]:
+    if cover_path is None:
+        yield None
+        return
+    prepared = prepare_cover_image(cover_path, directory, ffmpeg_bin)
+    try:
+        yield prepared
+    finally:
+        if prepared != cover_path:
+            with contextlib.suppress(OSError):
+                prepared.unlink(missing_ok=True)
+
+
+def _build_input_args(
+    ffmpeg_bin: str,
+    source: Path,
+    *,
+    meta_path: Optional[Path],
+    cover_img: Optional[Path],
+    pre_input: tuple[str, ...] = (),
+) -> tuple[list[str], Optional[int], Optional[int]]:
+    cmd = [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error", *pre_input, "-i", str(source)]
+    next_idx = 1
+    meta_idx: Optional[int] = None
+    cover_idx: Optional[int] = None
+    if meta_path is not None:
+        meta_idx = next_idx
+        next_idx += 1
+        cmd.extend(["-f", "ffmetadata", "-i", str(meta_path)])
+    if cover_img is not None:
+        cover_idx = next_idx
+        next_idx += 1
+        cmd.extend(["-i", str(cover_img)])
+    return cmd, meta_idx, cover_idx
+
+
 def repair_audio_container(
     source: Path,
     ffmpeg_bin: str,
     *,
     dest: Optional[Path] = None,
     metadata: Optional[ContainerMetadata] = None,
+    cover_path: Optional[Path] = None,
 ) -> Path:
     """Lossless zero-copy remux to a faststart ISOM container.
 
@@ -230,26 +315,23 @@ def repair_audio_container(
         raise PostProcessError(f"无法创建音频输出目录：{exc}") from exc
 
     try:
-        with _ffmetadata_file(output.parent, metadata) as meta_path:
-            cmd = [
-                ffmpeg_bin,
-                "-y",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-i",
-                str(source),
-            ]
-            if meta_path is not None:
-                cmd.extend(["-f", "ffmetadata", "-i", str(meta_path)])
+        with (
+            _ffmetadata_file(output.parent, metadata) as meta_path,
+            _prepared_cover(output.parent, cover_path, ffmpeg_bin) as cover_img,
+        ):
+            cmd, meta_idx, cover_idx = _build_input_args(
+                ffmpeg_bin, source, meta_path=meta_path, cover_img=cover_img
+            )
+            cmd.extend(["-map", "0:a"])
+            if cover_idx is not None:
+                cmd.extend(["-map", f"{cover_idx}:v:0"])
+            cmd.extend(["-c:a", "copy"])
+            if cover_idx is not None:
+                cmd.extend(["-c:v", "copy", "-disposition:v:0", "attached_pic"])
             cmd.extend(
                 [
-                    "-map",
-                    "0:a",
-                    "-c:a",
-                    "copy",
                     "-map_metadata",
-                    "1" if meta_path is not None else "0",
+                    str(meta_idx) if meta_idx is not None else "0",
                     "-movflags",
                     "+faststart",
                     *_audio_muxer_args(source),
@@ -285,6 +367,7 @@ def extract_audio_single_pass(
     ffmpeg_bin: str,
     *,
     metadata: Optional[ContainerMetadata] = None,
+    cover_path: Optional[Path] = None,
 ) -> Path:
     """Extract the primary audio stream into a faststart MP4/M4A in a single FFmpeg pass."""
     if not video_path.exists():
@@ -297,27 +380,35 @@ def extract_audio_single_pass(
         raise PostProcessError(f"无法创建音频输出目录：{exc}") from exc
 
     try:
-        with _ffmetadata_file(output_path.parent, metadata) as meta_path:
-            cmd = [
-                ffmpeg_bin,
-                "-y",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-i",
-                str(video_path),
-            ]
-            if meta_path is not None:
-                cmd.extend(["-f", "ffmetadata", "-i", str(meta_path)])
+        with (
+            _ffmetadata_file(output_path.parent, metadata) as meta_path,
+            _prepared_cover(output_path.parent, cover_path, ffmpeg_bin) as cover_img,
+        ):
+            cmd, meta_idx, cover_idx = _build_input_args(
+                ffmpeg_bin, video_path, meta_path=meta_path, cover_img=cover_img
+            )
+            if cover_idx is not None:
+                cmd.extend(
+                    [
+                        "-map",
+                        "0:a:0?",
+                        "-map",
+                        f"{cover_idx}:v:0",
+                        "-c:a",
+                        "copy",
+                        "-c:v",
+                        "copy",
+                        "-disposition:v:0",
+                        "attached_pic",
+                    ]
+                )
+            else:
+                cmd.extend(["-map", "0:a:0?", "-vn", "-c:a", "copy"])
+
             cmd.extend(
                 [
-                    "-map",
-                    "0:a:0?",
-                    "-vn",
-                    "-c:a",
-                    "copy",
                     "-map_metadata",
-                    "1" if meta_path is not None else "0",
+                    str(meta_idx) if meta_idx is not None else "0",
                     "-movflags",
                     "+faststart",
                     *_audio_muxer_args(video_path),
@@ -344,6 +435,7 @@ def repair_flac_video_container(
     ffmpeg_bin: str,
     *,
     metadata: Optional[ContainerMetadata] = None,
+    cover_path: Optional[Path] = None,
 ) -> bool:
     """Restore FLAC tail packets hidden by merger MP4 edit lists, preserving video PTS.
 
@@ -355,28 +447,39 @@ def repair_flac_video_container(
 
     temporary = video_path.with_name(f"._flacfix_{video_path.stem}_{uuid.uuid4().hex[:8]}.mp4")
     try:
-        with _ffmetadata_file(video_path.parent, metadata) as meta_path:
-            cmd = [
+        with (
+            _ffmetadata_file(video_path.parent, metadata) as meta_path,
+            _prepared_cover(video_path.parent, cover_path, ffmpeg_bin) as cover_img,
+        ):
+            cmd, meta_idx, cover_idx = _build_input_args(
                 ffmpeg_bin,
-                "-y",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-ignore_editlist",
-                "1",
-                "-i",
-                str(video_path),
-            ]
-            if meta_path is not None:
-                cmd.extend(["-f", "ffmetadata", "-i", str(meta_path)])
+                video_path,
+                meta_path=meta_path,
+                cover_img=cover_img,
+                pre_input=("-ignore_editlist", "1"),
+            )
+            if cover_idx is not None:
+                cmd.extend(
+                    [
+                        "-map",
+                        "0:v:0",
+                        "-map",
+                        "0:a?",
+                        "-map",
+                        f"{cover_idx}:v:0",
+                        "-c",
+                        "copy",
+                        "-disposition:v:1",
+                        "attached_pic",
+                    ]
+                )
+            else:
+                cmd.extend(["-map", "0", "-c", "copy"])
+
             cmd.extend(
                 [
-                    "-map",
-                    "0",
-                    "-c",
-                    "copy",
                     "-map_metadata",
-                    "1" if meta_path is not None else "0",
+                    str(meta_idx) if meta_idx is not None else "0",
                     "-movflags",
                     "+faststart+negative_cts_offsets",
                     "-f",
@@ -408,35 +511,46 @@ def repair_flac_video_container(
 def embed_media_metadata(
     media_path: Path,
     ffmpeg_bin: str,
-    metadata: ContainerMetadata,
+    metadata: Optional[ContainerMetadata] = None,
+    *,
+    cover_path: Optional[Path] = None,
 ) -> bool:
-    """Write public metadata into a non-FLAC MP4 container via zero-copy faststart remux."""
-    if metadata.is_empty() or not media_path.exists():
+    """Write public metadata and/or ``attached_pic`` cover into an MP4 container."""
+    has_meta = metadata is not None and not metadata.is_empty()
+    if (not has_meta and cover_path is None) or not media_path.exists():
         return False
 
     temporary = media_path.with_name(f"._tag_{media_path.stem}_{uuid.uuid4().hex[:8]}.mp4")
     try:
-        with _ffmetadata_file(media_path.parent, metadata) as meta_path:
-            assert meta_path is not None
-            rc, stderr = _run_ffmpeg(
+        with (
+            _ffmetadata_file(media_path.parent, metadata) as meta_path,
+            _prepared_cover(media_path.parent, cover_path, ffmpeg_bin) as cover_img,
+        ):
+            cmd, meta_idx, cover_idx = _build_input_args(
+                ffmpeg_bin, media_path, meta_path=meta_path, cover_img=cover_img
+            )
+            if cover_idx is not None:
+                cmd.extend(
+                    [
+                        "-map",
+                        "0:v:0",
+                        "-map",
+                        "0:a?",
+                        "-map",
+                        f"{cover_idx}:v:0",
+                        "-c",
+                        "copy",
+                        "-disposition:v:1",
+                        "attached_pic",
+                    ]
+                )
+            else:
+                cmd.extend(["-map", "0", "-c", "copy"])
+
+            cmd.extend(
                 [
-                    ffmpeg_bin,
-                    "-y",
-                    "-hide_banner",
-                    "-loglevel",
-                    "error",
-                    "-i",
-                    str(media_path),
-                    "-f",
-                    "ffmetadata",
-                    "-i",
-                    str(meta_path),
-                    "-map",
-                    "0",
-                    "-c",
-                    "copy",
                     "-map_metadata",
-                    "1",
+                    str(meta_idx) if meta_idx is not None else "0",
                     "-movflags",
                     "+faststart",
                     "-f",
@@ -444,6 +558,7 @@ def embed_media_metadata(
                     str(temporary),
                 ]
             )
+            rc, stderr = _run_ffmpeg(cmd)
         if rc != 0 or not temporary.exists():
             raise PostProcessError(_format_failure("写入视频元数据失败", stderr, media_path))
         if temporary.stat().st_size <= media_path.stat().st_size * REPAIR_MIN_SIZE_RATIO:

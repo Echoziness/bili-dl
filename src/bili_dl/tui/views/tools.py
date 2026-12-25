@@ -11,7 +11,15 @@ from textual.message import Message
 from textual.widgets import Button, Input, Static
 
 from ...core.config import AppConfig
-from ...core.models import ConflictPolicy, CoverRequest, TaskResult, TaskStatus
+from ...core.models import (
+    ArtifactKind,
+    CommentDepth,
+    ConflictPolicy,
+    CoverRequest,
+    DigestRequest,
+    TaskResult,
+    TaskStatus,
+)
 from ...targets.resolver import VideoMeta
 from ..runner import compact_path, format_video_meta, sanitize_text, validate_target
 from ..widgets.pills import PillGroup
@@ -22,9 +30,16 @@ _CONFLICT_OPTIONS: list[tuple[str, str]] = [
     ("自动重命名", ConflictPolicy.RENAME.value),
 ]
 
+_DIGEST_DEPTH_OPTIONS: list[tuple[str, str]] = [
+    ("不拉评论", CommentDepth.NONE.value),
+    ("简略 20条", CommentDepth.BRIEF.value),
+    ("标准 20+热评楼中楼", CommentDepth.STANDARD.value),
+    ("深入 50+热评楼中楼", CommentDepth.DEEP.value),
+]
+
 
 class ToolsView(VerticalScroll):
-    """Lightweight standalone utility stage for cover image extraction & metadata lookup."""
+    """Lightweight standalone utility stage for cover extraction, digest JSON & metadata lookup."""
 
     class InspectVideo(Message):
         def __init__(self, *, target: str) -> None:
@@ -33,6 +48,12 @@ class ToolsView(VerticalScroll):
 
     class SaveCover(Message):
         def __init__(self, *, target: str, request: CoverRequest) -> None:
+            super().__init__()
+            self.target = target
+            self.request = request
+
+    class ExportDigest(Message):
+        def __init__(self, *, target: str, request: DigestRequest) -> None:
             super().__init__()
             self.target = target
             self.request = request
@@ -52,16 +73,25 @@ class ToolsView(VerticalScroll):
                     id="tools-target",
                 )
 
-            with Vertical(classes="surface-sheet"), Horizontal(classes="option-row-last"):
-                yield Static(Text("冲突"), classes="option-key")
-                yield PillGroup(
-                    _CONFLICT_OPTIONS,
-                    value=self._config.download.conflict.value,
-                    id="tools-conflict",
-                )
+            with Vertical(classes="surface-sheet"):
+                with Horizontal(classes="option-row"):
+                    yield Static(Text("冲突"), classes="option-key")
+                    yield PillGroup(
+                        _CONFLICT_OPTIONS,
+                        value=self._config.download.conflict.value,
+                        id="tools-conflict",
+                    )
+                with Horizontal(classes="option-row-last"):
+                    yield Static(Text("摘要评论"), classes="option-key")
+                    yield PillGroup(
+                        _DIGEST_DEPTH_OPTIONS,
+                        value=CommentDepth.STANDARD.value,
+                        id="tools-digest-depth",
+                    )
 
             with Horizontal(classes="action-bar"):
                 yield Button("保存高清封面", id="btn-tools-cover", variant="primary", flat=True)
+                yield Button("导出 AI 摘要", id="btn-tools-digest", flat=True)
                 yield Button("解析视频信息", id="btn-tools-info", flat=True)
                 yield Button("清空", id="btn-tools-clear", flat=True, classes="ghost")
 
@@ -78,7 +108,7 @@ class ToolsView(VerticalScroll):
         self._config = config
         out_dir = compact_path(config.resolved_output_dir())
         self.query_one("#tools-dir-hint", Static).update(
-            Text(f"高清原图封面保存至 {out_dir}   ·   无 Cookie 公开直拉原图", style="dim")
+            Text(f"封面图与 AI 摘要 (.md) 保存至 {out_dir}", style="dim")
         )
         if sync_controls:
             self.query_one("#tools-conflict", PillGroup).set_value_silent(
@@ -86,7 +116,7 @@ class ToolsView(VerticalScroll):
             )
 
     def set_busy(self, busy: bool) -> None:
-        for btn_id in ("#btn-tools-cover", "#btn-tools-info"):
+        for btn_id in ("#btn-tools-cover", "#btn-tools-digest", "#btn-tools-info"):
             self.query_one(btn_id, Button).disabled = busy
 
     def _show_sheet(self, title: str, body: Text, *, tone: str = "") -> None:
@@ -103,6 +133,11 @@ class ToolsView(VerticalScroll):
         self._show_sheet("视频完整元信息", body)
 
     def show_cover_result(self, result: TaskResult) -> None:
+        self.show_task_result(result, subject="封面")
+
+    def show_task_result(self, result: TaskResult, *, subject: str = "封面") -> None:
+        if any(art.kind == ArtifactKind.DIGEST for art in result.artifacts):
+            subject = "摘要"
         body = Text()
         for idx, art in enumerate(result.artifacts[:4]):
             if idx > 0:
@@ -110,16 +145,26 @@ class ToolsView(VerticalScroll):
             icon = "↷ " if art.skipped else "✓ "
             body.append(icon, style="dim" if art.skipped else "green")
             body.append(compact_path(art.path))
+            if art.kind == ArtifactKind.DIGEST and art.metadata and not art.skipped:
+                tracks = art.metadata.get("subtitle_tracks", 0)
+                comments = art.metadata.get("comments_fetched", 0)
+                body.append(f"  （字幕 {tracks} 轨 · 评论 {comments} 条）", style="dim")
+
+        if result.warnings:
+            for warn in result.warnings[:3]:
+                body.append(f"\n! {sanitize_text(warn.message)}", style="yellow")
 
         if result.status == TaskStatus.SUCCEEDED:
-            self._show_sheet("封面保存完成", body, tone="ok")
+            self._show_sheet(f"{subject}保存完成", body, tone="ok")
         elif result.status == TaskStatus.SKIPPED:
-            self._show_sheet("已跳过（封面已存在）", body)
+            self._show_sheet(f"已跳过（{subject}已存在）", body)
         elif result.status == TaskStatus.CANCELLED:
             self._show_sheet("已取消", Text("已安全取消。", style="dim"), tone="warn")
         else:
-            msg = result.error.message if result.error else "封面下载失败"
-            self._show_sheet("封面下载失败", Text(sanitize_text(msg), style="red"), tone="err")
+            msg = result.error.message if result.error else f"{subject}任务失败"
+            self._show_sheet(
+                f"{subject}保存失败", Text(sanitize_text(msg), style="red"), tone="err"
+            )
 
     def _validated_target(self) -> Optional[str]:
         target = self.query_one("#tools-target", Input).value.strip()
@@ -141,6 +186,20 @@ class ToolsView(VerticalScroll):
         )
         self.post_message(self.SaveCover(target=target, request=req))
 
+    def _submit_digest(self) -> None:
+        target = self._validated_target()
+        if target is None:
+            return
+        conflict = ConflictPolicy(self.query_one("#tools-conflict", PillGroup).value)
+        depth = CommentDepth(self.query_one("#tools-digest-depth", PillGroup).value)
+        req = DigestRequest(
+            comment_depth=depth,
+            languages=self._config.subtitles.languages,
+            conflict=conflict,
+            filename_template=self._config.download.filename_template,
+        )
+        self.post_message(self.ExportDigest(target=target, request=req))
+
     def on_input_submitted(self, event: Input.Submitted) -> None:
         if event.input.id == "tools-target":
             self._submit_cover()
@@ -150,6 +209,8 @@ class ToolsView(VerticalScroll):
         bid = event.button.id
         if bid == "btn-tools-cover":
             self._submit_cover()
+        elif bid == "btn-tools-digest":
+            self._submit_digest()
         elif bid == "btn-tools-info":
             target = self._validated_target()
             if target is not None:

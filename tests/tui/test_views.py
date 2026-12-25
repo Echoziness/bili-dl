@@ -325,6 +325,20 @@ def test_tools_view_info_and_cover(tmp_path: Path) -> None:
                 artifacts=(Artifact(ArtifactKind.COVER, tmp_path / "cover.jpg"),),
             )
 
+        def download_digest(self, target: str, req: Any, **_kw: Any) -> TaskResult:
+            calls.append(f"digest:{target}:{req.comment_depth.value}:{req.conflict.value}")
+            return TaskResult(
+                target,
+                TaskStatus.SUCCEEDED,
+                artifacts=(
+                    Artifact(
+                        ArtifactKind.DIGEST,
+                        tmp_path / "demo.digest.json",
+                        metadata={"subtitle_tracks": 1, "comments_fetched": 20},
+                    ),
+                ),
+            )
+
     async def scenario() -> None:
         app = BiliTuiApp(
             config=AppConfig(),
@@ -343,6 +357,11 @@ def test_tools_view_info_and_cover(tmp_path: Path) -> None:
 
             app.query_one("#btn-tools-cover", Button).press()
             await _wait_until(pilot, lambda: f"cover:{BV}:skip" in calls and not app._busy)
+
+            app.query_one("#tools-digest-depth", PillGroup).value = "brief"
+            await pilot.pause()
+            app.query_one("#btn-tools-digest", Button).press()
+            await _wait_until(pilot, lambda: f"digest:{BV}:brief:skip" in calls and not app._busy)
 
     asyncio.run(scenario())
 

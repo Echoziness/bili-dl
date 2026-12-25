@@ -120,3 +120,156 @@ def test_container_metadata_ffmetadata_escaping_and_empty_check() -> None:
     assert "description=第一行\\\n第二行\\=值" in rendered
     assert f"comment=https://www.bilibili.com/video/{BV}" in rendered
     assert ff.ContainerMetadata().is_empty() is True
+
+
+def _ffmpeg_probe_text(ffmpeg_bin: str, media_path: Path) -> str:
+    proc = subprocess.run(
+        [ffmpeg_bin, "-hide_banner", "-i", str(media_path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    return proc.stderr
+
+
+def _synth_cover_and_media(ffmpeg_bin: str, tmp_path: Path) -> tuple[Path, Path, Path, Path, Path]:
+    jpg_cover = tmp_path / "cover.jpg"
+    webp_cover = tmp_path / "cover.webp"
+    mp4_aac = tmp_path / "sample_aac.mp4"
+    m4a_aac = tmp_path / "sample_aac.m4a"
+    m4a_flac = tmp_path / "sample_flac.m4a"
+
+    for args in (
+        [
+            ffmpeg_bin,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=0x00A1D6:s=64x64:d=0.1",
+            "-frames:v",
+            "1",
+            str(jpg_cover),
+        ],
+        [
+            ffmpeg_bin,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=0xFB7299:s=64x64:d=0.1",
+            "-frames:v",
+            "1",
+            str(webp_cover),
+        ],
+        [
+            ffmpeg_bin,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=160x90:d=0.5",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=0.5",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-shortest",
+            str(mp4_aac),
+        ],
+        [
+            ffmpeg_bin,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=0.5",
+            "-c:a",
+            "aac",
+            "-f",
+            "mp4",
+            str(m4a_aac),
+        ],
+        [
+            ffmpeg_bin,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=0.5",
+            "-c:a",
+            "flac",
+            "-strict",
+            "-2",
+            "-f",
+            "mp4",
+            str(m4a_flac),
+        ],
+    ):
+        res = subprocess.run(
+            args, capture_output=True, text=True, encoding="utf-8", errors="replace"
+        )
+        assert res.returncode == 0, res.stderr
+
+    return jpg_cover, webp_cover, mp4_aac, m4a_aac, m4a_flac
+
+
+def test_real_ffmpeg_cover_prepare_and_attached_pic_embedding(tmp_path: Path) -> None:
+    ffmpeg_bin = ff.find_ffmpeg()
+    if ffmpeg_bin is None:
+        pytest.skip("bundled ffmpeg not available")
+
+    jpg_cover, webp_cover, mp4_aac, m4a_aac, m4a_flac = _synth_cover_and_media(ffmpeg_bin, tmp_path)
+
+    # JPEG passes through untouched; WebP converts cleanly to JPEG
+    assert ff.prepare_cover_image(jpg_cover, tmp_path, ffmpeg_bin) == jpg_cover
+    converted = ff.prepare_cover_image(webp_cover, tmp_path, ffmpeg_bin)
+    assert converted != webp_cover and converted.read_bytes().startswith(b"\xff\xd8\xff")
+
+    meta = ff.ContainerMetadata(title="封面测试", artist="作者")
+
+    # 1. Embed metadata + attached_pic into MP4
+    assert ff.embed_media_metadata(mp4_aac, ffmpeg_bin, meta, cover_path=jpg_cover) is True
+    mp4_probe = _ffmpeg_probe_text(ffmpeg_bin, mp4_aac)
+    assert "(attached pic)" in mp4_probe
+    assert "封面测试" in mp4_probe
+
+    # 2. Extract audio from MP4 (which already carries an attached_pic) and embed cover into M4A
+    extracted_m4a = tmp_path / "extracted.m4a"
+    ff.extract_audio_single_pass(
+        mp4_aac, extracted_m4a, ffmpeg_bin, metadata=meta, cover_path=webp_cover
+    )
+    extracted_probe = _ffmpeg_probe_text(ffmpeg_bin, extracted_m4a)
+    assert "(attached pic)" in extracted_probe
+    assert "Audio: aac" in extracted_probe
+
+    # 3. Repair AAC M4A and FLAC M4A with attached_pic
+    ff.repair_audio_container(m4a_aac, ffmpeg_bin, metadata=meta, cover_path=jpg_cover)
+    assert "(attached pic)" in _ffmpeg_probe_text(ffmpeg_bin, m4a_aac)
+
+    ff.repair_audio_container(m4a_flac, ffmpeg_bin, metadata=meta, cover_path=jpg_cover)
+    flac_probe = _ffmpeg_probe_text(ffmpeg_bin, m4a_flac)
+    assert "(attached pic)" in flac_probe
+    assert "Audio: flac" in flac_probe
+    assert isobmff.has_flac_sample_entry(m4a_flac) is True

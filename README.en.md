@@ -3,7 +3,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/banner-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/banner-light.svg">
-  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/banner-light.svg" alt="bili-dl — Cross-platform Bilibili media, subtitle, cover & comment-tree toolkit" width="760">
+  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/banner-light.svg" alt="bili-dl — Cross-platform Bilibili toolkit for humans and AI agents" width="760">
 </picture>
 
 <br>
@@ -11,8 +11,8 @@
 [简体中文](https://github.com/Echoziness/bili-dl/blob/main/README.md) · **English**
 
 <p>
-  <strong>Batteries-included cross-platform Bilibili media &amp; content toolkit</strong><br>
-  Zero-UI synchronous Python SDK · Machine-readable NDJSON CLI · Borderless Textual TUI · Bundled FFmpeg
+  <strong>A cross-platform Bilibili toolkit built for both humans and AI agents</strong><br>
+  Video, audio, subtitles, covers, comments &amp; AI-ready digests · Full-screen TUI + CLI + Python SDK · Bundled FFmpeg
 </p>
 
 [![PyPI](https://img.shields.io/pypi/v/bili-dl?style=flat-square&logo=pypi&logoColor=white&color=00a1d6)](https://pypi.org/project/bili-dl/)
@@ -23,8 +23,8 @@
 
 <p>
   <a href="#quick-start">Quick Start</a> ·
-  <a href="#one-core-three-interfaces">Architecture</a> ·
-  <a href="#engineering-highlights">Highlights</a> ·
+  <a href="#built-for-humans-and-ai-agents">Why bili-dl</a> ·
+  <a href="#ai--agent-digest-mode">AI Digest Mode</a> ·
   <a href="#python-sdk">Python SDK</a> ·
   <a href="#command-reference">Commands</a> ·
   <a href="https://github.com/Echoziness/bili-dl/blob/main/docs/usage.md">Docs</a>
@@ -33,57 +33,77 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-download.png">
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-download-light.png">
-  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-download.png" alt="bili-dl full-screen Textual TUI download and video preview" width="100%">
+  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-download.png" alt="bili-dl full-screen interactive TUI with video preview" width="100%">
 </picture>
 
 </div>
 
 ## Quick Start
 
-Requires Python 3.11+. Both `yt-dlp` and a platform-native FFmpeg binary (via `imageio-ffmpeg`) are bundled automatically — zero manual setup on Windows, macOS, and Linux:
+Requires Python 3.11+. Both `yt-dlp` and FFmpeg are bundled automatically — ready out of the box on Windows, macOS, and Linux:
 
 ```bash
-# Try instantly without installing (recommended)
+# Try immediately without installing (recommended)
 uvx bili-dl auth login
 uvx bili-dl
 
 # Or install globally as a CLI tool
 pipx install bili-dl          # or: uv tool install bili-dl
 
-# Or add as a Python SDK dependency
+# Or install as a Python library
 pip install bili-dl
 ```
 
-Pass any Bilibili URL, BV/AV ID, `b23.tv` short link, or share text:
+Pass any Bilibili URL, BV/AV ID, `b23.tv` short link, or mobile share text:
 
 ```bash
-bili-dl                                           # Launch borderless full-screen TUI (4 calibrated themes)
-bili-dl BV1ra411d7xU                              # Download video + audio with native MP4/M4A metadata tags
-bili-dl -a BV1ra411d7xU                           # Extract audio only (stream copy without re-encoding)
-bili-dl -s --all-subs BV1ra411d7xU                # Export all WBI-signed subtitle tracks as UTF-8 BOM + CRLF SRT
-bili-dl comments BV1ra411d7xU --with-replies      # Export nested comment + reply tree JSON with rate-limit guardrails
-bili-dl --json info BV1ra411d7xU                  # Machine-readable JSON / NDJSON output for scripts, CI & AI agents
+bili-dl                                           # Launch the full-screen interactive TUI
+bili-dl BV1ra411d7xU                              # Download video + audio with embedded metadata & cover art
+bili-dl -a BV1ra411d7xU                           # Extract audio only (original stream copy, no re-encoding)
+bili-dl -s --all-subs BV1ra411d7xU                # Export all available subtitle tracks as SRT
+bili-dl digest BV1ra411d7xU --stdout              # Emit video info + subtitles + top comments as one compact digest for AI
+bili-dl comments BV1ra411d7xU --with-replies      # Export main comments and nested reply trees as JSON
 ```
 
-## One Core, Three Interfaces
+## Built for Humans and AI Agents
 
-Built on Clean Architecture with **AST-enforced zero UI dependencies** in the core SDK (`tests/test_architecture_guard.py`). Both CLI and TUI are thin, independent peer frontends consuming the same public SDK:
+`bili-dl` puts the exact same capabilities in the hands of **everyday users**, **AI agents / automation scripts**, and **Python developers**:
 
-| Workflow | Interface | Highlights |
-| --- | --- | --- |
-| **Interactive Workbench** | `bili-dl` / `bili-dl tui` | Borderless full-screen Textual TUI: 4 themes (Dark / Gray / Light / Transparent), full-screen QR modal, inline metadata preview & one-click cover save, failed-only batch retry |
-| **Automation / CI / AI Agents** | `bili-dl --json <cmd>` | Structured subcommands, line-delimited NDJSON event stream on stdout, explicit exit-code contract (`0` ok / `1` failed or partial / `2` usage / `3` auth / `130` cancelled) |
-| **Python Embedding** | `from bili_dl import BiliClient` | Synchronous, stateless-global-free Core SDK with `CancelToken`, immutable events, and pluggable `Credential` / `SessionStore` |
+### For Humans: Clean, Visual, Ready to Play
+- **Full-Screen Interactive TUI**: Run `bili-dl` to preview multi-part videos, inspect subtitles, download media, run batches with failed-only retry, save covers, export digests, and scan QR codes — with 4 themes (Dark, Gray, Light, Transparent).
+- **Organized Media Out of the Box**: Downloaded videos and audio keep original streams without re-encoding and automatically embed title, creator, description, and **HD cover art** so files look right in your media library (`--no-metadata` to opt out).
+- **Zero-Friction & Safe**: QR login renews automatically without touching browser cookies; existing files are skipped by default so nothing gets overwritten by accident.
 
-## Engineering Highlights
+### For AI Agents & Automation: One Command, Clean Structure
+- **Single-File Context Package (`digest`)**: Combines video metadata, `[MM:SS]` subtitles, and bounded top comments/replies into one minimal structured `.md` document (~50% fewer tokens than indented JSON, directly readable in VS Code / Obsidian / NotebookLM, with optional `--format json`) — sized for LLM context windows without scraping an entire comment section.
+- **Script & Agent Friendly**: Every command runs non-interactively with `--json` structured output and predictable exit codes (`0` ok, `1` failed, `2` invalid arguments, `3` auth required, `130` cancelled). When deeper comment analysis is needed, an agent can call `bili-dl comments` directly.
+- **Embeddable Python SDK**: Use `BiliClient` directly inside Python workflows, services, or custom agent tools, with optional in-memory credentials and zero UI dependencies.
 
-- **Atomic Publish & PCDN Avoidance**: Invokes `yt_dlp.YoutubeDL` in-process with per-instance UPOS promotion (avoiding throttled PCDN/MCDN nodes with automatic single-shot fallback). Every output writes to a same-volume staging directory and publishes atomically — interruptions never corrupt existing files. Default `skip` conflict policy; `all` mode reuses existing local video to extract missing audio without re-downloading.
-- **Zero-Reencode Container Handling & Metadata**: Single-pass `-c copy -f mp4 -movflags +faststart` remuxing without transcoding, backed by a bounded pure-Python ISO BMFF parser that preserves AAC priming delay, handles E-AC-3, and restores FLAC tail packets when present in source streams. Embeds `title`, `artist`, `album`, `date`, `genre`, `description`, and `comment` natively (`--no-metadata` to opt out).
-- **Complete Comment Reply Trees, WBI Subtitles & Utilities**: Streams `schema_version: 2` JSON for main comments, specific reply threads, or full `--with-replies` trees (deduplicated, skips zero-reply roots, aborts immediately on HTTP 412 risk control). Includes WBI-signed multi-track subtitles, `info` metadata inspection, and cookie-less `cover` extraction.
-- **Isolated QR Auth & Privacy**: Pure QR login with a 4-step atomic daily renewal state machine stored in a single `0600` `session.json` (guarded by cross-process file locks). Injects cookies into `yt-dlp` purely in memory — zero plaintext Netscape files on disk. Short links, subtitle CDNs, and cover CDNs never receive cookies. Unified `httpx[socks]` transport supporting HTTP / HTTPS / SOCKS4 / SOCKS5 and explicit direct connections (`--proxy ""`).
+## AI & Agent Digest Mode
+
+Hand a Bilibili video directly to Claude, ChatGPT, NotebookLM, or your own AI agent with `digest`:
+
+```bash
+# Stream compact digest straight to stdout for piping into AI tools or scripts
+bili-dl digest BV1ra411d7xU --stdout
+
+# Or save to a single clean .md file (add --format json for standard indented JSON)
+bili-dl digest BV1ra411d7xU
+
+# Control how much of the comment section to sample (default: standard)
+bili-dl digest BV1ra411d7xU --comment-depth none      # Metadata + subtitles only
+bili-dl digest BV1ra411d7xU --comment-depth brief     # Top 20 hot comments, no replies
+bili-dl digest BV1ra411d7xU --comment-depth standard  # Top 20 hot comments + top 5 threads (5 replies each)
+bili-dl digest BV1ra411d7xU --comment-depth deep      # Top 50 hot comments + top 15 threads (10 replies each)
+```
+
+The single file organizes everything into three clean sections (ready to drop into VS Code, Obsidian, NotebookLM, Claude, or ChatGPT):
+- **Video info**: title, creator, category, publish date, duration, description, engagement stats, and multi-part list.
+- **Subtitles**: `[00:00]` timestamped lines (reports `unavailable` cleanly when a video has no official subtitles).
+- **Comments**: noise-stripped hot comments and key replies, flagging pinned items, the video creator (`[UP]`), creator likes, and truncation status.
 
 <details>
-<summary><strong>More Screenshots &amp; Keybindings</strong>: Comment Reply Tree View (Gray Theme) &amp; TUI Shortcuts</summary>
+<summary><strong>More Screenshots &amp; Keybindings</strong>: Comment Export View (Gray Theme) &amp; TUI Shortcuts</summary>
 
 <br>
 
@@ -94,48 +114,49 @@ Built on Clean Architecture with **AST-enforced zero UI dependencies** in the co
 | Shortcut | Action |
 | --- | --- |
 | `1` – `6` | Switch views (Download / Comments / Batch / Tools / Account / Settings) |
-| `Ctrl+T` | Cycle 4 calibrated themes (Dark / Gray / Light / Transparent) |
-| `Ctrl+L` | Toggle live activity log drawer |
+| `Ctrl+T` | Cycle 4 themes (Dark / Gray / Light / Transparent) |
+| `Ctrl+L` | Toggle activity log drawer |
 | `Esc` | Cancel active task or dismiss modal |
-| `F1` / `?` | Open keybindings & help modal |
+| `F1` / `?` | Open keybindings & help |
 | `Ctrl+Q` | Quit application |
 
 </details>
 
 ## Python SDK
 
-`BiliClient` is synchronous, UI-agnostic, and free of global mutable state — drop it straight into scripts, pipelines, AI agent tools, or background worker threads:
+Call `bili-dl` directly from Python scripts, data pipelines, or AI agent tools:
 
 ```python
 from pathlib import Path
 from bili_dl import (
     BiliClient,
-    CancelToken,
+    CommentDepth,
     CommentRequest,
     Credential,
+    DigestRequest,
     MediaMode,
     MediaRequest,
-    QualityPreference,
 )
 
-# Option 1: Reuse local config.toml & session.json (with automatic daily renewal)
-cancel = CancelToken()
+# Reuse your local logged-in session
 with BiliClient.from_default_config() as client:
-    res = client.download_media(
-        "BV1ra411d7xU",
-        MediaRequest(mode=MediaMode.ALL, quality=QualityPreference.FHD_1080),
-        on_event=lambda ev: print(ev.to_dict()),
-        cancel=cancel,
-    )
+    # 1. Download video + audio (with embedded metadata & cover art)
+    res = client.download_media("BV1ra411d7xU", MediaRequest(mode=MediaMode.ALL))
     print(res.status, res.artifacts)
 
-# Option 2: Stateless in-memory Credential (zero disk side effects)
+    # 2. Build a structured digest dict in memory for AI / Agent workflows
+    digest = client.build_digest(
+        "BV1ra411d7xU",
+        DigestRequest(comment_depth=CommentDepth.STANDARD),
+    )
+    print(digest["video"]["title"], digest["comments"]["fetched"])
+
+# Or pass an in-memory credential (no local session file touched)
 cred = Credential(sessdata="...", bili_jct="...")
 with BiliClient(credential=cred, proxy="socks5://127.0.0.1:1080") as client:
-    meta = client.resolve_video("BV1ra411d7xU")
     cmt = client.download_comments(
         "BV1ra411d7xU",
-        CommentRequest(limit=100, with_replies=True, reply_limit=20, output_dir=Path("./out")),
+        CommentRequest(limit=100, with_replies=True, output_dir=Path("./out")),
     )
 ```
 
@@ -148,13 +169,13 @@ with BiliClient(credential=cred, proxy="socks5://127.0.0.1:1080") as client:
 | Video / Audio / Subtitles only | `bili-dl -v URL` / `bili-dl -a URL` / `bili-dl -s URL` |
 | Multi-part & quality / codec selection | `bili-dl download URL -p 1-3 --quality 1080p --vcodec hevc` |
 | Language preference or all subtitle tracks | `bili-dl -s URL --sub-lang zh-CN --sub-lang en-US` / `--all-subs` |
+| Export AI digest / stream to stdout | `bili-dl digest URL` / `bili-dl digest URL --stdout` |
 | Inspect video metadata / save HD cover | `bili-dl info URL` / `bili-dl cover URL` |
-| Custom filename template & conflict policy | `bili-dl download URL --template "{title} [{bvid}]/{title}" --overwrite` |
 | Main comments / full reply tree / single thread | `bili-dl comments URL --limit 100` / `--with-replies` / `--root ROOT_ID` |
-| Batch media or comments | `bili-dl download --batch urls.txt` / `bili-dl comments --batch urls.txt` |
-| QR login / read-only status / logout | `bili-dl auth login` / `bili-dl auth status` / `bili-dl auth logout` |
+| Batch download / digest / comments | `bili-dl download --batch urls.txt` / `digest --batch` / `comments --batch` |
+| QR login / status / logout | `bili-dl auth login` / `bili-dl auth status` / `bili-dl auth logout` |
 | Initialize / inspect config | `bili-dl config init` / `bili-dl config show` / `bili-dl config path` |
-| Machine-readable NDJSON stream | `bili-dl --json download URL` |
+| Structured JSON output for scripts & agents | `bili-dl --json download URL` |
 
 Global options (`--config`, `--session-dir`, `--proxy`, `--no-color`, `-q/--quiet`, `--json`) work both before and after subcommands.
 

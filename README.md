@@ -3,7 +3,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/banner-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/banner-light.svg">
-  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/banner-light.svg" alt="bili-dl — Cross-platform Bilibili media, subtitle, cover & comment-tree toolkit" width="760">
+  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/banner-light.svg" alt="bili-dl — Cross-platform Bilibili toolkit for humans and AI agents" width="760">
 </picture>
 
 <br>
@@ -11,8 +11,8 @@
 **简体中文** · [English](https://github.com/Echoziness/bili-dl/blob/main/README.en.md)
 
 <p>
-  <strong>开箱即用的跨平台 B 站全内容工具箱</strong><br>
-  零 UI 同步 Python SDK · 机器友好 NDJSON CLI · 无边框全屏 Textual TUI · 内置 FFmpeg 免配置
+  <strong>面向人与 AI Agent 的跨平台 B 站内容工具箱</strong><br>
+  视频、音频、字幕、封面、评论与 AI 摘要文档 · 全屏交互界面 + 命令行 + Python SDK · 内置 FFmpeg 免配置
 </p>
 
 [![PyPI](https://img.shields.io/pypi/v/bili-dl?style=flat-square&logo=pypi&logoColor=white&color=00a1d6)](https://pypi.org/project/bili-dl/)
@@ -23,119 +23,140 @@
 
 <p>
   <a href="#快速上手">快速上手</a> ·
-  <a href="#一套底座三种用法">核心定位</a> ·
-  <a href="#工程细节与护城河">工程保障</a> ·
+  <a href="#给人用也给-ai-用">核心能力</a> ·
+  <a href="#为-ai-与-agent-准备的摘要模式">AI 摘要模式</a> ·
   <a href="#python-sdk">Python SDK</a> ·
-  <a href="#常用命令">命令速查</a> ·
+  <a href="#常用命令">常用命令</a> ·
   <a href="https://github.com/Echoziness/bili-dl/blob/main/docs/usage.md">完整文档</a>
 </p>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-download.png">
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-download-light.png">
-  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-download.png" alt="bili-dl 全屏 Textual TUI 下载与视频解析预览" width="100%">
+  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-download.png" alt="bili-dl 全屏交互界面与视频解析预览" width="100%">
 </picture>
 
 </div>
 
 ## 快速上手
 
-需要 Python 3.11+。`yt-dlp` 与平台内置 FFmpeg（经 `imageio-ffmpeg`）随依赖自动安装，Windows、macOS、Linux 开箱即用：
+需要 Python 3.11+。`yt-dlp` 与 FFmpeg 随依赖自动安装，Windows、macOS、Linux 开箱即用：
 
 ```bash
-# 方式一：使用 uvx 零安装即刻体验（推荐）
+# 方式一：无需安装，直接体验（推荐）
 uvx bili-dl auth login
 uvx bili-dl
 
-# 方式二：全局安装命令行工具
+# 方式二：安装为全局命令行工具
 pipx install bili-dl          # 或 uv tool install bili-dl
 
-# 方式三：作为 Python SDK 依赖安装
+# 方式三：作为 Python 库安装
 pip install bili-dl
 ```
 
-拿到任意 B 站链接、BV / AV 号、短链或分享文本后：
+支持直接传入任意 B 站链接、BV / AV 号、`b23.tv` 短链或手机端分享文本：
 
 ```bash
-bili-dl                                           # 打开无边框全屏 TUI 工作台（暗色 / 灰调 / 亮色 / 透明 4 套主题）
-bili-dl BV1ra411d7xU                              # 快捷下载视频 + 独立音频（默认自动写入标题/UP 主/简介等容器元数据）
-bili-dl -a BV1ra411d7xU                           # 仅提取音频（原流直出不二次转码，保留原轨编码）
-bili-dl -s --all-subs BV1ra411d7xU                # WBI 签名导出全部字幕轨（UTF-8 BOM + CRLF SRT，播放器不乱码）
-bili-dl comments BV1ra411d7xU --with-replies      # 导出主评论 + 完整楼中楼回复树 JSON（支持限流护栏与 412 风控中止）
-bili-dl --json info BV1ra411d7xU                  # 机器可读 JSON / NDJSON 输出（适合脚本、CI、数据管道与 AI Agent）
+bili-dl                                           # 打开全屏交互界面（下载 / 评论 / 批量 / 工具 / 账号 / 设置）
+bili-dl BV1ra411d7xU                              # 下载视频 + 独立音频（自动写入标题、UP 主、简介与封面图）
+bili-dl -a BV1ra411d7xU                           # 仅提取音频（直接保留原流，不二次转码）
+bili-dl -s --all-subs BV1ra411d7xU                # 导出全部可用字幕（通用 SRT 格式）
+bili-dl digest BV1ra411d7xU --stdout              # 一条命令输出视频信息 + 字幕 + 高赞评论单份摘要，直接喂给 AI
+bili-dl comments BV1ra411d7xU --with-replies      # 导出主评论与完整楼中楼回复树 JSON
 ```
 
-## 一套底座，三种用法
+## 给人用，也给 AI 用
 
-`bili-dl` 从底层按分层架构设计，**Core SDK 经 AST 测试强制零 UI 依赖**，CLI 与 TUI 均为平级薄前端，只消费公开 SDK：
+`bili-dl` 把同一个核心能力同时提供给**日常使用者**、**AI Agent / 自动化脚本**和 **Python 开发者**：
 
-| 使用场景 | 入口形态 | 核心特点 |
-| --- | --- | --- |
-| **终端交互工作台** | `bili-dl` / `bili-dl tui` | 无边框全屏 Textual TUI：4 套校准主题、全屏扫码弹窗、内嵌视频解析预览与一键存封面、批量任务仅重试失败项 |
-| **自动化 / 脚本 / AI Agent** | `bili-dl --json <cmd>` | 规范子命令树、stdout 逐行 NDJSON 事件流、明确退出码契约（`0` 成功 / `1` 失败或部分完成 / `2` 参数错误 / `3` 未登录 / `130` 取消） |
-| **Python 嵌入 / 二次开发** | `from bili_dl import BiliClient` | 同步无全局状态 Core SDK，内置 `CancelToken`、不可变事件流与可注入 `Credential` / `SessionStore` |
+### 给人用：直观、省心、开箱整齐
+- **全屏交互界面**：直接运行 `bili-dl` 即可在终端里完成预览分 P、探查字幕、下载、批量导入与失败重试、保存封面、导出摘要和扫码登录，自带暗色 / 灰调 / 亮色 / 透明 4 套主题。
+- **即下即用、自带封面与信息**：下载的视频和音频默认自动写入标题、UP 主、简介与高清封面图，拖进播放器或媒体库直接整齐展示（如需关闭可加 `--no-metadata`）。
+- **省心防误操作**：扫码登录后自动按需续期，不需要手动导出浏览器 Cookie；默认跳过已存在文件，避免反复下载或覆盖旧文件。
 
-## 工程细节与护城河
+### 给 AI 与自动化用：直接调用、结构干净
+- **一条命令拿到完整上下文（`digest`）**：把视频元信息、带时间戳的字幕与高赞评论/楼中楼去噪后合并为单份极简结构化 `.md` 摘要（比缩进 JSON 省一半 Token，直接用编辑器也能一眼看清；脚本需要时可加 `--format json`），按档位控制评论拉取深度，避免全量拉取撑爆上下文或触发限流。
+- **天然适配 Agent 与脚本**：所有命令无交互阻塞，支持 `--json` 结构化输出和清晰退出码（`0` 成功 / `1` 失败 / `2` 参数错误 / `3` 未登录 / `130` 取消）；需要更细粒度地分析整区评论时，AI 也可以直接调用 `comments` 子命令。
+- **开箱可用的 Python SDK**：通过 `BiliClient` 直接在代码、工作流或自定义 Agent 工具中调用全部能力，支持内存传入凭证，不污染本地配置。
 
-- **原子发布与 PCDN 规避**：进程内调用 `yt_dlp.YoutubeDL`，命中 PCDN / MCDN 节点时优先提权 B 站自带的商业 UPOS 备用签名链接（失败自动清理临时目录并回退原始节点一次）；全部写入先落同卷隔离临时目录，校验通过后原子替换，中断绝不写坏旧文件；默认 `skip` 防覆盖，`all` 模式下已有本地视频直接复用提取音频。
-- **原流重封装与容器元数据**：音视频与音频提取全程单遍 `-c copy -f mp4 -movflags +faststart` 不二次转码；内置有边界 ISO BMFF 盒解析，正确处理源站 AAC 编码延迟、E-AC-3 与 FLAC 尾包，并默认零重编码写入 `title` / `artist` / `album` / `date` / `genre` / `description` / `comment` 元数据（支持 `--no-metadata` 关闭）。
-- **评论完整回复树、WBI 字幕与工具箱**：支持主评论、指定楼中楼与 `--with-replies` 完整回复树流式原子导出（`schema_version: 2`，自动去重、跳过零回复、遇 412 风控立即中止）；字幕经 WBI 签名导出；内置 `info` 元数据解析与 `cover` 高清封面提取工具。
-- **隔离扫码会话与隐私安全**：纯扫码登录，凭证与四步原子每日自动续期状态统一保存在单一 `0600` 文件 `session.json`（跨进程锁保护）；`yt-dlp` 经内存 `CookieJar` 域隔离注入，磁盘不留明文 Netscape Cookie；短链、字幕 CDN 与封面 CDN 严格不携带 Cookie；统一基于 `httpx[socks]` 支持 HTTP / HTTPS / SOCKS4 / SOCKS5 与显式直连（`--proxy ""`）。
+## 为 AI 与 Agent 准备的摘要模式
+
+想让 Claude、ChatGPT、NotebookLM 或你自己的 AI Agent 快速读懂一个 B 站视频，直接用 `digest`：
+
+```bash
+# 直接输出到标准输出，方便管道传给 AI 工具或脚本
+bili-dl digest BV1ra411d7xU --stdout
+
+# 保存为单个极简结构化 .md 文件（如需 JSON 可加 --format json）
+bili-dl digest BV1ra411d7xU
+
+# 按需要控制评论区采样深度（默认 standard）
+bili-dl digest BV1ra411d7xU --comment-depth none      # 只要视频信息 + 字幕，不拉评论
+bili-dl digest BV1ra411d7xU --comment-depth brief     # 前 20 条热评，不展开楼中楼
+bili-dl digest BV1ra411d7xU --comment-depth standard  # 前 20 条热评 + 前 5 条热门评论各 5 条楼中楼（默认）
+bili-dl digest BV1ra411d7xU --comment-depth deep      # 前 50 条热评 + 前 15 条热门评论各 10 条楼中楼
+```
+
+输出的单份摘要包含三个清晰区块（支持直接在 VS Code、Obsidian、NotebookLM 或 AI 对话框打开）：
+- **视频信息**：标题、UP 主、分区、发布时间、时长、简介、播放/点赞/投币/收藏/评论统计、分 P 列表。
+- **字幕正文**：`[00:00]` 时间戳逐行排列（无官方字幕时诚实标注 `unavailable`，不会报错中断）。
+- **精选评论**：去噪后的高赞主评论与热门楼中楼，标注 `[置顶]`、`[UP]`、`[UP赞]` 与截断状态。
 
 <details>
-<summary><strong>查看更多界面与快捷键</strong>：评论回复树导出（灰调主题）与 TUI 键位速查</summary>
+<summary><strong>查看更多界面与快捷键</strong>：评论导出界面（灰调主题）与交互快捷键</summary>
 
 <br>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-comments.png" alt="bili-dl 评论与完整回复树导出界面（灰调主题）" width="100%">
+  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-comments.png" alt="bili-dl 评论与回复树导出界面（灰调主题）" width="100%">
 </p>
 
 | 快捷键 | 功能 |
 | --- | --- |
 | `1` – `6` | 切换视图（下载 / 评论 / 批量 / 工具 / 账号 / 设置） |
-| `Ctrl+T` | 循环切换 4 套校准主题（暗色 / 灰调 / 亮色 / 透明） |
-| `Ctrl+L` | 展开 / 收起实时活动日志抽屉 |
-| `Esc` | 取消当前进行中的任务或关闭弹窗 |
-| `F1` / `?` | 打开快捷键与使用帮助 |
+| `Ctrl+T` | 循环切换 4 套主题（暗色 / 灰调 / 亮色 / 透明） |
+| `Ctrl+L` | 展开 / 收起活动日志抽屉 |
+| `Esc` | 取消当前任务或关闭弹窗 |
+| `F1` / `?` | 查看快捷键与帮助 |
 | `Ctrl+Q` | 退出应用 |
 
 </details>
 
 ## Python SDK
 
-`BiliClient` 零 UI 耦合、无全局可变状态，可直接嵌入脚本、数据管道、AI Agent 工具，或置于异步 TUI / 桌面 GUI / Web 服务的工作线程中运行：
+在 Python 脚本、数据流程或 AI Agent 工具中直接调用：
 
 ```python
 from pathlib import Path
 from bili_dl import (
     BiliClient,
-    CancelToken,
+    CommentDepth,
     CommentRequest,
     Credential,
+    DigestRequest,
     MediaMode,
     MediaRequest,
-    QualityPreference,
 )
 
-# 方式一：复用本地 config.toml 与 session.json（含每日自动续期）
-cancel = CancelToken()
+# 复用本地已登录会话
 with BiliClient.from_default_config() as client:
-    res = client.download_media(
-        "BV1ra411d7xU",
-        MediaRequest(mode=MediaMode.ALL, quality=QualityPreference.FHD_1080),
-        on_event=lambda ev: print(ev.to_dict()),
-        cancel=cancel,
-    )
+    # 1. 下载视频 + 独立音频（自动内嵌元信息与封面）
+    res = client.download_media("BV1ra411d7xU", MediaRequest(mode=MediaMode.ALL))
     print(res.status, res.artifacts)
 
-# 方式二：无状态内存 Credential 注入（零磁盘副作用，适合服务与自动化）
+    # 2. 直接在内存构建结构化摘要字典，供 AI / Agent 消费
+    digest = client.build_digest(
+        "BV1ra411d7xU",
+        DigestRequest(comment_depth=CommentDepth.STANDARD),
+    )
+    print(digest["video"]["title"], digest["comments"]["fetched"])
+
+# 也可直接传入内存凭证（不读写本地会话文件）
 cred = Credential(sessdata="...", bili_jct="...")
 with BiliClient(credential=cred, proxy="socks5://127.0.0.1:1080") as client:
-    meta = client.resolve_video("BV1ra411d7xU")
     cmt = client.download_comments(
         "BV1ra411d7xU",
-        CommentRequest(limit=100, with_replies=True, reply_limit=20, output_dir=Path("./out")),
+        CommentRequest(limit=100, with_replies=True, output_dir=Path("./out")),
     )
 ```
 
@@ -143,20 +164,20 @@ with BiliClient(credential=cred, proxy="socks5://127.0.0.1:1080") as client:
 
 | 场景 | 命令 |
 | --- | --- |
-| 打开全屏 TUI 工作台 | `bili-dl`（或 `bili-dl tui`） |
+| 打开全屏交互界面 | `bili-dl`（或 `bili-dl tui`） |
 | 快捷下载（视频 + 独立音频） | `bili-dl URL`（等同 `bili-dl download URL`） |
 | 仅视频 / 仅音频 / 仅字幕 | `bili-dl -v URL` / `bili-dl -a URL` / `bili-dl -s URL` |
 | 多 P 与画质 / 编码偏好 | `bili-dl download URL -p 1-3 --quality 1080p --vcodec hevc` |
 | 指定语言或全部字幕轨 | `bili-dl -s URL --sub-lang zh-CN --sub-lang en-US` / `--all-subs` |
-| 解析视频元信息 / 提取高清封面 | `bili-dl info URL` / `bili-dl cover URL` |
-| 自定义相对命名模板与冲突策略 | `bili-dl download URL --template "{title} [{bvid}]/{title}" --overwrite` |
-| 导出主评论 / 完整回复树 / 楼中楼 | `bili-dl comments URL --limit 100` / `--with-replies` / `--root ROOT_ID` |
-| 批量下载或批量导评论 | `bili-dl download --batch urls.txt` / `bili-dl comments --batch urls.txt` |
-| 账号登录 / 状态 / 退出 | `bili-dl auth login` / `bili-dl auth status` / `bili-dl auth logout` |
+| 导出 AI 摘要文档 / 管道直出 | `bili-dl digest URL` / `bili-dl digest URL --stdout` |
+| 查看视频元信息 / 下载高清封面 | `bili-dl info URL` / `bili-dl cover URL` |
+| 导出主评论 / 完整回复树 / 指定楼中楼 | `bili-dl comments URL --limit 100` / `--with-replies` / `--root ROOT_ID` |
+| 批量下载 / 批量导摘要 / 批量导评论 | `bili-dl download --batch urls.txt` / `digest --batch` / `comments --batch` |
+| 扫码登录 / 查看状态 / 退出登录 | `bili-dl auth login` / `bili-dl auth status` / `bili-dl auth logout` |
 | 初始化 / 查看配置 | `bili-dl config init` / `bili-dl config show` / `bili-dl config path` |
-| 机器可读 NDJSON 输出 | `bili-dl --json download URL` |
+| 脚本与 Agent 结构化 JSON 输出 | `bili-dl --json download URL` |
 
-全局选项（`--config`、`--session-dir`、`--proxy`、`--no-color`、`-q/--quiet`、`--json`）在子命令前后均可使用。
+全局选项（`--config`、`--session-dir`、`--proxy`、`--no-color`、`-q/--quiet`、`--json`）放在子命令前后均可。
 
 ## 文档与许可
 

@@ -397,6 +397,18 @@ class BiliTuiApp(App[int]):
     def on_tools_view_save_cover(self, event: ToolsView.SaveCover) -> None:
         self._start_cover_task(target=event.target, request=event.request, task_kind="tools")
 
+    def on_tools_view_export_digest(self, event: ToolsView.ExportDigest) -> None:
+        if not self._guard_not_busy():
+            return
+        self._run_sdk_task(
+            task_kind="tools_digest",
+            label=f"导出 AI 摘要 · {event.target}",
+            auth_error="需要登录后才能导出 AI 摘要。",
+            execute=lambda client, on_event, cancel: client.download_digest(
+                event.target, event.request, on_event=on_event, cancel=cancel
+            ),
+        )
+
     def _start_cover_task(self, *, target: str, request: CoverRequest, task_kind: str) -> None:
         if not self._guard_not_busy():
             return
@@ -616,7 +628,13 @@ class BiliTuiApp(App[int]):
         if message.task_kind == "download" and message.result is not None:
             self.query_one("#download-view", DownloadView).show_task_result(message.result)
         elif message.task_kind == "tools" and message.result is not None:
-            self.query_one("#tools-view", ToolsView).show_cover_result(message.result)
+            self.query_one("#tools-view", ToolsView).show_task_result(
+                message.result, subject="封面"
+            )
+        elif message.task_kind == "tools_digest" and message.result is not None:
+            self.query_one("#tools-view", ToolsView).show_task_result(
+                message.result, subject="摘要"
+            )
         elif message.task_kind == "comments" and message.result is not None:
             self.query_one("#comments-view", CommentsView).show_result(message.result)
         elif message.batch is not None:

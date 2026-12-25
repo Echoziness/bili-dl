@@ -53,6 +53,22 @@ class CommentFields(StrEnum):
     FULL = "full"
 
 
+class CommentDepth(StrEnum):
+    """Bounded comment sampling preset for structured AI/script digest."""
+
+    NONE = "none"
+    BRIEF = "brief"
+    STANDARD = "standard"
+    DEEP = "deep"
+
+
+class DigestFormat(StrEnum):
+    """Output format for ``bili-dl digest`` (minimal structured Markdown or standard JSON)."""
+
+    MD = "md"
+    JSON = "json"
+
+
 DEFAULT_REPLY_LIMIT = 20
 
 
@@ -64,6 +80,7 @@ class ArtifactKind(StrEnum):
     REPLIES = "replies"
     DANMAKU = "danmaku"
     COVER = "cover"
+    DIGEST = "digest"
     METADATA = "metadata"
 
 
@@ -141,6 +158,22 @@ class CoverRequest:
     """Parameters for downloading a video's cover image."""
 
     output_dir: Optional[Path] = None
+    conflict: ConflictPolicy = ConflictPolicy.SKIP
+    filename_template: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class DigestRequest:
+    """Parameters for building or exporting a single-file video digest."""
+
+    output_dir: Optional[Path] = None
+    output_format: DigestFormat = DigestFormat.MD
+    comment_depth: CommentDepth = CommentDepth.STANDARD
+    comment_sort: CommentSort = CommentSort.HOT
+    comment_limit: Optional[int] = None
+    languages: tuple[str, ...] = ()
+    all_subtitle_tracks: bool = False
+    parts: Optional[str] = None
     conflict: ConflictPolicy = ConflictPolicy.SKIP
     filename_template: Optional[str] = None
 
