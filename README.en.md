@@ -58,11 +58,11 @@ Pass any Bilibili URL, BV/AV ID, `b23.tv` short link, or share text:
 
 ```bash
 bili-dl                                           # Launch borderless full-screen TUI (4 calibrated themes)
-bili-dl BV1Got26ZE5K                              # Download video + audio with native MP4/M4A metadata tags
-bili-dl -a BV1Got26ZE5K                           # Extract audio only (stream copy without re-encoding)
-bili-dl -s --all-subs BV1Got26ZE5K                # Export all WBI-signed subtitle tracks as UTF-8 BOM + CRLF SRT
-bili-dl comments BV1Got26ZE5K --with-replies      # Export nested comment + reply tree JSON with rate-limit guardrails
-bili-dl --json info BV1Got26ZE5K                  # Machine-readable JSON / NDJSON output for scripts, CI & AI agents
+bili-dl BV1ra411d7xU                              # Download video + audio with native MP4/M4A metadata tags
+bili-dl -a BV1ra411d7xU                           # Extract audio only (stream copy without re-encoding)
+bili-dl -s --all-subs BV1ra411d7xU                # Export all WBI-signed subtitle tracks as UTF-8 BOM + CRLF SRT
+bili-dl comments BV1ra411d7xU --with-replies      # Export nested comment + reply tree JSON with rate-limit guardrails
+bili-dl --json info BV1ra411d7xU                  # Machine-readable JSON / NDJSON output for scripts, CI & AI agents
 ```
 
 ## One Core, Three Interfaces
@@ -122,7 +122,7 @@ from bili_dl import (
 cancel = CancelToken()
 with BiliClient.from_default_config() as client:
     res = client.download_media(
-        "BV1Got26ZE5K",
+        "BV1ra411d7xU",
         MediaRequest(mode=MediaMode.ALL, quality=QualityPreference.FHD_1080),
         on_event=lambda ev: print(ev.to_dict()),
         cancel=cancel,
@@ -132,9 +132,9 @@ with BiliClient.from_default_config() as client:
 # Option 2: Stateless in-memory Credential (zero disk side effects)
 cred = Credential(sessdata="...", bili_jct="...")
 with BiliClient(credential=cred, proxy="socks5://127.0.0.1:1080") as client:
-    meta = client.resolve_video("BV1Got26ZE5K")
+    meta = client.resolve_video("BV1ra411d7xU")
     cmt = client.download_comments(
-        "BV1Got26ZE5K",
+        "BV1ra411d7xU",
         CommentRequest(limit=100, with_replies=True, reply_limit=20, output_dir=Path("./out")),
     )
 ```

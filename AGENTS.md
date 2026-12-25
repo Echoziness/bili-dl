@@ -50,7 +50,7 @@ uv run pytest
 
 - 依赖变更同步 `pyproject.toml` 与 `uv.lock`；开发依赖放 dev 组。
 - `tests/conftest.py` 自动隔离 `APPDATA` / `XDG_*` / `platformdirs` 与代理环境变量，确保单测绝不读取宿主真实配置。
-- 协议测试优先使用 `httpx.MockTransport` 注入；真实媒体集成测试通过 `uv run pytest -m media` 验证真实进程内 `yt-dlp` 与内置 FFmpeg。
+- 协议测试优先使用 `httpx.MockTransport` 注入；真实媒体集成测试通过 `uv run pytest -m media` 验证真实进程内 `yt-dlp` 与内置 FFmpeg。对外 README 示例与日常实测统一使用 `https://www.bilibili.com/video/BV1ra411d7xU/`。
 - CI 覆盖率统计命令为 `uv run coverage run -m pytest -q`、`uv run coverage report --include="src/bili_dl/*" --fail-under=70`。
 - Python 文件遵循 `.gitattributes` 的 LF 约定。临时脚本放 `tmp/`，实测报告放 `output/`，二者均不入发布包。
 

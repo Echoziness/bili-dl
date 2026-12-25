@@ -58,11 +58,11 @@ pip install bili-dl
 
 ```bash
 bili-dl                                           # 打开无边框全屏 TUI 工作台（暗色 / 灰调 / 亮色 / 透明 4 套主题）
-bili-dl BV1Got26ZE5K                              # 快捷下载视频 + 独立音频（默认自动写入标题/UP 主/简介等容器元数据）
-bili-dl -a BV1Got26ZE5K                           # 仅提取音频（原流直出不二次转码，保留原轨编码）
-bili-dl -s --all-subs BV1Got26ZE5K                # WBI 签名导出全部字幕轨（UTF-8 BOM + CRLF SRT，播放器不乱码）
-bili-dl comments BV1Got26ZE5K --with-replies      # 导出主评论 + 完整楼中楼回复树 JSON（支持限流护栏与 412 风控中止）
-bili-dl --json info BV1Got26ZE5K                  # 机器可读 JSON / NDJSON 输出（适合脚本、CI、数据管道与 AI Agent）
+bili-dl BV1ra411d7xU                              # 快捷下载视频 + 独立音频（默认自动写入标题/UP 主/简介等容器元数据）
+bili-dl -a BV1ra411d7xU                           # 仅提取音频（原流直出不二次转码，保留原轨编码）
+bili-dl -s --all-subs BV1ra411d7xU                # WBI 签名导出全部字幕轨（UTF-8 BOM + CRLF SRT，播放器不乱码）
+bili-dl comments BV1ra411d7xU --with-replies      # 导出主评论 + 完整楼中楼回复树 JSON（支持限流护栏与 412 风控中止）
+bili-dl --json info BV1ra411d7xU                  # 机器可读 JSON / NDJSON 输出（适合脚本、CI、数据管道与 AI Agent）
 ```
 
 ## 一套底座，三种用法
@@ -122,7 +122,7 @@ from bili_dl import (
 cancel = CancelToken()
 with BiliClient.from_default_config() as client:
     res = client.download_media(
-        "BV1Got26ZE5K",
+        "BV1ra411d7xU",
         MediaRequest(mode=MediaMode.ALL, quality=QualityPreference.FHD_1080),
         on_event=lambda ev: print(ev.to_dict()),
         cancel=cancel,
@@ -132,9 +132,9 @@ with BiliClient.from_default_config() as client:
 # 方式二：无状态内存 Credential 注入（零磁盘副作用，适合服务与自动化）
 cred = Credential(sessdata="...", bili_jct="...")
 with BiliClient(credential=cred, proxy="socks5://127.0.0.1:1080") as client:
-    meta = client.resolve_video("BV1Got26ZE5K")
+    meta = client.resolve_video("BV1ra411d7xU")
     cmt = client.download_comments(
-        "BV1Got26ZE5K",
+        "BV1ra411d7xU",
         CommentRequest(limit=100, with_replies=True, reply_limit=20, output_dir=Path("./out")),
     )
 ```

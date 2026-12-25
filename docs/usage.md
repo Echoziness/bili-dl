@@ -29,14 +29,14 @@ bili-dl auth logout             # 清除本地 session.json
 ## 下载与命名
 
 ```bash
-bili-dl BV1Got26ZE5K                                # 快捷下载（视频 + 独立音频）
-bili-dl -v BV1Got26ZE5K                             # 仅视频（保留声音）
-bili-dl -a BV1Got26ZE5K                             # 仅音频（无损 faststart 容器）
-bili-dl download BV1Got26ZE5K -p 1-3 --quality 1080p
-bili-dl download BV1Got26ZE5K --vcodec hevc --acodec flac
-bili-dl download BV1Got26ZE5K --no-metadata         # 不写入容器元数据
-bili-dl info BV1Got26ZE5K                           # 只读解析视频完整元数据与分 P
-bili-dl cover BV1Got26ZE5K                          # 独立下载高清封面原图
+bili-dl BV1ra411d7xU                                # 快捷下载（视频 + 独立音频）
+bili-dl -v BV1ra411d7xU                             # 仅视频（保留声音）
+bili-dl -a BV1ra411d7xU                             # 仅音频（原流直出不二次转码）
+bili-dl download BV1ra411d7xU -p 1-3 --quality 1080p
+bili-dl download BV1ra411d7xU --vcodec hevc --acodec flac
+bili-dl download BV1ra411d7xU --no-metadata         # 不写入容器元数据
+bili-dl info BV1ra411d7xU                           # 只读解析视频完整元数据与分 P
+bili-dl cover BV1ra411d7xU                          # 独立下载高清封面原图
 bili-dl download --batch urls.txt --overwrite
 ```
 
@@ -51,15 +51,15 @@ bili-dl download --batch urls.txt --overwrite
 
 ```bash
 # 字幕（自动 WBI 签名，UTF-8 BOM + CRLF SRT）
-bili-dl -s BV1Got26ZE5K
-bili-dl -s BV1Got26ZE5K --sub-lang zh-CN --sub-lang en-US
-bili-dl -s BV1Got26ZE5K --all-subs -p all
+bili-dl -s BV1ra411d7xU
+bili-dl -s BV1ra411d7xU --sub-lang zh-CN --sub-lang en-US
+bili-dl -s BV1ra411d7xU --all-subs -p all
 
 # 主评论、完整回复树、楼中楼与批量导出（原子流式 UTF-8 JSON, schema_version: 2）
-bili-dl comments BV1Got26ZE5K
-bili-dl comments BV1Got26ZE5K --sort hot --limit 100
-bili-dl comments BV1Got26ZE5K --with-replies --reply-limit 20
-bili-dl comments BV1Got26ZE5K --root 317745878352 --limit 50
+bili-dl comments BV1ra411d7xU
+bili-dl comments BV1ra411d7xU --sort hot --limit 100
+bili-dl comments BV1ra411d7xU --with-replies --reply-limit 20
+bili-dl comments BV1ra411d7xU --root 317745878352 --limit 50
 bili-dl comments --batch urls.txt --full
 ```
 
@@ -118,7 +118,7 @@ from bili_dl import BiliClient, CancelToken, Credential, MediaMode, MediaRequest
 cancel = CancelToken()
 with BiliClient(credential=Credential(sessdata="...", bili_jct="...")) as client:
     result = client.download_media(
-        "BV1Got26ZE5K",
+        "BV1ra411d7xU",
         MediaRequest(mode=MediaMode.ALL),
         on_event=lambda ev: print(ev.to_dict()),
         cancel=cancel,

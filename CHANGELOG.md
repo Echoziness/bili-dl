@@ -7,13 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-26
+
 ### Fixed
 
+- **CLI shortcut subcommand typo guard** (`cli/app.py`): Tightened
+  `DefaultDownloadGroup` so unrecognized bare words (such as a typoed subcommand
+  like `bili-dl comment <URL>` or `bili-dl inf <URL>`) no longer fall through to
+  `download` and trigger unintended downloads; Click now exits with usage code
+  `2` (`No such command`) while valid shortcuts (`BV...`, `av...`, URLs, share
+  text, and download flags) still route seamlessly.
 - **Comment reply-tree rate-limit abort** (`content/comment_api.py`): Preserved
   `RateLimitedError` (HTTP 412 / exhausted HTTP 429) in `_retry` instead of
   wrapping it as `CommentProtocolError`, ensuring `--with-replies` aborts
   immediately on risk-control responses instead of continuing to query remaining
   root comments.
+
+### Changed
+
+- **TUI & documentation positioning alignment**: Updated the TUI audio-only mode
+  label (`仅音频`), CLI help, README (including a new English `README.en.md`
+  and adaptive light/dark TUI showcase), and package metadata to accurately
+  describe stream-copy audio extraction without overstating source audio
+  quality.
+- Reorganized the test suite by architecture layer under `tests/` (`core/`,
+  `auth/`, `targets/`, `media/`, `content/`, `sdk/`, `cli/`, `tui/`) and
+  expanded contract/edge-case coverage to 180+ tests.
 
 ## [1.2.0] - 2026-12-25
 
@@ -944,7 +963,8 @@ the system *larger* without making it *simpler*.
 - `--version` is now exposed as `-V` (capital), since `-v` is taken by
   `--video`. Matches yt-dlp / curl / pip convention.
 
-[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/Echoziness/bili-dl/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/Echoziness/bili-dl/compare/v1.1.7...v1.2.0
 [1.1.7]: https://github.com/Echoziness/bili-dl/compare/v1.1.6...v1.1.7
 [1.1.6]: https://github.com/Echoziness/bili-dl/compare/v1.1.5...v1.1.6

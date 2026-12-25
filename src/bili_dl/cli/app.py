@@ -10,7 +10,8 @@ from typing import Optional
 import click
 
 from .. import __version__
-from ..core.errors import BiliError
+from ..core.errors import BiliError, InvalidReferenceError, UnsupportedTargetError
+from ..targets import parse_reference
 from .commands.auth import auth_group
 from .commands.comments import comments_cmd
 from .commands.config import config_group
@@ -49,9 +50,24 @@ class DefaultDownloadGroup(click.Group):
                 continue
             if token in self.commands:
                 return args
-            # First non-global token is neither a subcommand nor root help/version -> download!
-            return [*args[:index], "download", *args[index:]]
+            if self._looks_like_download_shortcut(token):
+                return [*args[:index], "download", *args[index:]]
+            # Unrecognized bare word (e.g. typoed subcommand `comment` / `inf`):
+            # let Click emit `No such command` instead of accidentally downloading!
+            return args
         return args
+
+    @staticmethod
+    def _looks_like_download_shortcut(token: str) -> bool:
+        if token.startswith("-"):
+            return True
+        try:
+            parse_reference(token)
+            return True
+        except UnsupportedTargetError:
+            return True
+        except InvalidReferenceError:
+            return False
 
 
 @click.group(
@@ -64,11 +80,11 @@ class DefaultDownloadGroup(click.Group):
         "常用示例：\n"
         "  bili-dl                       打开全屏交互工作台 (TUI)\n"
         "  bili-dl auth login            扫码登录\n"
-        "  bili-dl BV1Got26ZE5K          快捷下载（等同 download）\n"
-        "  bili-dl -a BV1Got26ZE5K       仅下载音频（无损容器整理）\n"
-        "  bili-dl info BV1Got26ZE5K     解析视频元数据与分 P\n"
-        "  bili-dl cover BV1Got26ZE5K    独立下载高清封面图\n"
-        "  bili-dl comments BV1Got26ZE5K 导出主评论 / 完整回复树 JSON"
+        "  bili-dl BV1ra411d7xU          快捷下载（等同 download）\n"
+        "  bili-dl -a BV1ra411d7xU       仅提取音频（原流封装不二次转码）\n"
+        "  bili-dl info BV1ra411d7xU     解析视频元数据与分 P\n"
+        "  bili-dl cover BV1ra411d7xU    独立下载高清封面图\n"
+        "  bili-dl comments BV1ra411d7xU 导出主评论 / 完整回复树 JSON"
     ),
 )
 @click.version_option(

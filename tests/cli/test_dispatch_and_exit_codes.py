@@ -60,6 +60,21 @@ def test_non_tty_no_args_and_tui_exit_usage() -> None:
     assert runner.invoke(cli, ["tui"]).exit_code == 2
 
 
+@pytest.mark.parametrize("typo", ["comment", "inf", "downlaod", "unknowncmd"])
+def test_typoed_subcommand_is_not_routed_to_download(
+    monkeypatch: pytest.MonkeyPatch, typo: str
+) -> None:
+    class ForbiddenClient:
+        def __init__(self, **_kw: Any) -> None:
+            raise AssertionError("Typoed subcommand must never instantiate BiliClient or download")
+
+    monkeypatch.setattr("bili_dl.cli.context.BiliClient", ForbiddenClient)
+    runner = CliRunner()
+    result = runner.invoke(cli, [typo, BV])
+    assert result.exit_code == 2
+    assert f"No such command '{typo}'" in result.output
+
+
 @pytest.mark.parametrize(
     ("status", "error_code", "expected_exit"),
     [
