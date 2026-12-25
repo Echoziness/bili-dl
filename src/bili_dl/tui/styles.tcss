@@ -1,0 +1,850 @@
+/* bili-dl Textual TUI — Borderless architectural surface planes & generous editorial space */
+
+* {
+    scrollbar-size: 1 1;
+    scrollbar-color: $panel-lighten-1;
+    scrollbar-color-hover: $primary;
+    scrollbar-color-active: $primary;
+    scrollbar-background: $background;
+    scrollbar-background-hover: $background;
+    scrollbar-background-active: $background;
+}
+
+Screen {
+    background: $background;
+    color: $foreground;
+}
+
+/* ── App Shell: Slim Matte Left Rail + Open Right Stage ─────────────── */
+
+#shell {
+    height: 1fr;
+    layout: horizontal;
+}
+
+#shell.narrow {
+    layout: vertical;
+}
+
+#left-rail {
+    width: 21;
+    height: 1fr;
+    background: $surface;
+    border: none;
+    padding: 1 0 1 0;
+}
+
+#rail-brand {
+    padding: 1 2 0 2;
+}
+
+#rail-version {
+    padding: 0 2 1 4;
+    color: $text-muted;
+}
+
+#rail-nav {
+    height: auto;
+    layout: vertical;
+    margin-top: 1;
+}
+
+.rail-item {
+    height: 3;
+    content-align: left middle;
+    padding: 0 2;
+    color: $text-muted;
+    background: transparent;
+    border-left: thick transparent;
+}
+
+.rail-item:hover {
+    background: $panel 55%;
+    color: $foreground;
+}
+
+.rail-item:focus {
+    background: $panel 75%;
+    color: $foreground;
+}
+
+.rail-item.active {
+    background: $panel;
+    color: $foreground;
+    text-style: bold;
+    border-left: thick $primary;
+}
+
+#rail-spacer {
+    height: 1fr;
+}
+
+#rail-footer {
+    height: auto;
+    padding: 1 2 0 2;
+}
+
+#rail-session,
+#rail-proxy {
+    height: auto;
+    margin-bottom: 0;
+}
+
+.rail-meta-action {
+    height: auto;
+    margin-top: 1;
+    color: $text-muted;
+}
+
+.rail-meta-action:hover,
+.rail-meta-action:focus {
+    color: $primary;
+}
+
+/* Narrow viewport: slim rail becomes a clean horizontal nav strip */
+
+#shell.narrow #left-rail {
+    width: 100%;
+    height: auto;
+    layout: horizontal;
+    padding: 0 2;
+    align: left middle;
+}
+
+#shell.narrow #rail-brand {
+    width: auto;
+    padding: 1 2 1 0;
+}
+
+#shell.narrow #rail-version,
+#shell.narrow #rail-spacer,
+#shell.narrow #rail-footer {
+    display: none;
+}
+
+#shell.narrow #rail-nav {
+    layout: horizontal;
+    width: 1fr;
+    margin-top: 0;
+}
+
+#shell.narrow .rail-item {
+    width: auto;
+    height: 3;
+    padding: 0 1;
+    border-left: none;
+    border-bottom: thick transparent;
+}
+
+#shell.narrow .rail-item.active {
+    border-left: none;
+    border-bottom: thick $primary;
+}
+
+/* ── Right Main Stage: Centered Airy Editorial Column ───────────────── */
+
+#stage-shell {
+    width: 1fr;
+    height: 1fr;
+    layout: vertical;
+    background: $background;
+}
+
+#stage-switcher {
+    height: 1fr;
+    background: transparent;
+}
+
+.stage-scroll {
+    height: 1fr;
+    padding: 2 4 1 4;
+    align: center top;
+}
+
+#shell.narrow .stage-scroll {
+    padding: 1 2;
+}
+
+.stage-column {
+    width: 100%;
+    max-width: 88;
+    height: auto;
+}
+
+/* ── Editorial Typography (No Boxes Around Headers!) ────────────────── */
+
+.page-title {
+    color: $foreground;
+    text-style: bold;
+    margin-bottom: 0;
+}
+
+.page-subtitle {
+    color: $text-muted;
+    margin-bottom: 2;
+}
+
+.sheet-label {
+    color: $text-muted;
+    margin-bottom: 0;
+}
+
+.option-row {
+    layout: horizontal;
+    height: auto;
+    align: left middle;
+    margin-bottom: 1;
+}
+
+.option-row-last {
+    layout: horizontal;
+    height: auto;
+    align: left middle;
+    margin-bottom: 0;
+}
+
+.option-key {
+    width: 10;
+    color: $text-muted;
+    content-align: left middle;
+}
+
+/* ── Borderless Tonal Surface Sheets (Depth via Shade, Not Lines!) ──── */
+
+.surface-sheet {
+    background: $surface;
+    border: none;
+    padding: 1 2;
+    margin-bottom: 1;
+    height: auto;
+}
+
+.hero-sheet {
+    background: $surface;
+    border: none;
+    padding: 1 2;
+    margin-bottom: 1;
+    height: auto;
+}
+
+.feedback-sheet {
+    background: $surface;
+    border: none;
+    border-left: thick $primary;
+    padding: 1 2;
+    margin-top: 1;
+    margin-bottom: 1;
+    height: auto;
+}
+
+.feedback-sheet.ok {
+    border-left: thick $success;
+}
+
+.feedback-sheet.warn {
+    border-left: thick $warning;
+}
+
+.feedback-sheet.err {
+    border-left: thick $error;
+}
+
+.feedback-header {
+    layout: horizontal;
+    height: auto;
+    align: left middle;
+    margin-bottom: 1;
+}
+
+.feedback-title {
+    width: 1fr;
+    color: $foreground;
+    text-style: bold;
+}
+
+/* ── Borderless Recessed Inputs & TextArea ──────────────────────────── */
+
+Input {
+    background: $panel;
+    color: $foreground;
+    border: none;
+    border-left: thick $panel-lighten-1;
+    padding: 1 2;
+    height: 3;
+}
+
+Input:focus {
+    background: $panel-lighten-1;
+    border-left: thick $primary;
+}
+
+Input > .input--placeholder {
+    color: $text-muted;
+}
+
+TextArea {
+    background: $panel;
+    color: $foreground;
+    border: none;
+    border-left: thick $panel-lighten-1;
+    padding: 1 2;
+}
+
+TextArea:focus {
+    background: $panel-lighten-1;
+    border-left: thick $primary;
+}
+
+.row-inline {
+    layout: horizontal;
+    height: auto;
+    align: left middle;
+}
+
+.row-inline Input {
+    width: 1fr;
+    margin-right: 1;
+}
+
+/* ── Borderless Segmented Pill Controls ─────────────────────────────── */
+
+.pill-group {
+    width: 1fr;
+    height: auto;
+    align: left middle;
+}
+
+.pill-item {
+    width: auto;
+    height: 1;
+    padding: 0 2;
+    margin-right: 1;
+    background: $panel;
+    color: $text-muted;
+}
+
+.pill-item:hover {
+    background: $panel-lighten-1;
+    color: $foreground;
+}
+
+.pill-item:focus {
+    background: $panel-lighten-1;
+    color: $foreground;
+    text-style: underline;
+}
+
+.pill-item.selected {
+    background: $primary 20%;
+    color: $primary;
+    text-style: bold;
+}
+
+.pill-item.selected:focus {
+    background: $primary 30%;
+    color: $primary;
+    text-style: bold underline;
+}
+
+/* ── Quiet Flat Buttons ─────────────────────────────────────────────── */
+
+.action-bar {
+    layout: horizontal;
+    height: auto;
+    margin-top: 1;
+    margin-bottom: 1;
+    align: left middle;
+}
+
+.action-bar Button {
+    margin-right: 1;
+}
+
+Button {
+    min-width: 10;
+    height: 3;
+    padding: 0 2;
+    border: none;
+    background: $panel;
+    color: $foreground;
+    text-style: none;
+}
+
+Button:hover {
+    background: $panel-lighten-1;
+    color: $foreground;
+}
+
+Button:focus {
+    background: $panel-lighten-1;
+    color: $primary;
+    text-style: bold;
+}
+
+Button.-primary {
+    background: $primary;
+    color: $button-color-foreground;
+    text-style: bold;
+}
+
+Button.-primary:hover {
+    background: $primary-lighten-1;
+    color: $button-color-foreground;
+}
+
+Button.-primary:focus {
+    background: $primary-lighten-1;
+    color: $button-color-foreground;
+    text-style: bold underline;
+}
+
+Button.-warning {
+    background: $warning 18%;
+    color: $warning;
+    text-style: bold;
+}
+
+Button.-warning:hover {
+    background: $warning;
+    color: $button-color-foreground;
+}
+
+Button.-error {
+    background: $error 16%;
+    color: $error;
+    text-style: bold;
+}
+
+Button.-error:hover {
+    background: $error;
+    color: $button-color-foreground;
+}
+
+Button.ghost {
+    background: transparent;
+    color: $text-muted;
+}
+
+Button.ghost:hover,
+Button.ghost:focus {
+    background: $panel;
+    color: $foreground;
+}
+
+Button:disabled {
+    opacity: 0.45;
+}
+
+Button.-textual-compact {
+    min-width: 5;
+    height: 1;
+    padding: 0 1;
+}
+
+/* ── Borderless Collapsible & Batch Table ───────────────────────────── */
+
+Collapsible {
+    background: transparent;
+    border: none;
+    margin-top: 0;
+    margin-bottom: 1;
+    padding: 0;
+}
+
+CollapsibleTitle {
+    color: $text-muted;
+    padding: 0 1;
+    background: transparent;
+}
+
+CollapsibleTitle:hover,
+CollapsibleTitle:focus {
+    color: $primary;
+    background: $surface;
+}
+
+Collapsible > Contents {
+    background: $surface;
+    padding: 1 2;
+    margin-top: 1;
+}
+
+#batch-targets {
+    height: 7;
+    margin-top: 1;
+}
+
+#batch-table {
+    height: 9;
+    margin-top: 1;
+    background: $surface;
+    border: none;
+}
+
+.switch-row {
+    layout: horizontal;
+    height: auto;
+    align: left middle;
+    margin-top: 1;
+}
+
+.switch-label {
+    width: 1fr;
+    padding-left: 1;
+    color: $foreground;
+}
+
+.kv-line {
+    height: auto;
+    margin-bottom: 0;
+}
+
+.subtle-note {
+    color: $text-muted;
+    margin-top: 1;
+    padding: 0 1;
+}
+
+.field-gap {
+    margin-top: 1;
+}
+
+.option-row.field-gap {
+    margin: 1 0 1 0;
+}
+
+#cmt-root-wrap {
+    margin-bottom: 1;
+}
+
+/* ── Bottom Media-Player-Style Task Dock & Slide-Open Log Drawer ────── */
+
+#task-dock {
+    dock: bottom;
+    height: auto;
+    background: transparent;
+}
+
+#log-drawer {
+    height: 12;
+    background: $surface;
+    border-top: solid $panel;
+    padding: 0 2 1 2;
+}
+
+#log-drawer-header {
+    layout: horizontal;
+    height: auto;
+    align: left middle;
+    padding: 0 0 0 0;
+    margin-bottom: 0;
+}
+
+#log-drawer-title {
+    width: 1fr;
+    color: $text-muted;
+}
+
+#log-drawer-header Button {
+    margin-left: 1;
+}
+
+#task-log {
+    height: 1fr;
+    background: $background;
+    border: none;
+    padding: 0 1;
+    margin-top: 1;
+}
+
+#dock-bar {
+    height: auto;
+    background: $surface;
+    border: none;
+    border-left: thick $primary;
+    padding: 1 2;
+    margin: 0 2 1 2;
+}
+
+#dock-bar.running {
+    border-left: thick $primary;
+}
+
+#dock-bar.success {
+    border-left: thick $success;
+}
+
+#dock-bar.warning {
+    border-left: thick $warning;
+}
+
+#dock-bar.error {
+    border-left: thick $error;
+}
+
+#dock-top-row {
+    layout: horizontal;
+    height: auto;
+    align: left middle;
+}
+
+#dock-title {
+    width: 1fr;
+    text-style: bold;
+}
+
+.dock-status-running {
+    color: $primary;
+}
+
+.dock-status-success {
+    color: $success;
+}
+
+.dock-status-warning {
+    color: $warning;
+}
+
+.dock-status-error {
+    color: $error;
+}
+
+#dock-metrics {
+    width: auto;
+    color: $text-muted;
+    margin-right: 2;
+}
+
+#dock-top-row Button {
+    margin-left: 1;
+}
+
+#task-progress {
+    width: 100%;
+    margin-top: 1;
+}
+
+#task-progress Bar {
+    width: 1fr;
+}
+
+#task-progress Bar > .bar--bar {
+    color: $primary;
+    background: $panel;
+}
+
+#task-progress Bar > .bar--indeterminate {
+    color: $primary;
+    background: $panel;
+}
+
+#task-progress Bar > .bar--complete {
+    color: $success;
+    background: $panel;
+}
+
+/* ── Floating Borderless Modals (Soft Scrim + Tonal Elevation) ──────── */
+
+ModalScreen {
+    align: center middle;
+    background: $background 82%;
+}
+
+#modal-box {
+    width: 72;
+    max-width: 92%;
+    max-height: 92%;
+    background: $surface;
+    border: none;
+    border-left: thick $primary;
+    padding: 2 3;
+    overflow-y: auto;
+}
+
+.modal-title {
+    color: $foreground;
+    text-style: bold;
+    margin-bottom: 1;
+}
+
+#qr-screen {
+    align: left top;
+    background: $background;
+}
+
+#qr-fullscreen {
+    width: 100%;
+    height: 100%;
+    background: $background;
+    padding: 0 2;
+    layout: vertical;
+}
+
+#qr-topbar {
+    layout: horizontal;
+    height: 1;
+    align: left middle;
+    margin-bottom: 0;
+}
+
+#qr-title {
+    width: auto;
+    margin-right: 2;
+}
+
+#qr-status {
+    width: 1fr;
+    color: $foreground;
+}
+
+#qr-topbar Button {
+    margin-left: 1;
+}
+
+#qr-stage {
+    width: 100%;
+    height: 1fr;
+    align: center middle;
+}
+
+#qr-matrix {
+    width: auto;
+    height: auto;
+    content-align: center middle;
+}
+
+#qr-url {
+    width: 100%;
+    height: auto;
+    color: $text-muted;
+    content-align: center middle;
+    text-align: center;
+}
+
+/* ── Transparent Theme (:ansi) Clean Overrides ──────────────────────── */
+
+Screen:ansi,
+#left-rail:ansi,
+#stage-shell:ansi,
+.surface-sheet:ansi,
+.hero-sheet:ansi,
+.feedback-sheet:ansi,
+#dock-bar:ansi,
+#log-drawer:ansi,
+#task-log:ansi,
+#modal-box:ansi,
+#qr-fullscreen:ansi,
+Footer:ansi {
+    background: ansi_default;
+}
+
+.rail-item:ansi {
+    background: ansi_default;
+}
+
+.rail-item:ansi.active {
+    background: ansi_default;
+    color: $primary;
+    text-style: bold;
+    border-left: thick $primary;
+}
+
+.pill-item:ansi {
+    background: ansi_default;
+    color: ansi_default;
+    text-style: dim;
+}
+
+.pill-item:ansi:hover,
+.pill-item:ansi:focus {
+    background: ansi_default;
+    color: ansi_default;
+    text-style: underline;
+}
+
+.pill-item:ansi.selected {
+    background: ansi_default;
+    color: $primary;
+    text-style: bold underline;
+}
+
+Input:ansi,
+TextArea:ansi {
+    background: ansi_default;
+    border: none;
+    border-left: thick $border-blurred;
+}
+
+Input:ansi:focus,
+TextArea:ansi:focus {
+    background: ansi_default;
+    border: none;
+    border-left: thick $primary;
+}
+
+Button:ansi.-style-flat,
+Button:ansi.-style-default {
+    border: none !important;
+    background: ansi_default;
+    color: ansi_default;
+}
+
+Button:ansi.-style-flat:hover,
+Button:ansi.-style-default:hover,
+Button:ansi.-style-flat:focus,
+Button:ansi.-style-default:focus {
+    border: none !important;
+    background: ansi_default;
+    color: $primary;
+    text-style: bold underline;
+}
+
+Button:ansi.-primary {
+    border: none !important;
+    background: $primary !important;
+    color: $button-color-foreground !important;
+    text-style: bold;
+}
+
+Button:ansi.-error {
+    border: none !important;
+    background: ansi_default !important;
+    color: $error !important;
+    text-style: bold;
+}
+
+Button:ansi.-warning {
+    border: none !important;
+    background: ansi_default !important;
+    color: $warning !important;
+    text-style: bold;
+}
+
+.modal-actions {
+    layout: horizontal;
+    height: auto;
+    align: right middle;
+    margin-top: 2;
+}
+
+.modal-actions Button {
+    margin-left: 1;
+}
+
+#dl-subtitle-box,
+#cmt-sort-wrap,
+#cmt-root-wrap,
+#batch-media-mode-wrap,
+#cfg-proxy-url-wrap,
+#batch-result-section {
+    height: auto;
+}
+
+.hidden {
+    display: none;
+}
+
+Footer {
+    background: $background;
+    border: none;
+}

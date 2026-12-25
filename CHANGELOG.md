@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.5] - 2026-12-25
+
+### Added
+
+- Rebuilt `bili-dl` / `bili-dl tui` as a full-screen, borderless **Textual**
+  interactive interface (`src/bili_dl/tui/`) strictly layered over `BiliClient`:
+  - Slim matte left navigation rail (`LeftRail`, collapsing to a horizontal
+    strip on narrow terminals) paired with a centered editorial stage and
+    borderless tactile `PillGroup` selectors across five views (`下载`, `评论`,
+    `批量`, `账号`, `设置`).
+  - Hidden-when-idle player-style bottom `TaskDock` (stage status, full-width
+    progress bar with speed/ETA, 20 Hz repaint throttling, cooperative
+    `CancelToken` cancellation via button or `Esc`) plus an on-demand
+    slide-open log drawer (`Ctrl+L` / `L`).
+  - One-click **video metadata & multi-part preview** (`client.resolve_video`)
+    and **subtitle track probing** (`client.list_subtitles`) rendered in
+    progressive inline sheets, plus collapsible advanced options (part range,
+    video/audio codecs, filename template).
+  - Batch view supporting both multi-line URL pasting and file loading, with a
+    per-target status `DataTable` and one-click retry for failed targets only.
+  - Full-screen `QrLoginModal` overlay maximizing viewport space for scannable
+    QR codes (with dynamic resize redraw and automatic login recovery during
+    tasks), plus `HelpModal` (`F1` / `?`), `ConfirmModal`, `ExportConfigModal`,
+    four calibrated themes (`暗色` / `灰调` / `亮色` / `透明` via `Ctrl+T` /
+    `T`), command palette disabled (`ENABLE_COMMAND_PALETTE = False`), while
+    preserving zero-network-probe startup and `--no-color` / `NO_COLOR` /
+    `TERM=dumb` contracts.
+
+### Changed
+
+- Replaced `questionary` (and transitive `prompt_toolkit`) with `textual>=8,<9`
+  (requiring `rich>=14.2,<15`), kept strictly lazy-imported inside `bili_dl.tui`
+  and enforced by AST architecture guards so CLI and SDK startup remain
+  unaffected.
+- Updated `README.md`, `AGENTS.md`, `docs/usage.md`, `docs/development.md`, and
+  `docs/third-party.md` to reflect the new Textual TUI workbench.
+
 ## [1.1.0] - 2026-12-25
 
 > Note: `1.0.x` filenames were previously used by an unrelated deleted PyPI package; `1.1.0` is the first published v1 architecture release of `bili-dl`.
@@ -824,7 +861,8 @@ the system *larger* without making it *simpler*.
 - `--version` is now exposed as `-V` (capital), since `-v` is taken by
   `--video`. Matches yt-dlp / curl / pip convention.
 
-[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.1.5...HEAD
+[1.1.5]: https://github.com/Echoziness/bili-dl/compare/v1.1.0...v1.1.5
 [1.1.0]: https://github.com/Echoziness/bili-dl/compare/v0.5.2...v1.1.0
 [0.5.2]: https://github.com/Echoziness/bili-dl/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/Echoziness/bili-dl/compare/v0.5.0...v0.5.1

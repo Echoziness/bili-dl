@@ -11,6 +11,7 @@ UI_DEPENDENCIES = frozenset(
     {
         "click",
         "rich",
+        "textual",
         "prompt_toolkit",
         "questionary",
         "qrcode",
@@ -95,3 +96,9 @@ def test_tui_never_imports_cli_internals() -> None:
     for py_file in sorted((SRC_ROOT / "tui").rglob("*.py")):
         violations = _matches_any(_imported_modules(py_file), frozenset({"bili_dl.cli"}))
         assert not violations, f"{py_file.relative_to(SRC_ROOT)} couples to cli: {violations}"
+
+
+def test_cli_never_eagerly_imports_textual() -> None:
+    for py_file in sorted((SRC_ROOT / "cli").rglob("*.py")):
+        violations = _matches_any(_imported_modules(py_file), frozenset({"textual"}))
+        assert not violations, f"{py_file.relative_to(SRC_ROOT)} imports textual: {violations}"

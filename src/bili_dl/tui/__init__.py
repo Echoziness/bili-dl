@@ -1,8 +1,7 @@
-"""Independent lightweight interactive TUI wizard frontend."""
+"""Independent full-screen Textual TUI workbench frontend."""
 
 from __future__ import annotations
 
-from .app import InteractiveApp, run
-from .prompts import Back, WizardTerminal
+from .app import BiliTuiApp, run
 
-__all__ = ["Back", "InteractiveApp", "WizardTerminal", "run"]
+__all__ = ["BiliTuiApp", "run"]

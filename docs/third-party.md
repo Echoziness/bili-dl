@@ -25,4 +25,4 @@ FFmpeg 二进制由 imageio-ffmpeg 的平台 wheel 提供；bili-dl 的 wheel / 
 
 ## 其他 Python 依赖
 
-除上述媒体工具外，bili-dl 声明的运行期依赖（包括 `click`、`cryptography`、`filelock`、`httpx[socks]`、`platformdirs`、`qrcode`、`questionary`、`rich` 及其传递依赖）均以各自发行包中的许可证文件和元数据为准，安装时随依赖保留。本页重点记录媒体工具的分层关系，不替代第三方许可证原文。
+除上述媒体工具外，bili-dl 声明的运行期依赖（包括 `click`、`cryptography`、`filelock`、`httpx[socks]`、`platformdirs`、`qrcode`、`rich`、`textual` 及其传递依赖）均以各自发行包中的许可证文件和元数据为准，安装时随依赖保留。本页重点记录媒体工具的分层关系，不替代第三方许可证原文。

@@ -57,10 +57,10 @@ class DefaultDownloadGroup(click.Group):
     invoke_without_command=True,
     context_settings={"help_option_names": ["-h", "--help"]},
     help=(
-        "B 站视频、音频、字幕与评论下载工具。\n\n"
+        "B 站视频、音频、字幕与评论工具箱（Python SDK / 脚本化 CLI / 全屏 TUI）。\n\n"
         "\b\n"
         "常用示例：\n"
-        "  bili-dl                       打开交互引导菜单\n"
+        "  bili-dl                       打开全屏交互工作台 (TUI)\n"
         "  bili-dl auth login            扫码登录\n"
         "  bili-dl BV1Got26ZE5K          快捷下载（等同 download）\n"
         "  bili-dl -a BV1Got26ZE5K       仅下载音频（无损容器整理）\n"
@@ -121,7 +121,7 @@ def cli(
     raise SystemExit(code)
 
 
-@cli.command("tui", help="显式打开独立交互引导菜单。")
+@cli.command("tui", help="显式打开全屏交互工作台 (TUI)。")
 @common_options
 @click.pass_obj
 def tui_cmd(

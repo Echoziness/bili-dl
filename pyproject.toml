@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "bili-dl"
 dynamic = ["version"]
-description = "Bilibili media, subtitle, and comment toolkit: zero-UI Python SDK, scriptable CLI (NDJSON), and guided TUI with lossless audio container handling."
+description = "Bilibili media, subtitle, and comment toolkit: zero-UI Python SDK, scriptable CLI (NDJSON), and full-screen Textual TUI with lossless audio container handling."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
@@ -36,8 +36,8 @@ dependencies = [
     "imageio-ffmpeg>=0.6,<0.7",
     "platformdirs>=4.3,<5",
     "qrcode>=8",
-    "questionary>=2.1,<3",
-    "rich>=14,<15",
+    "rich>=14.2,<15",
+    "textual>=8,<9",
     "yt-dlp>=2026.10.21",
 ]
 

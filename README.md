@@ -1,6 +1,6 @@
 # bili-dl
 
-面向终端用户、自动化工作流与 Python 开发者的跨平台 B 站媒体与内容工具箱——以**零 UI 耦合的 Python Core SDK** 为底座，提供**可脚本化 CLI（支持 `--json` NDJSON）** 与**独立轻量交互菜单**，支持 Windows、macOS、Linux。
+面向终端用户、自动化工作流与 Python 开发者的跨平台 B 站媒体与内容工具箱——以**零 UI 耦合的 Python Core SDK** 为底座，提供**可脚本化 CLI（支持 `--json` NDJSON）** 与**基于 Textual 的全屏交互工作台 (TUI)**，支持 Windows、macOS、Linux。
 
 [![CI](https://github.com/Echoziness/bili-dl/actions/workflows/ci.yml/badge.svg)](https://github.com/Echoziness/bili-dl/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/bili-dl)](https://pypi.org/project/bili-dl/)
@@ -13,7 +13,7 @@
 
 | 使用场景 | 入口形态 | 特点 |
 | --- | --- | --- |
-| **日常下载与保存** | `bili-dl <URL>` / `bili-dl` | `pipx install bili-dl` 开箱即用（随依赖自带 `yt-dlp` 与内置 FFmpeg）；快捷直达命令 + 轻量中文引导菜单 |
+| **日常下载与保存** | `bili-dl <URL>` / `bili-dl` | `pipx install bili-dl` 开箱即用（随依赖自带 `yt-dlp` 与内置 FFmpeg）；快捷直达命令 + 全屏响应式 Textual TUI 工作台 |
 | **自动化 / 脚本 / Agent** | `bili-dl --json <cmd>` | 规范子命令树、stdout 结构化 NDJSON 事件流、明确退出码契约（`0`/`1`/`2`/`3`/`130`）、默认 `skip` 与原子落盘 |
 | **Python 应用 / GUI 集成** | `from bili_dl import BiliClient` | 同步无全局状态 Core SDK（AST 测试强制零 UI 依赖），提供 `CancelToken`、结构化事件流与可注入 `Credential` / `SessionStore` |
 
@@ -48,7 +48,7 @@ pip install bili-dl
 # 1. 扫码登录（独立 Web 会话，自动启用每日续期检查）
 bili-dl auth login
 
-# 2. 快捷下载（视频 + 无损独立音频），或直接运行 bili-dl 打开中文引导菜单
+# 2. 快捷下载（视频 + 无损独立音频），或直接运行 bili-dl 打开全屏 TUI 工作台
 bili-dl BV1Got26ZE5K
 bili-dl
 
@@ -97,7 +97,7 @@ with BiliClient(credential=cred, proxy="socks5://127.0.0.1:1080") as client:
 
 | 场景 | 命令 |
 | --- | --- |
-| 打开交互引导菜单 | `bili-dl`（或 `bili-dl tui`） |
+| 打开全屏 TUI 工作台 | `bili-dl`（或 `bili-dl tui`） |
 | 快捷下载（视频 + 独立音频） | `bili-dl URL`（等同 `bili-dl download URL`） |
 | 仅视频 / 仅音频 / 仅字幕 | `bili-dl -v URL` / `bili-dl -a URL` / `bili-dl -s URL` |
 | 多 P 与画质/编码偏好 | `bili-dl download URL -p 1-3 --quality 1080p --vcodec hevc` |
