@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.7] - 2026-12-25
+
+### Fixed
+
+- **Session lock error classification** (`auth/store.py`): Separated `FileLockTimeout`
+  (`ErrorCode.AUTH_LOCKED`) from filesystem `OSError` during lock directory/file
+  creation (`ErrorCode.AUTH_STORE_IO`), and moved `yield` outside the lock-acquisition
+  `try` block so `OSError` raised inside a `with store.lock():` critical section
+  propagates untouched instead of being misreported as `AuthLockError`.
+- **UPOS extractor hook resilience** (`media/ytdlp_adapter.py`): Forwarded
+  `*args, **kwargs` through `_PreferUposIE.extract_formats` for forward
+  compatibility with upstream `yt-dlp` signature changes, and cached the generated
+  per-base subclass with per-instance stats to avoid recreating classes and
+  recompiling URL regexes on every download in a batch.
+
 ## [1.1.6] - 2026-12-25
 
 ### Improved
@@ -881,7 +896,8 @@ the system *larger* without making it *simpler*.
 - `--version` is now exposed as `-V` (capital), since `-v` is taken by
   `--video`. Matches yt-dlp / curl / pip convention.
 
-[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.1.6...HEAD
+[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.1.7...HEAD
+[1.1.7]: https://github.com/Echoziness/bili-dl/compare/v1.1.6...v1.1.7
 [1.1.6]: https://github.com/Echoziness/bili-dl/compare/v1.1.5...v1.1.6
 [1.1.5]: https://github.com/Echoziness/bili-dl/compare/v1.1.0...v1.1.5
 [1.1.0]: https://github.com/Echoziness/bili-dl/compare/v0.5.2...v1.1.0

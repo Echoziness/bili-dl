@@ -225,7 +225,13 @@ class FileSessionStore:
         try:
             self.directory.mkdir(parents=True, exist_ok=True)
             file_lock = FileLock(self.lock_path, timeout=timeout)
-            with file_lock:
-                yield
-        except (FileLockTimeout, OSError) as exc:
+            file_lock.acquire()
+        except FileLockTimeout as exc:
             raise AuthLockError() from exc
+        except OSError as exc:
+            raise AuthError(ErrorCode.AUTH_STORE_IO, "无法创建或打开会话锁文件") from exc
+        try:
+            yield
+        finally:
+            with contextlib.suppress(OSError):
+                file_lock.release()

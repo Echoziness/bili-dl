@@ -81,7 +81,7 @@ from .core import (
 )
 from .targets import PageMeta, ParsedReference, PartSelector, TargetKind, VideoMeta
 
-__version__ = "1.1.6"
+__version__ = "1.1.7"
 
 __all__ = [
     "AppConfig",

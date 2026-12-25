@@ -109,23 +109,46 @@ class _CdnRewriteStats:
     promoted_streams: int = 0
 
 
-def _build_upos_extractor(base_cls: Any, stats: _CdnRewriteStats) -> Any:
+_UPOS_EXTRACTOR_CACHE: dict[type[Any], type[Any]] = {}
+
+
+def _upos_extractor_class(base_cls: type[Any]) -> type[Any]:
+    cached = _UPOS_EXTRACTOR_CACHE.get(base_cls)
+    if cached is not None:
+        return cached
+
     ie_name = base_cls.IE_NAME
     ie_key_val = base_cls.ie_key()
 
     class _PreferUposIE(base_cls):  # type: ignore[misc]
         IE_NAME = ie_name
 
+        def __init__(
+            self,
+            *args: Any,
+            cdn_stats: Optional[_CdnRewriteStats] = None,
+            **kwargs: Any,
+        ) -> None:
+            super().__init__(*args, **kwargs)
+            self._cdn_stats = cdn_stats if cdn_stats is not None else _CdnRewriteStats()
+
         @classmethod
         def ie_key(cls) -> str:
             return str(ie_key_val)
 
-        def extract_formats(self, play_info: Any) -> Any:
+        def extract_formats(self, play_info: Any, *args: Any, **kwargs: Any) -> Any:
             rewritten, count = rewrite_play_info_urls(play_info)
-            stats.promoted_streams += count
-            return super().extract_formats(rewritten)
+            self._cdn_stats.promoted_streams += count
+            return super().extract_formats(rewritten, *args, **kwargs)
 
-    return _PreferUposIE()
+    if len(_UPOS_EXTRACTOR_CACHE) >= 16:
+        _UPOS_EXTRACTOR_CACHE.clear()
+    _UPOS_EXTRACTOR_CACHE[base_cls] = _PreferUposIE
+    return _PreferUposIE
+
+
+def _build_upos_extractor(base_cls: type[Any], stats: _CdnRewriteStats) -> Any:
+    return _upos_extractor_class(base_cls)(cdn_stats=stats)
 
 
 def _install_upos_extractors(ydl: Any) -> _CdnRewriteStats:

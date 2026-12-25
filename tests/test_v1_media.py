@@ -433,6 +433,38 @@ def test_install_upos_extractors_is_per_instance_and_preserves_format_ids() -> N
     assert bili_extractors.BiliBiliIE.extract_formats is orig_extract_formats
 
 
+def test_upos_extractor_caches_subclass_and_forwards_extra_args() -> None:
+    seen_args: list[tuple[Any, tuple[Any, ...], dict[str, Any]]] = []
+
+    class DummyBiliIE:
+        IE_NAME = "DummyBili"
+
+        @classmethod
+        def ie_key(cls) -> str:
+            return "DummyBili"
+
+        def extract_formats(self, play_info: Any, *args: Any, **kwargs: Any) -> list[str]:
+            seen_args.append((play_info, args, kwargs))
+            return ["ok"]
+
+    stats_a = ytdlp_adapter._CdnRewriteStats()
+    stats_b = ytdlp_adapter._CdnRewriteStats()
+    ie_a = ytdlp_adapter._build_upos_extractor(DummyBiliIE, stats_a)
+    ie_b = ytdlp_adapter._build_upos_extractor(DummyBiliIE, stats_b)
+
+    # Cached subclass is reused across instances while stats remain strictly isolated.
+    assert type(ie_a) is type(ie_b)
+    mcdn = "https://xy27x159x98x116xy.mcdn.bilivideo.cn/v1/resource/1-1-100026.m4s"
+    upos = "https://upos-sz-mirrorhwo1.bilivideo.com/upgcxcode/1-1-100026.m4s"
+    payload = {"dash": {"video": [{"id": 80, "baseUrl": mcdn, "backupUrl": [upos]}]}}
+    assert ie_a.extract_formats(payload, "extra-pos", video_id=BV) == ["ok"]
+    assert stats_a.promoted_streams == 1
+    assert stats_b.promoted_streams == 0
+    assert seen_args[0][0]["dash"]["video"][0]["baseUrl"] == upos
+    assert seen_args[0][1] == ("extra-pos",)
+    assert seen_args[0][2] == {"video_id": BV}
+
+
 def test_download_to_staging_forwards_buffer_timeout_and_sanitizes_errors(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

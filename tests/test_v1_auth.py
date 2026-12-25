@@ -133,6 +133,26 @@ def test_file_session_store_roundtrip_corruption_and_locking(tmp_path: Path) -> 
     assert store.load() is None
 
 
+def test_file_session_store_lock_separates_io_errors_and_body_exceptions(tmp_path: Path) -> None:
+    # Directory creation / lock-file OSError must report AUTH_STORE_IO, not AUTH_LOCKED.
+    blocking_file = tmp_path / "not_a_dir"
+    blocking_file.write_text("occupied", encoding="utf-8")
+    broken_store = FileSessionStore(blocking_file)
+    with pytest.raises(AuthError) as exc_info, broken_store.lock():
+        pass
+    assert not isinstance(exc_info.value, AuthLockError)
+    assert exc_info.value.code == ErrorCode.AUTH_STORE_IO
+
+    # OSError raised inside the critical section must propagate untouched and still release lock.
+    store = FileSessionStore(tmp_path / "valid_session")
+    with pytest.raises(PermissionError, match="inner io boom"), store.lock():
+        raise PermissionError("inner io boom")
+
+    # Lock must be released cleanly so another acquisition succeeds immediately.
+    with store.lock(timeout=0.05):
+        pass
+
+
 # ─── QR Protocol ───────────────────────────────────────────────────────────
 
 
