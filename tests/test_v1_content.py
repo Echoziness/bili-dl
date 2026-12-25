@@ -11,6 +11,7 @@ import pytest
 
 from bili_dl.content import (
     CommentService,
+    CoverService,
     SubtitleService,
     SubtitleTrack,
     comment_id,
@@ -27,6 +28,7 @@ from bili_dl.core import (
     CommentSort,
     ConflictPolicy,
     ContentError,
+    CoverRequest,
     ErrorCode,
     SubtitleNotFoundError,
     SubtitleRequest,
@@ -368,3 +370,182 @@ def test_reply_thread_ownership_empty_page_end_and_cancel_preserves_existing(
         assert cancelled.status == TaskStatus.CANCELLED
         assert cancelled.error is not None and cancelled.error.code == ErrorCode.CANCELLED
         assert out_path.read_bytes() == original
+
+
+def test_cover_service_cookieless_download_conflict_and_mime_detection(tmp_path: Path) -> None:
+    seen_cover_cookies: list[str] = []
+    png_bytes = b"\x89PNG\r\n\x1a\nfake-png-payload"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/x/web-interface/view":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "aid": 777,
+                        "bvid": BV,
+                        "title": "高清封面测试",
+                        "owner": {"name": "画师"},
+                        "pic": "https://i0.hdslb.com/bfs/archive/sample_cover.png",
+                        "pages": [{"page": 1, "cid": 11, "part": "P1"}],
+                    },
+                },
+            )
+        if request.url.host == "i0.hdslb.com":
+            seen_cover_cookies.append(request.headers.get("cookie", ""))
+            return httpx.Response(200, content=png_bytes, headers={"content-type": "image/png"})
+        return httpx.Response(404)
+
+    cookies = httpx.Cookies()
+    cookies.set("SESSDATA", "secret_sess", domain=".bilibili.com")
+    cookies.set("SESSDATA", "secret_sess", domain="i0.hdslb.com")
+
+    svc = CoverService(AppConfig())
+    with BiliHttpClient(cookies=cookies, transport=httpx.MockTransport(handler)) as http:
+        res = svc.download(http, BV, CoverRequest(output_dir=tmp_path))
+        assert res.status == TaskStatus.SUCCEEDED
+        assert len(res.artifacts) == 1
+        cover_path = res.artifacts[0].path
+        assert cover_path.name == f"高清封面测试 [{BV}].png"
+        assert cover_path.read_bytes() == png_bytes
+        # CDN cover fetch must never leak cookies!
+        assert seen_cover_cookies == [""]
+
+        # SKIP pre-check skips without hitting CDN again.
+        skipped = svc.download(
+            http, BV, CoverRequest(output_dir=tmp_path, conflict=ConflictPolicy.SKIP)
+        )
+        assert skipped.status == TaskStatus.SKIPPED
+        assert len(seen_cover_cookies) == 1
+
+        # RENAME saves a numbered copy.
+        renamed = svc.download(
+            http, BV, CoverRequest(output_dir=tmp_path, conflict=ConflictPolicy.RENAME)
+        )
+        assert renamed.status == TaskStatus.SUCCEEDED
+        assert renamed.artifacts[0].path.name == f"高清封面测试 [{BV}] (1).png"
+
+
+def test_comment_service_complete_reply_tree_limit_skip_zero_and_partial(tmp_path: Path) -> None:
+    reply_calls: list[tuple[str, int]] = []
+
+    def _raw_root(rpid: str, msg: str, rcount: int) -> dict[str, Any]:
+        item = _raw_comment(rpid, msg)
+        item["rcount"] = rcount
+        return item
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/x/web-interface/nav":
+            return _nav_wbi_response()
+        if request.url.path == "/x/web-interface/view":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "aid": 9900,
+                        "bvid": BV,
+                        "title": "回复树测试",
+                        "owner": {"name": "作者"},
+                        "pages": [{"page": 1, "cid": 11, "part": "P1"}],
+                    },
+                },
+            )
+        if request.url.path == "/x/v2/reply/wbi/main":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "cursor": {"is_end": True, "all_count": 3, "pagination_reply": {}},
+                        "replies": [
+                            _raw_root("100", "无回复主评", 0),
+                            _raw_root("200", "多回复主评", 3),
+                            _raw_root("300", "已删回复主评", 2),
+                        ],
+                    },
+                },
+            )
+        if request.url.path == "/x/v2/reply/reply":
+            root = request.url.params["root"]
+            pn = int(request.url.params["pn"])
+            reply_calls.append((root, pn))
+            if root == "200":
+                if pn == 1:
+                    return httpx.Response(
+                        200,
+                        json={
+                            "code": 0,
+                            "data": {
+                                "page": {"num": 1, "size": 2, "count": 3},
+                                "root": _raw_root("200", "多回复主评", 3),
+                                "replies": [
+                                    _raw_comment("201", "回复1", root="200", parent="200"),
+                                    _raw_comment("202", "回复2", root="200", parent="200"),
+                                ],
+                            },
+                        },
+                    )
+                return httpx.Response(
+                    200,
+                    json={
+                        "code": 0,
+                        "data": {
+                            "page": {"num": 2, "size": 2, "count": 3},
+                            "root": _raw_root("200", "多回复主评", 3),
+                            "replies": [_raw_comment("203", "回复3", root="200", parent="200")],
+                        },
+                    },
+                )
+            if root == "300":
+                return httpx.Response(200, json={"code": 12022, "message": "deleted"})
+        return httpx.Response(404)
+
+    svc = CommentService(AppConfig(), page_delay=0.0)
+    with BiliHttpClient(transport=httpx.MockTransport(handler)) as http:
+        # Reject with_replies + root_id combination cleanly.
+        invalid = svc.download(
+            http,
+            WbiSigner(http),
+            BV,
+            CommentRequest(output_dir=tmp_path, root_id="200", with_replies=True),
+        )
+        assert invalid.status == TaskStatus.FAILED
+        assert invalid.error is not None and invalid.error.code == ErrorCode.COMMENT_ERROR
+
+        # With reply_limit=2: root 100 skipped (0 calls!), root 200 capped at 2, root 300 warns -> PARTIAL.
+        res = svc.download(
+            http,
+            WbiSigner(http),
+            BV,
+            CommentRequest(
+                output_dir=tmp_path,
+                with_replies=True,
+                reply_limit=2,
+                conflict=ConflictPolicy.OVERWRITE,
+            ),
+        )
+        assert res.status == TaskStatus.PARTIAL
+        assert any(w.code == "reply_fetch_failed" for w in res.warnings)
+        # Root 100 had rcount=0 so zero reply calls were ever issued for it!
+        assert all(root != "100" for root, _pn in reply_calls)
+        assert ("200", 1) in reply_calls
+        assert ("200", 2) not in reply_calls  # stopped cleanly at reply_limit=2!
+
+        out_path = res.artifacts[0].path
+        assert out_path.name.endswith(".comments.tree.json")
+        payload = json.loads(out_path.read_text(encoding="utf-8"))
+        assert payload["kind"] == "comment_tree"
+        assert payload["request"]["with_replies"] is True
+        assert payload["request"]["reply_limit"] == 2
+        by_id = {c["rpid_str"]: c for c in payload["comments"]}
+        assert by_id["100"]["replies"] == []
+        assert by_id["100"]["replies_meta"]["complete"] is True
+        assert [r["rpid_str"] for r in by_id["200"]["replies"]] == ["201", "202"]
+        assert by_id["200"]["replies_meta"]["stopped_reason"] == "reply_limit"
+        assert by_id["300"]["replies_meta"]["complete"] is False
+        assert payload["result"]["fetched_root_count"] == 3
+        assert payload["result"]["fetched_reply_count"] == 2
+        assert payload["result"]["replies_failed_roots"] == 1
+        assert payload["result"]["complete"] is False

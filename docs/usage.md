@@ -34,8 +34,13 @@ bili-dl -v BV1Got26ZE5K                             # 仅视频（保留声音�
 bili-dl -a BV1Got26ZE5K                             # 仅音频（无损 faststart 容器）
 bili-dl download BV1Got26ZE5K -p 1-3 --quality 1080p
 bili-dl download BV1Got26ZE5K --vcodec hevc --acodec flac
+bili-dl download BV1Got26ZE5K --no-metadata         # 不写入容器元数据
+bili-dl info BV1Got26ZE5K                           # 只读解析视频完整元数据与分 P
+bili-dl cover BV1Got26ZE5K                          # 独立下载高清封面原图
 bili-dl download --batch urls.txt --overwrite
 ```
+
+- **原生容器元数据**：下载 MP4 视频与 M4A 音频时默认通过 FFmpeg `-f ffmetadata` + `-c copy` 无损写入标题、UP 主、发布日期、分区、简介与规范链接（可用 `--no-metadata` 关闭），不重编码、不破坏无损 FLAC 与 AAC 延迟。
 
 - **统一安全命名**：默认单 P 为 `{title} [{bvid}].ext`，多 P 自动带 `p{part}`（如 `标题 [BVxxx] p2.mp4`），避免同标题或多分 P 互相覆盖。
 - **自定义相对模板**：支持 `--template` 或在 `config.toml` 中配置 `download.filename_template`，可用占位符包括 `{title}`、`{bvid}`、`{aid}`、`{part}`、`{part_title}`、`{owner}`、`{lan}`、`{root_id}`、`{sort}`，支持整数补零（如 `{part:02d}`）与正斜杠子目录（如 `{title} [{bvid}]/{title}`），自动清洗非法字符、转义 Windows 保留名并拒绝越界路径。
@@ -50,22 +55,23 @@ bili-dl -s BV1Got26ZE5K
 bili-dl -s BV1Got26ZE5K --sub-lang zh-CN --sub-lang en-US
 bili-dl -s BV1Got26ZE5K --all-subs -p all
 
-# 主评论、楼中楼与批量导出（原子流式 UTF-8 JSON, schema_version: 2）
+# 主评论、完整回复树、楼中楼与批量导出（原子流式 UTF-8 JSON, schema_version: 2）
 bili-dl comments BV1Got26ZE5K
 bili-dl comments BV1Got26ZE5K --sort hot --limit 100
+bili-dl comments BV1Got26ZE5K --with-replies --reply-limit 20
 bili-dl comments BV1Got26ZE5K --root 317745878352 --limit 50
 bili-dl comments --batch urls.txt --full
 ```
 
-- 字幕接口 `/x/player/wbi/v2` 自动使用 WBI 签名；字幕 CDN 与 `b23.tv` 短链解析绝不携带登录 Cookie。默认取首条可用轨道，支持按语言优先级匹配或 `--all-subs`。
-- 评论默认导出阅读友好的精简字段（`--full` 保留原始字段，两种模式均去掉嵌套回复预览）；仅在接口明确结束或楼中楼返回空页时 `result.complete` 才为 `true`。失败或 Ctrl+C 保留已有旧文件。
+- 字幕接口 `/x/player/wbi/v2` 自动使用 WBI 签名；字幕 CDN、封面原图与 `b23.tv` 短链解析绝不携带登录 Cookie。默认取首条可用轨道，支持按语言优先级匹配或 `--all-subs`。
+- 评论默认导出阅读友好的精简字段（`--full` 保留原始字段，两种模式均去掉嵌套回复预览）；开启 `--with-replies` 时跳过 `rcount == 0` 的主评并按 `--reply-limit`（默认 20，`0` 不限）受控节流拉取楼中楼，结果写入 `.comments.tree.json`（`kind: "comment_tree"`）。失败或 Ctrl+C 保留已有旧文件。
 
 ## 全屏交互界面
 
 直接运行 `bili-dl`（或 `bili-dl tui`）打开基于 Textual 的全屏无框交互界面：
 
-- **无框极简左栏 + 居中留白舞台**：去掉传统边框堆叠与常驻空白监控区，以柔和灰阶分层承载 `1 下载`、`2 评论`、`3 批量`、`4 账号`、`5 设置` 五个视图（窄屏自动折成顶部横栏），所有选项改用一键可点的横向胶囊。
-- **按需展开与底部任务浮条**：下载页支持一键「解析预览」（查看标题、UP 主与全部分 P 时长）和字幕「探查轨道」，预览与产物卡片按需展开；任务运行时底部轻盈浮起播放器式进度条（速率 + ETA + 取消），按 `Ctrl+L` / `L` 按需拉开活动日志抽屉，空闲时零噪点。
+- **无框极简左栏 + 居中留白舞台**：去掉传统边框堆叠与常驻空白监控区，以柔和灰阶分层承载 `1 下载`、`2 评论`、`3 批量`、`4 工具`、`5 账号`、`6 设置` 六个视图（窄屏自动折成顶部横栏），所有选项改用一键可点的横向胶囊。
+- **按需展开与实用工具箱**：下载页支持一键「解析预览」（展示完整元信息、互动数据与分 P，并可顺手保存封面）和字幕「探查轨道」；独立「工具」页集中提供高清封面提取与视频信息解析；任务运行时底部轻盈浮起播放器式进度条（速率 + ETA + 取消），按 `Ctrl+L` / `L` 按需拉开活动日志抽屉，空闲时零噪点。
 - **批量与账号闭环**：批量页支持直接多行粘贴或导入清单文件，结果表逐条展示状态并支持一键「仅重试失败项」；启动时绝不主动探测网络或登录，执行任务遇到未登录自动弹出居中扫码弹窗并在完成后续跑。
 - **主题与终端兼容**：内置 **暗色 / 灰调 / 亮色 / 透明背景** 四套配色方案（`Ctrl+T` / `T` 循环切换，`F1` / `?` 帮助）；二维码登录自动全屏铺开，最大化适配中小终端窗口；遵循 `--no-color` / `NO_COLOR`，`TERM=dumb` 下给出明确 CLI 提示。
 

@@ -14,6 +14,7 @@ from .auth.qr import QrSession
 from .auth.service import AuthService, AuthStatus, LoginResult
 from .auth.store import FileSessionStore, MemorySessionStore, SessionSnapshot, SessionStore
 from .content.comments import CommentService
+from .content.cover import CoverService
 from .content.subtitles import SubtitleService, SubtitleTrack
 from .core.config import AppConfig, load_config
 from .core.errors import BiliError, CancelledError
@@ -22,6 +23,7 @@ from .core.http import BiliHttpClient
 from .core.models import (
     BatchResult,
     CommentRequest,
+    CoverRequest,
     MediaMode,
     MediaRequest,
     SubtitleRequest,
@@ -63,6 +65,7 @@ class BiliClient:
         self.auth = AuthService(self.session_store, proxy=self.proxy, transport=transport)
         self.media = MediaService(self.config, proxy=self.proxy, ffmpeg_bin=ffmpeg_bin)
         self.subtitles = SubtitleService(self.config)
+        self.cover = CoverService(self.config)
         self.comments = (
             CommentService(self.config)
             if page_delay is None
@@ -236,6 +239,24 @@ class BiliClient:
             return TaskResult(target=target, status=TaskStatus.FAILED, error=exc.to_info())
         return self.subtitles.download(http, wbi, target, req, on_event=on_event, cancel=cancel)
 
+    def download_cover(
+        self,
+        target: str,
+        request: Optional[CoverRequest] = None,
+        *,
+        on_event: Optional[EventSink] = None,
+        cancel: Optional[CancelToken] = None,
+    ) -> TaskResult:
+        req = request or CoverRequest(
+            conflict=self.config.download.conflict,
+            filename_template=self.config.download.filename_template,
+        )
+        try:
+            _cred, http, _wbi = self._ensure_http(on_event=on_event)
+        except BiliError as exc:
+            return TaskResult(target=target, status=TaskStatus.FAILED, error=exc.to_info())
+        return self.cover.download(http, target, req, on_event=on_event, cancel=cancel)
+
     def download_comments(
         self,
         target: str,
@@ -262,6 +283,7 @@ class BiliClient:
         *,
         media_request: Optional[MediaRequest] = None,
         subtitle_request: Optional[SubtitleRequest] = None,
+        cover_request: Optional[CoverRequest] = None,
         comment_request: Optional[CommentRequest] = None,
         on_event: Optional[EventSink] = None,
         cancel: Optional[CancelToken] = None,
@@ -294,6 +316,10 @@ class BiliClient:
             if comment_request is not None:
                 res = self.comments.download(
                     http, wbi, target, comment_request, on_event=on_event, cancel=cancel
+                )
+            elif cover_request is not None:
+                res = self.cover.download(
+                    http, target, cover_request, on_event=on_event, cancel=cancel
                 )
             elif subtitle_request is not None:
                 res = self.subtitles.download(

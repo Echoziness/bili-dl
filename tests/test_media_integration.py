@@ -425,3 +425,47 @@ def test_direct_proxy_blocks_env_proxy_and_conflict_and_cancel_policies(
     assert cancelled.status == TaskStatus.CANCELLED
     assert not list(cancel_dir.glob("*.mp4")) if cancel_dir.exists() else True
     assert not list(cancel_dir.glob(".bili-dl-stage-*")) if cancel_dir.exists() else True
+
+
+def test_real_ffmpeg_container_metadata_preserves_pcm_bit_for_bit(
+    samples: tuple[str, str, Path, list[str]],
+    tmp_path: Path,
+) -> None:
+    _base, executable, source_dir, _seen = samples
+    meta = ffmpeg.ContainerMetadata(
+        title="测试视频标题",
+        artist="B站UP主",
+        album="多P合集",
+        date="2026-12-25",
+        genre="音乐现场",
+        description="简介第一行\n简介第二行",
+        comment="https://www.bilibili.com/video/BV1Got26ZE5K",
+    )
+
+    # 1) Non-FLAC MP4 video: embed_media_metadata writes tags & preserves AAC PCM SHA-256!
+    aac_video = tmp_path / "aac_tagged.mp4"
+    aac_video.write_bytes((source_dir / "sample.mp4").read_bytes())
+    before_aac_pcm = _audio_hash(executable, aac_video, "pcm_s16le")
+    assert ffmpeg.embed_media_metadata(aac_video, executable, meta) is True
+    assert _audio_hash(executable, aac_video, "pcm_s16le") == before_aac_pcm
+
+    dump_video = _run_ffmpeg(executable, "-i", str(aac_video), "-f", "ffmetadata", "-").stdout
+    assert "title=测试视频标题" in dump_video
+    assert "artist=B站UP主" in dump_video
+    assert "date=2026-12-25" in dump_video
+    assert "genre=音乐现场" in dump_video
+    assert "comment=https://www.bilibili.com/video/BV1Got26ZE5K" in dump_video
+
+    # 2) FLAC MP4 video + extracted M4A: repair + metadata in one pass preserves 24-bit FLAC PCM!
+    flac_video = tmp_path / "flac_tagged.mp4"
+    flac_video.write_bytes((source_dir / "premium-flac-with-edits.mp4").read_bytes())
+    ref_flac_pcm = _audio_hash(executable, source_dir / "premium-flac.mp4", "pcm_s24le")
+    assert ffmpeg.repair_flac_video_container(flac_video, executable, metadata=meta) is True
+    assert _audio_hash(executable, flac_video, "pcm_s24le") == ref_flac_pcm
+
+    extracted_m4a = tmp_path / "flac_tagged.m4a"
+    ffmpeg.extract_audio_single_pass(flac_video, extracted_m4a, executable, metadata=meta)
+    assert _audio_hash(executable, extracted_m4a, "pcm_s24le") == ref_flac_pcm
+    dump_audio = _run_ffmpeg(executable, "-i", str(extracted_m4a), "-f", "ffmetadata", "-").stdout
+    assert "title=测试视频标题" in dump_audio
+    assert "artist=B站UP主" in dump_audio

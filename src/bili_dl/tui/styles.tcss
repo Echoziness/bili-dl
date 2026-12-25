@@ -513,8 +513,13 @@ Collapsible > Contents {
     margin: 1 0 1 0;
 }
 
-#cmt-root-wrap {
+#cmt-root-wrap,
+#cmt-reply-limit-wrap {
     margin-bottom: 1;
+}
+
+#btn-dl-save-cover {
+    margin-right: 1;
 }
 
 /* ── Bottom Media-Player-Style Task Dock & Slide-Open Log Drawer ────── */
@@ -834,6 +839,7 @@ Button:ansi.-warning {
 #dl-subtitle-box,
 #cmt-sort-wrap,
 #cmt-root-wrap,
+#cmt-reply-limit-wrap,
 #batch-media-mode-wrap,
 #cfg-proxy-url-wrap,
 #batch-result-section {

@@ -14,7 +14,9 @@ from ..core.errors import BiliError
 from .commands.auth import auth_group
 from .commands.comments import comments_cmd
 from .commands.config import config_group
+from .commands.cover import cover_cmd
 from .commands.download import download_cmd
+from .commands.info import info_cmd
 from .context import CliContext, common_options
 from .presenter import EXIT_CANCELLED, EXIT_FAILED, EXIT_USAGE, exit_code_for_error
 
@@ -64,7 +66,9 @@ class DefaultDownloadGroup(click.Group):
         "  bili-dl auth login            扫码登录\n"
         "  bili-dl BV1Got26ZE5K          快捷下载（等同 download）\n"
         "  bili-dl -a BV1Got26ZE5K       仅下载音频（无损容器整理）\n"
-        "  bili-dl comments BV1Got26ZE5K 导出主评论 JSON"
+        "  bili-dl info BV1Got26ZE5K     解析视频元数据与分 P\n"
+        "  bili-dl cover BV1Got26ZE5K    独立下载高清封面图\n"
+        "  bili-dl comments BV1Got26ZE5K 导出主评论 / 完整回复树 JSON"
     ),
 )
 @click.version_option(
@@ -166,6 +170,8 @@ def tui_cmd(
 
 cli.add_command(download_cmd)
 cli.add_command(comments_cmd)
+cli.add_command(info_cmd)
+cli.add_command(cover_cmd)
 cli.add_command(auth_group)
 cli.add_command(config_group)
 

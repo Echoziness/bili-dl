@@ -127,7 +127,7 @@ class HelpModal(ModalScreen[None]):
         body = Text()
         body.append("TUI 快捷键\n", style="bold cyan")
         shortcuts = [
-            ("1 ~ 5", "在非输入焦点下快速切换：下载 / 评论 / 批量 / 账号 / 设置"),
+            ("1 ~ 6", "在非输入焦点下快速切换：下载 / 评论 / 批量 / 工具 / 账号 / 设置"),
             ("Tab / ← →", "切换控件焦点，方向键/回车/点击快速切换选项胶囊"),
             ("Ctrl+L / L", "随时展开或收起底部活动日志抽屉"),
             ("Esc", "取消当前运行中的任务，或关闭当前弹窗"),
@@ -141,9 +141,10 @@ class HelpModal(ModalScreen[None]):
 
         body.append("\n常用 CLI 快捷方式\n", style="bold cyan")
         cmds = [
-            ("bili-dl <URL>", "快捷下载（默认模式，等同 bili-dl download）"),
+            ("bili-dl <URL>", "快捷下载（默认自动写入视频/音频容器元数据）"),
             ("bili-dl -a/-v/-s <URL>", "仅音频（无损整理）/ 仅视频 / 仅字幕"),
-            ("bili-dl comments <URL>", "导出主评论或指定 --root 楼中楼 JSON"),
+            ("bili-dl info / cover", "解析视频元信息 / 独立下载高清封面图"),
+            ("bili-dl comments <URL>", "导出主评论、--with-replies 完整回复树或 --root 楼中楼"),
             ("bili-dl --json ...", "向 stdout 输出 NDJSON 结构化事件流，便于脚本与 Agent 集成"),
             ("bili-dl config show", "查看当前生效配置与路径"),
         ]

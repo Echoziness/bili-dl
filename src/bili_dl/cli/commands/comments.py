@@ -9,7 +9,13 @@ import click
 
 from ...core.errors import BiliError
 from ...core.events import CancelToken
-from ...core.models import CommentFields, CommentRequest, CommentSort, ConflictPolicy
+from ...core.models import (
+    DEFAULT_REPLY_LIMIT,
+    CommentFields,
+    CommentRequest,
+    CommentSort,
+    ConflictPolicy,
+)
 from ...targets.resolver import read_batch_file
 from ..context import CliContext, common_options
 from ..presenter import (
@@ -37,6 +43,20 @@ from ..presenter import (
     default=None,
     metavar="ROOT_ID",
     help="指定主评论 rpid_str，导出该主评论及其全部楼中楼（仅支持单目标）",
+)
+@click.option(
+    "--with-replies",
+    is_flag=True,
+    default=False,
+    help="完整回复树模式：抓主评论时自动拉取各条主评论的楼中楼（与 --root 互斥）",
+)
+@click.option(
+    "--reply-limit",
+    type=click.IntRange(min=0),
+    default=DEFAULT_REPLY_LIMIT,
+    show_default=True,
+    metavar="N",
+    help="完整回复树下每条主评论最多抓取的楼中楼条数（0 表示不限制）",
 )
 @click.option(
     "--sort",
@@ -75,6 +95,8 @@ def comments_cmd(
     urls: tuple[str, ...],
     batch_file: Optional[Path],
     root_id: Optional[str],
+    with_replies: bool,
+    reply_limit: int,
     sort: Optional[str],
     limit: Optional[int],
     full: bool,
@@ -114,6 +136,10 @@ def comments_cmd(
         presenter.error("请提供至少一个视频链接、BV/AV 号或 --batch 文件。")
         raise SystemExit(EXIT_USAGE)
 
+    if root_id is not None and with_replies:
+        presenter.error("--with-replies 与 --root 不能同时使用。")
+        raise SystemExit(EXIT_USAGE)
+
     if root_id is not None and len(targets) > 1:
         presenter.error("指定 --root 导出楼中楼时仅支持单个视频目标。")
         raise SystemExit(EXIT_USAGE)
@@ -137,6 +163,8 @@ def comments_cmd(
         fields=CommentFields.FULL if full else cfg.comments.fields,
         conflict=eff_conflict,
         filename_template=template or cfg.download.filename_template,
+        with_replies=with_replies,
+        reply_limit=(None if reply_limit == 0 else reply_limit),
     )
     cancel = CancelToken()
 

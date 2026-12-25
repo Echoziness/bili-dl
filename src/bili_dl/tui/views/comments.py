@@ -12,6 +12,7 @@ from textual.widgets import Button, Input, Static
 
 from ...core.config import AppConfig
 from ...core.models import (
+    DEFAULT_REPLY_LIMIT,
     CommentFields,
     CommentRequest,
     CommentSort,
@@ -19,11 +20,18 @@ from ...core.models import (
     TaskResult,
     TaskStatus,
 )
-from ..runner import compact_path, sanitize_text, validate_positive_int, validate_target
+from ..runner import (
+    compact_path,
+    sanitize_text,
+    validate_non_negative_int,
+    validate_positive_int,
+    validate_target,
+)
 from ..widgets.pills import PillGroup
 
 _SCOPE_OPTIONS: list[tuple[str, str]] = [
     ("主评论列表", "main"),
+    ("完整回复树", "tree"),
     ("指定楼中楼", "replies"),
 ]
 
@@ -90,6 +98,19 @@ class CommentsView(VerticalScroll):
                     )
                     yield Input(placeholder="例如 234567890123", id="cmt-root-id")
 
+                with Vertical(id="cmt-reply-limit-wrap", classes="hidden"):
+                    yield Static(
+                        Text(
+                            f"单条主评楼中楼上限（默认 {DEFAULT_REPLY_LIMIT}；填 0 或留空不限，过多回复耗时较长）"
+                        ),
+                        classes="sheet-label",
+                    )
+                    yield Input(
+                        value=str(DEFAULT_REPLY_LIMIT),
+                        placeholder=f"默认 {DEFAULT_REPLY_LIMIT}，0 或留空不限",
+                        id="cmt-reply-limit",
+                    )
+
                 with Horizontal(classes="option-row"):
                     yield Static(Text("字段"), classes="option-key")
                     yield PillGroup(
@@ -133,8 +154,9 @@ class CommentsView(VerticalScroll):
 
     def _sync_scope_visibility(self) -> None:
         scope = self.query_one("#cmt-scope", PillGroup).value
-        self.query_one("#cmt-sort-wrap", Horizontal).set_class(scope != "main", "hidden")
+        self.query_one("#cmt-sort-wrap", Horizontal).set_class(scope == "replies", "hidden")
         self.query_one("#cmt-root-wrap", Vertical).set_class(scope != "replies", "hidden")
+        self.query_one("#cmt-reply-limit-wrap", Vertical).set_class(scope != "tree", "hidden")
 
     def on_pill_group_changed(self, event: PillGroup.Changed) -> None:
         if event.control.id == "cmt-scope":
@@ -153,6 +175,11 @@ class CommentsView(VerticalScroll):
         if result.status == TaskStatus.SUCCEEDED:
             sheet.set_classes("feedback-sheet ok")
             title = "评论导出完成"
+        elif result.status == TaskStatus.PARTIAL:
+            sheet.set_classes("feedback-sheet warn")
+            title = "部分完成（个别楼中楼抓取失败）"
+            if result.error:
+                body.append(f"\n\n提示：{sanitize_text(result.error.message)}", style="yellow")
         elif result.status == TaskStatus.SKIPPED:
             sheet.set_classes("feedback-sheet")
             title = "已跳过（文件已存在）"
@@ -179,6 +206,8 @@ class CommentsView(VerticalScroll):
 
         scope = self.query_one("#cmt-scope", PillGroup).value
         root_id: Optional[str] = None
+        with_replies = scope == "tree"
+        reply_limit: Optional[int] = DEFAULT_REPLY_LIMIT
         if scope == "replies":
             raw_root = self.query_one("#cmt-root-id", Input).value.strip()
             root_err = validate_positive_int(raw_root, label="主评论 ID")
@@ -187,6 +216,14 @@ class CommentsView(VerticalScroll):
                 self.query_one("#cmt-root-id", Input).focus()
                 return
             root_id = raw_root
+        elif with_replies:
+            raw_rlimit = self.query_one("#cmt-reply-limit", Input).value.strip()
+            rlimit_err = validate_non_negative_int(raw_rlimit, label="单条主评回复上限")
+            if rlimit_err:
+                self.app.notify(rlimit_err, severity="warning")
+                self.query_one("#cmt-reply-limit", Input).focus()
+                return
+            reply_limit = int(raw_rlimit) if (raw_rlimit and int(raw_rlimit) > 0) else None
 
         raw_limit = self.query_one("#cmt-limit", Input).value.strip()
         limit_err = validate_positive_int(raw_limit, label="数量上限", allow_empty=True)
@@ -207,11 +244,13 @@ class CommentsView(VerticalScroll):
             fields=fields,
             conflict=conflict,
             filename_template=self._config.download.filename_template,
+            with_replies=with_replies,
+            reply_limit=reply_limit,
         )
         self.post_message(self.StartComments(target=target, request=req))
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
-        if event.input.id in {"cmt-target", "cmt-root-id", "cmt-limit"}:
+        if event.input.id in {"cmt-target", "cmt-root-id", "cmt-reply-limit", "cmt-limit"}:
             self._submit()
             event.stop()
 
@@ -222,6 +261,7 @@ class CommentsView(VerticalScroll):
         elif bid == "btn-cmt-clear":
             self.query_one("#cmt-target", Input).value = ""
             self.query_one("#cmt-root-id", Input).value = ""
+            self.query_one("#cmt-reply-limit", Input).value = str(DEFAULT_REPLY_LIMIT)
             self.query_one("#cmt-limit", Input).value = ""
             self.query_one("#cmt-result-sheet", Vertical).add_class("hidden")
             self.app.notify("已清空。")

@@ -119,7 +119,9 @@ def test_tui_zero_network_startup_responsive_themes_logs_and_help(tmp_path: Path
             # Number keys switch views smoothly via left rail & ContentSwitcher
             await pilot.press("2")
             assert app.query_one("#stage-switcher", ContentSwitcher).current == "comments-view"
-            await pilot.press("5")
+            await pilot.press("4")
+            assert app.query_one("#stage-switcher", ContentSwitcher).current == "tools-view"
+            await pilot.press("6")
             assert app.query_one("#stage-switcher", ContentSwitcher).current == "settings-view"
             await pilot.press("1")
             assert app.query_one("#stage-switcher", ContentSwitcher).current == "download-view"
@@ -494,3 +496,82 @@ def test_tui_cancel_active_task_triggers_cancel_token(tmp_path: Path) -> None:
 
     asyncio.run(scenario())
     assert cancelled_seen.is_set()
+
+
+def test_tui_tools_cover_metadata_and_comment_reply_tree(tmp_path: Path) -> None:
+    calls: list[str] = []
+
+    class FakeClient:
+        def __enter__(self) -> FakeClient:
+            return self
+
+        def __exit__(self, *_a: Any) -> None:
+            return None
+
+        def auth_status(self) -> AuthStatus:
+            return AuthStatus(logged_in=True, online_verified=True, uname="alice")
+
+        def resolve_video(self, target: str, **_kw: Any) -> VideoMeta:
+            calls.append(f"resolve:{target}")
+            p1 = PageMeta(1, 11, "P1", 100)
+            return VideoMeta(
+                aid=100,
+                bvid=BV,
+                title="工具箱测试视频",
+                owner_name="作者",
+                pages=(p1,),
+                selected_parts=(p1,),
+                cover_url="https://i0.hdslb.com/cover.jpg",
+                tname="科技",
+                pubdate=1700000000,
+                description="简介文案",
+            )
+
+        def download_cover(self, target: str, req: Any, **_kw: Any) -> TaskResult:
+            calls.append(f"cover:{target}:{req.conflict.value}")
+            return TaskResult(
+                target,
+                TaskStatus.SUCCEEDED,
+                artifacts=(Artifact(ArtifactKind.COVER, tmp_path / "cover.jpg"),),
+            )
+
+        def download_comments(self, target: str, req: Any, **_kw: Any) -> TaskResult:
+            calls.append(f"tree:{target}:{req.with_replies}:{req.reply_limit}")
+            return TaskResult(
+                target,
+                TaskStatus.SUCCEEDED,
+                artifacts=(Artifact(ArtifactKind.COMMENTS, tmp_path / "tree.json"),),
+            )
+
+    async def scenario() -> None:
+        app = BiliTuiApp(
+            config=AppConfig(),
+            session_dir=tmp_path,
+            client_factory=FakeClient,  # type: ignore[arg-type]
+        )
+        async with app.run_test(size=(130, 40)) as pilot:
+            await pilot.pause()
+
+            # 1. Tools view: inspect metadata + save cover
+            app.action_switch_view("tools")
+            await pilot.pause()
+            app.query_one("#tools-target", Input).value = BV
+            app.query_one("#btn-tools-info", Button).press()
+            await _wait_until(pilot, lambda: f"resolve:{BV}" in calls and not app._busy)
+            assert not app.query_one("#tools-result-sheet").has_class("hidden")
+
+            app.query_one("#btn-tools-cover", Button).press()
+            await _wait_until(pilot, lambda: f"cover:{BV}:skip" in calls and not app._busy)
+
+            # 2. Comments view: complete reply tree with custom reply_limit=15
+            app.action_switch_view("comments")
+            await pilot.pause()
+            app.query_one("#cmt-target", Input).value = BV
+            app.query_one("#cmt-scope", PillGroup).value = "tree"
+            await pilot.pause()
+            assert not app.query_one("#cmt-reply-limit-wrap").has_class("hidden")
+            app.query_one("#cmt-reply-limit", Input).value = "15"
+            app.query_one("#btn-cmt-start", Button).press()
+            await _wait_until(pilot, lambda: f"tree:{BV}:True:15" in calls and not app._busy)
+
+    asyncio.run(scenario())

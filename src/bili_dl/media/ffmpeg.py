@@ -18,6 +18,8 @@ import shutil
 import subprocess
 import sys
 import uuid
+from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
@@ -25,6 +27,78 @@ from ..core.errors import PostProcessError
 from . import isobmff
 
 REPAIR_MIN_SIZE_RATIO = 0.5
+_MAX_METADATA_DESC_CHARS = 4000
+
+
+def _escape_ffmetadata(value: str) -> str:
+    cleaned = value.replace("\r\n", "\n").replace("\r", "\n")
+    out: list[str] = []
+    for ch in cleaned:
+        if ch in {"\\", "=", ";", "#", "\n"}:
+            out.append("\\")
+        out.append(ch)
+    return "".join(out)
+
+
+@dataclass(frozen=True)
+class ContainerMetadata:
+    """Display-safe public video metadata embedded into MP4/M4A containers via ffmetadata."""
+
+    title: str = ""
+    artist: str = ""
+    album: str = ""
+    date: str = ""
+    genre: str = ""
+    description: str = ""
+    comment: str = ""
+
+    def is_empty(self) -> bool:
+        return not any(
+            (
+                self.title,
+                self.artist,
+                self.album,
+                self.date,
+                self.genre,
+                self.description,
+                self.comment,
+            )
+        )
+
+    def to_ffmetadata(self) -> str:
+        lines = [";FFMETADATA1"]
+        desc = self.description.strip()
+        if len(desc) > _MAX_METADATA_DESC_CHARS:
+            desc = desc[:_MAX_METADATA_DESC_CHARS].rstrip() + "..."
+        fields = (
+            ("title", self.title.strip()),
+            ("artist", self.artist.strip()),
+            ("album", self.album.strip()),
+            ("date", self.date.strip()),
+            ("genre", self.genre.strip()),
+            ("description", desc),
+            ("comment", self.comment.strip()),
+        )
+        for key, val in fields:
+            if val:
+                lines.append(f"{key}={_escape_ffmetadata(val)}")
+        return "\n".join(lines) + "\n"
+
+
+@contextlib.contextmanager
+def _ffmetadata_file(
+    directory: Path, metadata: Optional[ContainerMetadata]
+) -> Iterator[Optional[Path]]:
+    if metadata is None or metadata.is_empty():
+        yield None
+        return
+    meta_path = directory / f"._meta_{uuid.uuid4().hex[:8]}.ffmeta"
+    try:
+        meta_path.write_text(metadata.to_ffmetadata(), encoding="utf-8", newline="\n")
+        yield meta_path
+    finally:
+        with contextlib.suppress(OSError):
+            meta_path.unlink(missing_ok=True)
 
 
 def find_ffmpeg() -> Optional[str]:
@@ -129,7 +203,13 @@ def _format_failure(prefix: str, stderr: str, target_path: Path) -> str:
     return f"{base}；{hint}" if hint else base
 
 
-def repair_audio_container(source: Path, ffmpeg_bin: str, *, dest: Optional[Path] = None) -> Path:
+def repair_audio_container(
+    source: Path,
+    ffmpeg_bin: str,
+    *,
+    dest: Optional[Path] = None,
+    metadata: Optional[ContainerMetadata] = None,
+) -> Path:
     """Lossless zero-copy remux to a faststart ISOM container.
 
     If *dest* is omitted, atomically replaces *source* via a sibling temporary file.
@@ -150,8 +230,8 @@ def repair_audio_container(source: Path, ffmpeg_bin: str, *, dest: Optional[Path
         raise PostProcessError(f"无法创建音频输出目录：{exc}") from exc
 
     try:
-        rc, stderr = _run_ffmpeg(
-            [
+        with _ffmetadata_file(output.parent, metadata) as meta_path:
+            cmd = [
                 ffmpeg_bin,
                 "-y",
                 "-hide_banner",
@@ -159,18 +239,24 @@ def repair_audio_container(source: Path, ffmpeg_bin: str, *, dest: Optional[Path
                 "error",
                 "-i",
                 str(source),
-                "-map",
-                "0:a",
-                "-c:a",
-                "copy",
-                "-map_metadata",
-                "0",
-                "-movflags",
-                "+faststart",
-                *_audio_muxer_args(source),
-                str(output),
             ]
-        )
+            if meta_path is not None:
+                cmd.extend(["-f", "ffmetadata", "-i", str(meta_path)])
+            cmd.extend(
+                [
+                    "-map",
+                    "0:a",
+                    "-c:a",
+                    "copy",
+                    "-map_metadata",
+                    "1" if meta_path is not None else "0",
+                    "-movflags",
+                    "+faststart",
+                    *_audio_muxer_args(source),
+                    str(output),
+                ]
+            )
+            rc, stderr = _run_ffmpeg(cmd)
         if rc != 0 or not output.exists():
             raise PostProcessError(_format_failure("音频容器整理失败", stderr, output))
 
@@ -193,7 +279,13 @@ def repair_audio_container(source: Path, ffmpeg_bin: str, *, dest: Optional[Path
         raise PostProcessError(f"音频容器整理写入失败：{exc}") from exc
 
 
-def extract_audio_single_pass(video_path: Path, output_path: Path, ffmpeg_bin: str) -> Path:
+def extract_audio_single_pass(
+    video_path: Path,
+    output_path: Path,
+    ffmpeg_bin: str,
+    *,
+    metadata: Optional[ContainerMetadata] = None,
+) -> Path:
     """Extract the primary audio stream into a faststart MP4/M4A in a single FFmpeg pass."""
     if not video_path.exists():
         raise PostProcessError(f"待提取音频的视频文件不存在：{video_path}")
@@ -205,8 +297,8 @@ def extract_audio_single_pass(video_path: Path, output_path: Path, ffmpeg_bin: s
         raise PostProcessError(f"无法创建音频输出目录：{exc}") from exc
 
     try:
-        rc, stderr = _run_ffmpeg(
-            [
+        with _ffmetadata_file(output_path.parent, metadata) as meta_path:
+            cmd = [
                 ffmpeg_bin,
                 "-y",
                 "-hide_banner",
@@ -214,19 +306,25 @@ def extract_audio_single_pass(video_path: Path, output_path: Path, ffmpeg_bin: s
                 "error",
                 "-i",
                 str(video_path),
-                "-map",
-                "0:a:0?",
-                "-vn",
-                "-c:a",
-                "copy",
-                "-map_metadata",
-                "0",
-                "-movflags",
-                "+faststart",
-                *_audio_muxer_args(video_path),
-                str(temp_path),
             ]
-        )
+            if meta_path is not None:
+                cmd.extend(["-f", "ffmetadata", "-i", str(meta_path)])
+            cmd.extend(
+                [
+                    "-map",
+                    "0:a:0?",
+                    "-vn",
+                    "-c:a",
+                    "copy",
+                    "-map_metadata",
+                    "1" if meta_path is not None else "0",
+                    "-movflags",
+                    "+faststart",
+                    *_audio_muxer_args(video_path),
+                    str(temp_path),
+                ]
+            )
+            rc, stderr = _run_ffmpeg(cmd)
         if rc != 0 or not temp_path.exists() or temp_path.stat().st_size == 0:
             raise PostProcessError(_format_failure("独立音频提取失败", stderr, output_path))
         os.replace(temp_path, output_path)
@@ -241,7 +339,12 @@ def extract_audio_single_pass(video_path: Path, output_path: Path, ffmpeg_bin: s
         raise PostProcessError(f"独立音频提取写入失败：{exc}") from exc
 
 
-def repair_flac_video_container(video_path: Path, ffmpeg_bin: str) -> bool:
+def repair_flac_video_container(
+    video_path: Path,
+    ffmpeg_bin: str,
+    *,
+    metadata: Optional[ContainerMetadata] = None,
+) -> bool:
     """Restore FLAC tail packets hidden by merger MP4 edit lists, preserving video PTS.
 
     Returns ``True`` if a FLAC video container was remuxed, ``False`` if *video_path*
@@ -252,8 +355,8 @@ def repair_flac_video_container(video_path: Path, ffmpeg_bin: str) -> bool:
 
     temporary = video_path.with_name(f"._flacfix_{video_path.stem}_{uuid.uuid4().hex[:8]}.mp4")
     try:
-        rc, stderr = _run_ffmpeg(
-            [
+        with _ffmetadata_file(video_path.parent, metadata) as meta_path:
+            cmd = [
                 ffmpeg_bin,
                 "-y",
                 "-hide_banner",
@@ -263,21 +366,27 @@ def repair_flac_video_container(video_path: Path, ffmpeg_bin: str) -> bool:
                 "1",
                 "-i",
                 str(video_path),
-                "-map",
-                "0",
-                "-c",
-                "copy",
-                "-map_metadata",
-                "0",
-                "-movflags",
-                "+faststart+negative_cts_offsets",
-                "-f",
-                "mp4",
-                "-use_editlist",
-                "0",
-                str(temporary),
             ]
-        )
+            if meta_path is not None:
+                cmd.extend(["-f", "ffmetadata", "-i", str(meta_path)])
+            cmd.extend(
+                [
+                    "-map",
+                    "0",
+                    "-c",
+                    "copy",
+                    "-map_metadata",
+                    "1" if meta_path is not None else "0",
+                    "-movflags",
+                    "+faststart+negative_cts_offsets",
+                    "-f",
+                    "mp4",
+                    "-use_editlist",
+                    "0",
+                    str(temporary),
+                ]
+            )
+            rc, stderr = _run_ffmpeg(cmd)
         if rc != 0 or not temporary.exists():
             raise PostProcessError(
                 _format_failure("视频内 FLAC 音轨容器整理失败", stderr, video_path)
@@ -294,3 +403,58 @@ def repair_flac_video_container(video_path: Path, ffmpeg_bin: str) -> bool:
         with contextlib.suppress(OSError):
             temporary.unlink(missing_ok=True)
         raise PostProcessError(f"视频内 FLAC 音轨容器整理写入失败：{exc}") from exc
+
+
+def embed_media_metadata(
+    media_path: Path,
+    ffmpeg_bin: str,
+    metadata: ContainerMetadata,
+) -> bool:
+    """Write public metadata into a non-FLAC MP4 container via zero-copy faststart remux."""
+    if metadata.is_empty() or not media_path.exists():
+        return False
+
+    temporary = media_path.with_name(f"._tag_{media_path.stem}_{uuid.uuid4().hex[:8]}.mp4")
+    try:
+        with _ffmetadata_file(media_path.parent, metadata) as meta_path:
+            assert meta_path is not None
+            rc, stderr = _run_ffmpeg(
+                [
+                    ffmpeg_bin,
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    str(media_path),
+                    "-f",
+                    "ffmetadata",
+                    "-i",
+                    str(meta_path),
+                    "-map",
+                    "0",
+                    "-c",
+                    "copy",
+                    "-map_metadata",
+                    "1",
+                    "-movflags",
+                    "+faststart",
+                    "-f",
+                    "mp4",
+                    str(temporary),
+                ]
+            )
+        if rc != 0 or not temporary.exists():
+            raise PostProcessError(_format_failure("写入视频元数据失败", stderr, media_path))
+        if temporary.stat().st_size <= media_path.stat().st_size * REPAIR_MIN_SIZE_RATIO:
+            raise PostProcessError("写入视频元数据输出异常截断，已保留原视频")
+        os.replace(temporary, media_path)
+        return True
+    except PostProcessError:
+        with contextlib.suppress(OSError):
+            temporary.unlink(missing_ok=True)
+        raise
+    except OSError as exc:
+        with contextlib.suppress(OSError):
+            temporary.unlink(missing_ok=True)
+        raise PostProcessError(f"写入视频元数据失败：{exc}") from exc

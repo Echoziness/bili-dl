@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 import pytest
 from click.testing import CliRunner
@@ -19,6 +19,7 @@ from bili_dl.core import (
     ArtifactKind,
     BatchResult,
     BiliHttpClient,
+    ConflictPolicy,
     ErrorCode,
     ErrorInfo,
     ProgressEvent,
@@ -40,6 +41,8 @@ def test_every_cli_command_formats_help_and_version_cleanly() -> None:
         ["-V"],
         ["download", "--help"],
         ["comments", "--help"],
+        ["info", "--help"],
+        ["cover", "--help"],
         ["auth", "--help"],
         ["auth", "login", "--help"],
         ["auth", "status", "--help"],
@@ -262,3 +265,87 @@ def test_auth_exit_code_is_3_and_partial_exit_code_is_1(
     monkeypatch.setattr("bili_dl.cli.context.BiliClient", AuthFailClient)
     assert main(["comments", BV]) == 3
     assert main(["download", BV]) == 1
+
+
+def test_cli_info_cover_no_metadata_and_comment_reply_tree(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from bili_dl.targets import PageMeta, VideoMeta, VideoStats
+
+    recorded: list[tuple[str, Any]] = []
+
+    class FakeClient:
+        def __init__(self, **_kw: Any) -> None:
+            pass
+
+        def __enter__(self) -> FakeClient:
+            return self
+
+        def __exit__(self, *_a: Any) -> None:
+            return None
+
+        def resolve_video(self, target: str, *, parts: Optional[str] = None) -> VideoMeta:
+            recorded.append(("info", (target, parts)))
+            p1 = PageMeta(part=1, cid=11, title="第一集", duration_seconds=90)
+            return VideoMeta(
+                aid=1001,
+                bvid=BV,
+                title="元数据演示",
+                owner_name="作者",
+                owner_mid=42,
+                pages=(p1,),
+                selected_parts=(p1,),
+                cover_url="https://i0.hdslb.com/cover.jpg",
+                description="简介内容",
+                pubdate=1700000000,
+                tname="科技",
+                duration_seconds=90,
+                stats=VideoStats(view=12000, like=500),
+            )
+
+        def download_cover(self, target: str, req: Any, **_kw: Any) -> TaskResult:
+            recorded.append(("cover", (target, req.conflict)))
+            return TaskResult(
+                target,
+                TaskStatus.SUCCEEDED,
+                artifacts=(Artifact(ArtifactKind.COVER, tmp_path / "cover.jpg"),),
+            )
+
+        def download_media(self, target: str, req: Any, **_kw: Any) -> TaskResult:
+            recorded.append(("media", (target, req.embed_metadata)))
+            return TaskResult(target, TaskStatus.SUCCEEDED)
+
+        def download_comments(self, target: str, req: Any, **_kw: Any) -> TaskResult:
+            recorded.append(("comments", (target, req.with_replies, req.reply_limit)))
+            return TaskResult(target, TaskStatus.SUCCEEDED)
+
+    monkeypatch.setattr("bili_dl.cli.context.BiliClient", FakeClient)
+
+    # 1) bili-dl --json info BV
+    assert main(["--json", "info", BV]) == 0
+    info_json = json.loads(capsys.readouterr().out)
+    assert info_json["bvid"] == BV
+    assert info_json["stats"]["view"] == 12000
+
+    # 2) bili-dl info BV (human output)
+    assert main(["info", BV]) == 0
+    assert "元数据演示" in capsys.readouterr().out
+
+    # 3) bili-dl cover BV --overwrite
+    assert main(["cover", BV, "--overwrite"]) == 0
+    capsys.readouterr()
+
+    # 4) bili-dl download BV --no-metadata
+    assert main(["download", BV, "--no-metadata"]) == 0
+    capsys.readouterr()
+
+    # 5) bili-dl comments BV --with-replies --reply-limit 0 (0 -> None unlimited)
+    assert main(["comments", BV, "--with-replies", "--reply-limit", "0"]) == 0
+    capsys.readouterr()
+
+    # 6) Mutual exclusion: --with-replies + --root -> exit 2
+    assert main(["comments", BV, "--with-replies", "--root", "123"]) == 2
+
+    assert ("cover", (BV, ConflictPolicy.OVERWRITE)) in recorded
+    assert ("media", (BV, False)) in recorded
+    assert ("comments", (BV, True, None)) in recorded

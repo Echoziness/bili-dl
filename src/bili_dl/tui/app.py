@@ -23,7 +23,7 @@ from ..client import BiliClient
 from ..core.config import AppConfig, proxy_display_label, write_config
 from ..core.errors import BiliError, ErrorCode
 from ..core.events import CancelToken, Event
-from ..core.models import BatchResult, TaskResult
+from ..core.models import BatchResult, CoverRequest, TaskResult
 from ..core.paths import SESSION_FILENAME, default_config_file
 from .runner import (
     AuthCheckedMessage,
@@ -34,7 +34,7 @@ from .runner import (
     sanitize_text,
 )
 from .theme import CUSTOM_THEMES, THEME_CYCLE, THEME_LABELS
-from .views import AccountView, BatchView, CommentsView, DownloadView, SettingsView
+from .views import AccountView, BatchView, CommentsView, DownloadView, SettingsView, ToolsView
 from .widgets import ConfirmModal, ExportConfigModal, HelpModal, LeftRail, QrLoginModal, TaskDock
 
 _NARROW_BREAKPOINT = 96
@@ -43,6 +43,7 @@ _VIEW_KEY_TO_ID: dict[str, str] = {
     "download": "download-view",
     "comments": "comments-view",
     "batch": "batch-view",
+    "tools": "tools-view",
     "account": "account-view",
     "settings": "settings-view",
 }
@@ -51,8 +52,9 @@ _NUM_TO_VIEW_KEY: dict[str, str] = {
     "1": "download",
     "2": "comments",
     "3": "batch",
-    "4": "account",
-    "5": "settings",
+    "4": "tools",
+    "5": "account",
+    "6": "settings",
 }
 
 
@@ -68,8 +70,9 @@ class BiliTuiApp(App[int]):
         Binding("1", "switch_view('download')", "下载", show=False),
         Binding("2", "switch_view('comments')", "评论", show=False),
         Binding("3", "switch_view('batch')", "批量", show=False),
-        Binding("4", "switch_view('account')", "账号", show=False),
-        Binding("5", "switch_view('settings')", "设置", show=False),
+        Binding("4", "switch_view('tools')", "工具", show=False),
+        Binding("5", "switch_view('account')", "账号", show=False),
+        Binding("6", "switch_view('settings')", "设置", show=False),
         Binding("l", "toggle_logs", "日志", show=False),
         Binding("ctrl+l", "toggle_logs", "日志", show=True, priority=True),
         Binding("escape", "cancel_active_task", "取消", show=True),
@@ -135,6 +138,7 @@ class BiliTuiApp(App[int]):
                     yield DownloadView(self.config, id="download-view")
                     yield CommentsView(self.config, id="comments-view")
                     yield BatchView(self.config, id="batch-view")
+                    yield ToolsView(self.config, id="tools-view")
                     yield AccountView(id="account-view")
                     yield SettingsView(
                         self.config,
@@ -193,6 +197,7 @@ class BiliTuiApp(App[int]):
         self.query_one("#download-view", DownloadView).set_busy(busy)
         self.query_one("#comments-view", CommentsView).set_busy(busy)
         self.query_one("#batch-view", BatchView).set_busy(busy)
+        self.query_one("#tools-view", ToolsView).set_busy(busy)
         self.query_one("#account-view", AccountView).set_busy(busy)
 
     # ── Navigation & Global Actions ───────────────────────────────────────
@@ -288,75 +293,130 @@ class BiliTuiApp(App[int]):
         )
         self.notify(f"已登录：{sanitize_text(result.uname)}")
 
-    # ── Download / Preview / Subtitle Probe Handlers ──────────────────────
+    # ── Shared Logged-In Task Runner ──────────────────────────────────────
 
-    def on_download_view_start_download(self, event: DownloadView.StartDownload) -> None:
+    def _guard_not_busy(
+        self, message: str = "当前已有任务正在运行，请等待完成或按 Esc 取消。"
+    ) -> bool:
         if self._busy:
-            self.notify("当前已有任务正在运行，请等待完成或按 Esc 取消。", severity="warning")
-            return
-        self._run_download_task(event)
+            self.notify(message, severity="warning")
+            return False
+        return True
 
     @work(exclusive=True)
-    async def _run_download_task(self, req: DownloadView.StartDownload) -> None:
-        label = f"下载 ({req.mode.value}) · {req.target}"
+    async def _run_sdk_task(
+        self,
+        *,
+        task_kind: str,
+        label: str,
+        auth_error: str,
+        execute: Callable[
+            [BiliClient, Callable[[Event], None], CancelToken], TaskResult | BatchResult
+        ],
+    ) -> None:
         dock = self.query_one("#task-dock", TaskDock)
-        self._active_cancel = CancelToken()
+        cancel = CancelToken()
+        self._active_cancel = cancel
         self._set_busy(True)
         dock.begin_task(label)
 
         if not await self._ensure_logged_in():
+            self._active_cancel = None
             self._set_busy(False)
-            dock.finish_task(label=label, error="需要登录后才能继续任务。")
+            dock.finish_task(label=label, error=auth_error)
             return
 
-        cancel = self._active_cancel
-
-        def _execute() -> TaskResult:
+        def _worker() -> TaskResult | BatchResult:
             def on_event(ev: Event) -> None:
                 self.post_message(SdkEventMessage(ev))
 
             with self._build_client() as client:
-                if req.subtitle_request is not None:
-                    return client.download_subtitles(
-                        req.target,
-                        req.subtitle_request,
-                        on_event=on_event,
-                        cancel=cancel,
-                    )
-                return client.download_media(
-                    req.target,
-                    req.media_request,
-                    on_event=on_event,
-                    cancel=cancel,
-                )
+                return execute(client, on_event, cancel)
 
         try:
-            result = await asyncio.to_thread(_execute)
-            self.post_message(TaskFinishedMessage(task_kind="download", label=label, result=result))
+            outcome = await asyncio.to_thread(_worker)
+            if isinstance(outcome, BatchResult):
+                self.post_message(
+                    TaskFinishedMessage(task_kind=task_kind, label=label, batch=outcome)
+                )
+            else:
+                self.post_message(
+                    TaskFinishedMessage(task_kind=task_kind, label=label, result=outcome)
+                )
         except BiliError as exc:
             self.post_message(
-                TaskFinishedMessage(task_kind="download", label=label, error=exc.message)
+                TaskFinishedMessage(task_kind=task_kind, label=label, error=exc.message)
             )
         except Exception as exc:
-            self.post_message(
-                TaskFinishedMessage(task_kind="download", label=label, error=str(exc))
-            )
+            self.post_message(TaskFinishedMessage(task_kind=task_kind, label=label, error=str(exc)))
+
+    # ── Download / Preview / Subtitle / Cover Handlers ────────────────────
+
+    def on_download_view_start_download(self, event: DownloadView.StartDownload) -> None:
+        if not self._guard_not_busy():
+            return
+        self._run_sdk_task(
+            task_kind="download",
+            label=f"下载 ({event.mode.value}) · {event.target}",
+            auth_error="需要登录后才能继续任务。",
+            execute=lambda client, on_event, cancel: (
+                client.download_subtitles(
+                    event.target, event.subtitle_request, on_event=on_event, cancel=cancel
+                )
+                if event.subtitle_request is not None
+                else client.download_media(
+                    event.target, event.media_request, on_event=on_event, cancel=cancel
+                )
+            ),
+        )
 
     def on_download_view_inspect_video(self, event: DownloadView.InspectVideo) -> None:
-        if self._busy:
-            self.notify("当前已有任务正在运行。", severity="warning")
+        if not self._guard_not_busy("当前已有任务正在运行。"):
             return
-        self._run_preview_task(target=event.target, parts=event.parts, probe_subtitles=False)
+        self._run_preview_task(
+            target=event.target, parts=event.parts, probe_subtitles=False, source="download"
+        )
 
     def on_download_view_inspect_subtitles(self, event: DownloadView.InspectSubtitles) -> None:
-        if self._busy:
-            self.notify("当前已有任务正在运行。", severity="warning")
+        if not self._guard_not_busy("当前已有任务正在运行。"):
             return
-        self._run_preview_task(target=event.target, parts=event.parts, probe_subtitles=True)
+        self._run_preview_task(
+            target=event.target, parts=event.parts, probe_subtitles=True, source="download"
+        )
+
+    def on_download_view_save_cover(self, event: DownloadView.SaveCover) -> None:
+        self._start_cover_task(target=event.target, request=event.request, task_kind="download")
+
+    def on_tools_view_inspect_video(self, event: ToolsView.InspectVideo) -> None:
+        if not self._guard_not_busy("当前已有任务正在运行。"):
+            return
+        self._run_preview_task(
+            target=event.target, parts=None, probe_subtitles=False, source="tools"
+        )
+
+    def on_tools_view_save_cover(self, event: ToolsView.SaveCover) -> None:
+        self._start_cover_task(target=event.target, request=event.request, task_kind="tools")
+
+    def _start_cover_task(self, *, target: str, request: CoverRequest, task_kind: str) -> None:
+        if not self._guard_not_busy():
+            return
+        self._run_sdk_task(
+            task_kind=task_kind,
+            label=f"保存封面 · {target}",
+            auth_error="需要登录后才能获取视频封面。",
+            execute=lambda client, on_event, cancel: client.download_cover(
+                target, request, on_event=on_event, cancel=cancel
+            ),
+        )
 
     @work(exclusive=True)
     async def _run_preview_task(
-        self, *, target: str, parts: Optional[str], probe_subtitles: bool
+        self,
+        *,
+        target: str,
+        parts: Optional[str],
+        probe_subtitles: bool,
+        source: str = "download",
     ) -> None:
         dock = self.query_one("#task-dock", TaskDock)
         action_name = "探查字幕轨道" if probe_subtitles else "解析视频信息"
@@ -365,6 +425,7 @@ class BiliTuiApp(App[int]):
         dock.begin_task(f"{action_name} · {target}")
 
         if not await self._ensure_logged_in():
+            self._active_cancel = None
             self._set_busy(False)
             dock.finish_task(label=action_name, error="需要登录后才能解析目标。")
             return
@@ -373,112 +434,55 @@ class BiliTuiApp(App[int]):
             with self._build_client() as client:
                 if probe_subtitles:
                     tracks = client.list_subtitles(target, parts=parts)
-                    return PreviewFinishedMessage(subtitles=tracks)
+                    return PreviewFinishedMessage(source=source, subtitles=tracks)
                 meta = client.resolve_video(target, parts=parts)
-                return PreviewFinishedMessage(meta=meta)
+                return PreviewFinishedMessage(source=source, meta=meta)
 
         try:
             msg = await asyncio.to_thread(_execute)
         except BiliError as exc:
-            msg = PreviewFinishedMessage(error=exc.message)
+            msg = PreviewFinishedMessage(source=source, error=exc.message)
         except Exception as exc:
-            msg = PreviewFinishedMessage(error=str(exc))
+            msg = PreviewFinishedMessage(source=source, error=str(exc))
         self.post_message(msg)
 
     # ── Comments Handler ──────────────────────────────────────────────────
 
     def on_comments_view_start_comments(self, event: CommentsView.StartComments) -> None:
-        if self._busy:
-            self.notify("当前已有任务正在运行，请等待完成或按 Esc 取消。", severity="warning")
+        if not self._guard_not_busy():
             return
-        self._run_comments_task(event)
-
-    @work(exclusive=True)
-    async def _run_comments_task(self, req: CommentsView.StartComments) -> None:
-        scope = "楼中楼" if req.request.root_id else "主评论"
-        label = f"导出{scope} · {req.target}"
-        dock = self.query_one("#task-dock", TaskDock)
-        self._active_cancel = CancelToken()
-        self._set_busy(True)
-        dock.begin_task(label)
-
-        if not await self._ensure_logged_in():
-            self._set_busy(False)
-            dock.finish_task(label=label, error="需要登录后才能导出评论。")
-            return
-
-        cancel = self._active_cancel
-
-        def _execute() -> TaskResult:
-            def on_event(ev: Event) -> None:
-                self.post_message(SdkEventMessage(ev))
-
-            with self._build_client() as client:
-                return client.download_comments(
-                    req.target,
-                    req.request,
-                    on_event=on_event,
-                    cancel=cancel,
-                )
-
-        try:
-            result = await asyncio.to_thread(_execute)
-            self.post_message(TaskFinishedMessage(task_kind="comments", label=label, result=result))
-        except BiliError as exc:
-            self.post_message(
-                TaskFinishedMessage(task_kind="comments", label=label, error=exc.message)
-            )
-        except Exception as exc:
-            self.post_message(
-                TaskFinishedMessage(task_kind="comments", label=label, error=str(exc))
-            )
+        scope = (
+            "楼中楼"
+            if event.request.root_id
+            else ("完整回复树" if event.request.with_replies else "主评论")
+        )
+        self._run_sdk_task(
+            task_kind="comments",
+            label=f"导出{scope} · {event.target}",
+            auth_error="需要登录后才能导出评论。",
+            execute=lambda client, on_event, cancel: client.download_comments(
+                event.target, event.request, on_event=on_event, cancel=cancel
+            ),
+        )
 
     # ── Batch Handler ─────────────────────────────────────────────────────
 
     def on_batch_view_start_batch(self, event: BatchView.StartBatch) -> None:
-        if self._busy:
-            self.notify("当前已有任务正在运行，请等待完成或按 Esc 取消。", severity="warning")
+        if not self._guard_not_busy():
             return
-        self._run_batch_task(event)
-
-    @work(exclusive=True)
-    async def _run_batch_task(self, req: BatchView.StartBatch) -> None:
-        label = f"批量任务（{len(req.targets)} 项）"
-        dock = self.query_one("#task-dock", TaskDock)
-        self._active_cancel = CancelToken()
-        self._set_busy(True)
-        dock.begin_task(label)
-
-        if not await self._ensure_logged_in():
-            self._set_busy(False)
-            dock.finish_task(label=label, error="需要登录后才能执行批量任务。")
-            return
-
-        cancel = self._active_cancel
-
-        def _execute() -> BatchResult:
-            def on_event(ev: Event) -> None:
-                self.post_message(SdkEventMessage(ev))
-
-            with self._build_client() as client:
-                return client.download_batch(
-                    req.targets,
-                    media_request=req.media_request,
-                    subtitle_request=req.subtitle_request,
-                    comment_request=req.comment_request,
-                    on_event=on_event,
-                    cancel=cancel,
-                )
-
-        try:
-            batch = await asyncio.to_thread(_execute)
-            self.post_message(TaskFinishedMessage(task_kind="batch", label=label, batch=batch))
-        except BiliError as exc:
-            self.post_message(
-                TaskFinishedMessage(task_kind="batch", label=label, error=exc.message)
-            )
-        except Exception as exc:
-            self.post_message(TaskFinishedMessage(task_kind="batch", label=label, error=str(exc)))
+        self._run_sdk_task(
+            task_kind="batch",
+            label=f"批量任务（{len(event.targets)} 项）",
+            auth_error="需要登录后才能执行批量任务。",
+            execute=lambda client, on_event, cancel: client.download_batch(
+                event.targets,
+                media_request=event.media_request,
+                subtitle_request=event.subtitle_request,
+                comment_request=event.comment_request,
+                on_event=on_event,
+                cancel=cancel,
+            ),
+        )
 
     # ── Account Handlers ──────────────────────────────────────────────────
 
@@ -559,6 +563,7 @@ class BiliTuiApp(App[int]):
         self.query_one("#download-view", DownloadView).apply_config(config, sync_controls=True)
         self.query_one("#comments-view", CommentsView).apply_config(config)
         self.query_one("#batch-view", BatchView).apply_config(config)
+        self.query_one("#tools-view", ToolsView).apply_config(config, sync_controls=True)
         self._refresh_status_indicators()
 
     def on_settings_view_config_applied(self, event: SettingsView.ConfigApplied) -> None:
@@ -610,6 +615,8 @@ class BiliTuiApp(App[int]):
         )
         if message.task_kind == "download" and message.result is not None:
             self.query_one("#download-view", DownloadView).show_task_result(message.result)
+        elif message.task_kind == "tools" and message.result is not None:
+            self.query_one("#tools-view", ToolsView).show_cover_result(message.result)
         elif message.task_kind == "comments" and message.result is not None:
             self.query_one("#comments-view", CommentsView).show_result(message.result)
         elif message.batch is not None:
@@ -620,12 +627,16 @@ class BiliTuiApp(App[int]):
         self._set_busy(False)
         dock = self.query_one("#task-dock", TaskDock)
         dl_view = self.query_one("#download-view", DownloadView)
+        tools_view = self.query_one("#tools-view", ToolsView)
         if message.error is not None:
             dock.finish_task(label="解析预览", error=message.error)
             self.notify(message.error, severity="error")
         elif message.meta is not None:
             dock.finish_task(label="解析预览", result=None)
-            dl_view.show_video_preview(message.meta)
+            if message.source == "tools":
+                tools_view.show_video_meta(message.meta)
+            else:
+                dl_view.show_video_preview(message.meta)
             dock.log_line(
                 f"解析成功：{message.meta.bvid}《{sanitize_text(message.meta.title)}》",
                 style="green",

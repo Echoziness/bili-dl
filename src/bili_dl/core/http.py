@@ -198,6 +198,21 @@ class BiliHttpClient:
         response = self._send("GET", url, params=params, headers=headers, timeout=timeout)
         return self._decode_text(response)
 
+    def get_bytes(
+        self,
+        url: str,
+        *,
+        headers: Optional[Mapping[str, str]] = None,
+        timeout: Optional[float] = None,
+        max_bytes: int = 32 * 1024 * 1024,
+    ) -> tuple[bytes, str]:
+        """Download binary content safely up to *max_bytes* and return ``(payload, content_type)``."""
+        response = self._send("GET", url, headers=headers, timeout=timeout)
+        content = response.content
+        if len(content) > max_bytes:
+            raise NetworkError(ErrorCode.BAD_RESPONSE, "下载资源体积超过安全上限")
+        return content, response.headers.get("content-type", "")
+
     def resolve_redirect(
         self,
         url: str,

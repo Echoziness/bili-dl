@@ -1,4 +1,4 @@
-"""Native Bilibili content domain (subtitles, comments, reply threads)."""
+"""Native Bilibili content domain (subtitles, cover, comments, reply threads)."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from .comment_api import (
     comment_id,
 )
 from .comments import COMMENT_PAGE_DELAY, CommentService
+from .cover import CoverService
 from .subtitles import (
     PLAYER_INFO_API,
     SubtitleService,
@@ -31,6 +32,7 @@ __all__ = [
     "CommentClient",
     "CommentPage",
     "CommentService",
+    "CoverService",
     "SubtitleService",
     "SubtitleTrack",
     "comment_id",

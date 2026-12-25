@@ -151,7 +151,13 @@ def test_media_service_multip_skip_and_partial_status(
         return StagedDownload(filepath=staged, title="多P演示", ext="mp4", bvid=BV)
 
     monkeypatch.setattr(ytdlp_adapter, "download_to_staging", fake_download)
-    monkeypatch.setattr(ff, "repair_flac_video_container", lambda path, exe: False)
+    monkeypatch.setattr(ff, "repair_flac_video_container", lambda path, exe, **_kw: False)
+    embedded_metas: list[ff.ContainerMetadata] = []
+    monkeypatch.setattr(
+        ff,
+        "embed_media_metadata",
+        lambda path, exe, meta: (embedded_metas.append(meta), True)[1],
+    )
 
     out_dir = tmp_path / "videos"
     audio_dir = tmp_path / "audio"
@@ -165,7 +171,7 @@ def test_media_service_multip_skip_and_partial_status(
     monkeypatch.setattr(
         ff,
         "extract_audio_single_pass",
-        lambda _v, _a, _exe: (_ for _ in ()).throw(PostProcessError("extract boom")),
+        lambda _v, _a, _exe, **_kw: (_ for _ in ()).throw(PostProcessError("extract boom")),
     )
 
     svc = MediaService(AppConfig(), ffmpeg_bin="ffmpeg")
@@ -183,6 +189,10 @@ def test_media_service_multip_skip_and_partial_status(
         )
 
     assert downloaded_urls == [f"https://www.bilibili.com/video/{BV}?p=2"]
+    assert len(embedded_metas) == 1
+    assert embedded_metas[0].title == "P2 二"
+    assert embedded_metas[0].album == "多P演示"
+    assert embedded_metas[0].artist == "作者"
     assert res.status == TaskStatus.PARTIAL
     assert not res.ok
     assert res.error is not None and res.error.code == ErrorCode.POSTPROCESS_FAILED
@@ -214,7 +224,7 @@ def test_media_service_all_skip_reuses_existing_video_for_missing_audio(
 
     extracted_sources: list[Path] = []
 
-    def fake_extract(source_video: Path, dest_audio: Path, _exe: str) -> None:
+    def fake_extract(source_video: Path, dest_audio: Path, _exe: str, **_kw: Any) -> None:
         extracted_sources.append(source_video)
         dest_audio.write_bytes(b"extracted-m4a-bytes")
 
@@ -640,3 +650,66 @@ def test_download_to_staging_no_fallback_on_unpromoted_format_or_postprocess_err
         )
     assert calls == 1, f"case {label} should not trigger fallback retry"
     assert "TOPSECRET" not in exc_info.value.message
+
+
+def test_container_metadata_ffmetadata_escaping_and_opt_out(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    meta = ff.ContainerMetadata(
+        title="标题=含#分号;与\\反斜杠",
+        artist="UP主",
+        date="2026-12-25",
+        genre="科学科普",
+        description="第一行\r\n第二行=值",
+        comment=f"https://www.bilibili.com/video/{BV}",
+    )
+    rendered = meta.to_ffmetadata()
+    assert rendered.startswith(";FFMETADATA1\n")
+    assert r"title=标题\=含\#分号\;与\\反斜杠" in rendered
+    assert "description=第一行\\\n第二行\\=值" in rendered
+    assert f"comment=https://www.bilibili.com/video/{BV}" in rendered
+    assert ff.ContainerMetadata().is_empty() is True
+
+    # Verify embed_metadata=False skips embed_media_metadata completely.
+    def view_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/x/web-interface/view":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "aid": 500,
+                        "bvid": BV,
+                        "title": "不写元数据",
+                        "owner": {"name": "作者"},
+                        "pages": [{"page": 1, "cid": 11, "part": "P1"}],
+                    },
+                },
+            )
+        return httpx.Response(404)
+
+    def fake_dl(_url: str, *, staging_path: Path, **_kw: Any) -> StagedDownload:
+        staged = staging_path / "download.mp4"
+        staged.write_bytes(b"mp4-bytes")
+        return StagedDownload(filepath=staged, title="不写元数据", ext="mp4", bvid=BV)
+
+    monkeypatch.setattr(ytdlp_adapter, "download_to_staging", fake_dl)
+    monkeypatch.setattr(ff, "repair_flac_video_container", lambda _p, _e, **_kw: False)
+    monkeypatch.setattr(
+        ff,
+        "embed_media_metadata",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("should not embed metadata")),
+    )
+
+    svc = MediaService(AppConfig(), ffmpeg_bin="ffmpeg")
+    with BiliHttpClient(transport=httpx.MockTransport(view_handler)) as http:
+        res = svc.download(
+            BV,
+            MediaRequest(
+                mode=MediaMode.VIDEO,
+                output_dir=tmp_path / "out",
+                embed_metadata=False,
+            ),
+            http=http,
+        )
+    assert res.status == TaskStatus.SUCCEEDED

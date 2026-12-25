@@ -75,6 +75,7 @@ from .http import (
     unwrap_api_data,
 )
 from .models import (
+    DEFAULT_REPLY_LIMIT,
     Artifact,
     ArtifactKind,
     AudioCodecPreference,
@@ -83,6 +84,7 @@ from .models import (
     CommentRequest,
     CommentSort,
     ConflictPolicy,
+    CoverRequest,
     MediaMode,
     MediaRequest,
     QualityPreference,
@@ -114,6 +116,7 @@ __all__ = [
     "CONFIG_FILENAME",
     "CONFIG_SCHEMA_VERSION",
     "DEFAULT_MULTI_TEMPLATE",
+    "DEFAULT_REPLY_LIMIT",
     "DEFAULT_SINGLE_TEMPLATE",
     "DEFAULT_TIMEOUT",
     "REFERER",
@@ -140,6 +143,7 @@ __all__ = [
     "ConfigError",
     "ConflictPolicy",
     "ContentError",
+    "CoverRequest",
     "DependencyMissingError",
     "DownloadDefaults",
     "ErrorCode",

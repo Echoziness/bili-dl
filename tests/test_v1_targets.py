@@ -88,8 +88,21 @@ def test_resolve_target_short_link_drops_cookies_and_resolves_video_meta() -> No
                         "aid": 999,
                         "bvid": BV,
                         "title": "测试多P视频",
-                        "owner": {"name": "UP主"},
+                        "owner": {"name": "UP主", "mid": 8848},
                         "pic": "https://i0.hdslb.com/cover.jpg",
+                        "desc": "  视频简介内容\n第二行  ",
+                        "pubdate": 1700000000,
+                        "tname": "科学科普",
+                        "duration": 360,
+                        "stat": {
+                            "view": 123456,
+                            "like": 4567,
+                            "coin": 890,
+                            "favorite": 1234,
+                            "share": 56,
+                            "reply": 78,
+                            "danmaku": 90,
+                        },
                         "pages": [
                             {"page": 1, "cid": 101, "part": "第一集", "duration": 60},
                             {"page": 2, "cid": 102, "part": "第二集", "duration": 120},
@@ -113,6 +126,18 @@ def test_resolve_target_short_link_drops_cookies_and_resolves_video_meta() -> No
         assert meta_default.is_multi_part
         assert [p.part for p in meta_default.selected_parts] == [2]
         assert meta_default.owner_name == "UP主"
+        assert meta_default.owner_mid == 8848
+        assert meta_default.description == "视频简介内容\n第二行"
+        assert meta_default.pubdate == 1700000000
+        assert meta_default.tname == "科学科普"
+        assert meta_default.duration_seconds == 360
+        assert meta_default.stats is not None
+        assert meta_default.stats.view == 123456
+        assert meta_default.stats.reply == 78
+        as_dict = meta_default.to_dict()
+        assert as_dict["bvid"] == BV
+        assert as_dict["stats"]["like"] == 4567
+        assert as_dict["owner"] == {"name": "UP主", "mid": 8848}
 
         meta_range = resolve_video_meta(http, BV, parts="1,3")
         assert [p.cid for p in meta_range.selected_parts] == [101, 103]

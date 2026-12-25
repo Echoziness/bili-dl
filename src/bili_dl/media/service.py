@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Optional
 
@@ -37,9 +39,40 @@ from ..core.models import (
     TaskStatus,
     WarningInfo,
 )
-from ..targets.resolver import TargetKind, VideoMeta, resolve_target, resolve_video_meta
+from ..targets.resolver import PageMeta, TargetKind, VideoMeta, resolve_target, resolve_video_meta
 from . import ffmpeg as ff
 from . import ytdlp_adapter
+
+
+@dataclass(frozen=True)
+class _PlannedEntry:
+    url: str
+    variables: Optional[dict[str, str | int]]
+    default_template: str
+    container_metadata: Optional[ff.ContainerMetadata] = None
+
+
+def _build_container_metadata(meta: VideoMeta, page: PageMeta) -> ff.ContainerMetadata:
+    date_str = (
+        datetime.fromtimestamp(meta.pubdate, tz=UTC).strftime("%Y-%m-%d")
+        if meta.pubdate is not None
+        else ""
+    )
+    if meta.is_multi_part or page.part > 1:
+        title = f"P{page.part} {page.title}"
+        album = meta.title
+    else:
+        title = meta.title
+        album = ""
+    return ff.ContainerMetadata(
+        title=title,
+        artist=meta.owner_name,
+        album=album,
+        date=date_str,
+        genre=meta.tname,
+        description=meta.description,
+        comment=meta.canonical_url,
+    )
 
 
 class MediaService:
@@ -106,18 +139,21 @@ class MediaService:
             artifacts: list[Artifact] = []
             partial_error: Optional[BiliError] = None
 
-            for entry_url, variables, default_template in plan:
+            for entry in plan:
                 if cancel is not None:
                     cancel.raise_if_cancelled()
                 template = (
                     request.filename_template
                     or self.config.download.filename_template
-                    or default_template
+                    or entry.default_template
                 )
                 entry_artifacts, entry_partial = self._download_one(
-                    entry_url,
-                    variables=variables,
+                    entry.url,
+                    variables=entry.variables,
                     template=template,
+                    container_metadata=(
+                        entry.container_metadata if request.embed_metadata else None
+                    ),
                     request=request,
                     output_dir=output_dir,
                     audio_dir=audio_dir,
@@ -177,12 +213,12 @@ class MediaService:
         *,
         http: Optional[BiliHttpClient],
         credential: Optional[Credential],
-    ) -> list[tuple[str, Optional[dict[str, str | int]], str]]:
-        """Build a list of ``(download_url, template_vars | None, default_template)``."""
+    ) -> list[_PlannedEntry]:
+        """Build resolved per-part download plans with optional container metadata."""
         # Allow direct non-Bilibili URLs (e.g. loopback HTTP in integration tests)
         # when no Bilibili reference is matched.
         if target.startswith(("http://127.0.0.1", "http://localhost")):
-            return [(target, None, "{title}")]
+            return [_PlannedEntry(url=target, variables=None, default_template="{title}")]
 
         owned_http: Optional[BiliHttpClient] = None
         client = http
@@ -196,13 +232,19 @@ class MediaService:
         try:
             ref = resolve_target(client, target)
             if ref.kind == TargetKind.BANGUMI:
-                return [(ref.canonical_url, None, "{title}")]
+                return [
+                    _PlannedEntry(
+                        url=ref.canonical_url,
+                        variables=None,
+                        default_template="{title}",
+                    )
+                ]
             meta: VideoMeta = resolve_video_meta(client, ref.canonical_url, parts=request.parts)
         finally:
             if owned_http is not None:
                 owned_http.close()
 
-        items: list[tuple[str, Optional[dict[str, str | int]], str]] = []
+        items: list[_PlannedEntry] = []
         for page in meta.selected_parts:
             url = (
                 f"https://www.bilibili.com/video/{meta.bvid}?p={page.part}"
@@ -222,7 +264,14 @@ class MediaService:
                 "part_title": page.title,
                 "owner": meta.owner_name,
             }
-            items.append((url, variables, default_tpl))
+            items.append(
+                _PlannedEntry(
+                    url=url,
+                    variables=variables,
+                    default_template=default_tpl,
+                    container_metadata=_build_container_metadata(meta, page),
+                )
+            )
         return items
 
     def _download_one(
@@ -231,6 +280,7 @@ class MediaService:
         *,
         variables: Optional[dict[str, str | int]],
         template: str,
+        container_metadata: Optional[ff.ContainerMetadata],
         request: MediaRequest,
         output_dir: Path,
         audio_dir: Path,
@@ -284,6 +334,7 @@ class MediaService:
                         audio_dir,
                         policy,
                         ffmpeg_bin,
+                        container_metadata,
                         task_id,
                         on_event,
                         add_warning,
@@ -336,6 +387,7 @@ class MediaService:
                     audio_dir,
                     policy,
                     ffmpeg_bin,
+                    container_metadata,
                     task_id,
                     on_event,
                     add_warning,
@@ -351,6 +403,7 @@ class MediaService:
                 audio_dir,
                 policy,
                 ffmpeg_bin,
+                container_metadata,
                 task_id,
                 on_event,
                 add_warning,
@@ -365,6 +418,7 @@ class MediaService:
         audio_dir: Path,
         policy: ConflictPolicy,
         ffmpeg_bin: Optional[str],
+        container_metadata: Optional[ff.ContainerMetadata],
         task_id: str,
         on_event: Optional[EventSink],
         add_warning: Callable[[str, str], None],
@@ -375,7 +429,10 @@ class MediaService:
                 on_event, StageEvent(task_id=task_id, stage="postprocessing", detail="repair_audio")
             )
             try:
-                ff.repair_audio_container(staged_file, ffmpeg_bin)
+                if container_metadata is not None:
+                    ff.repair_audio_container(staged_file, ffmpeg_bin, metadata=container_metadata)
+                else:
+                    ff.repair_audio_container(staged_file, ffmpeg_bin)
             except PostProcessError as exc:
                 add_warning("audio_repair_failed", exc.message)
                 partial_error = exc
@@ -402,6 +459,7 @@ class MediaService:
         audio_dir: Path,
         policy: ConflictPolicy,
         ffmpeg_bin: Optional[str],
+        container_metadata: Optional[ff.ContainerMetadata],
         task_id: str,
         on_event: Optional[EventSink],
         add_warning: Callable[[str, str], None],
@@ -414,12 +472,36 @@ class MediaService:
             emit_event(
                 on_event, StageEvent(task_id=task_id, stage="postprocessing", detail="check_flac")
             )
+            repaired_flac = False
             try:
-                ff.repair_flac_video_container(staged_file, ffmpeg_bin)
+                if container_metadata is not None:
+                    repaired_flac = ff.repair_flac_video_container(
+                        staged_file, ffmpeg_bin, metadata=container_metadata
+                    )
+                else:
+                    repaired_flac = ff.repair_flac_video_container(staged_file, ffmpeg_bin)
             except PostProcessError as exc:
                 add_warning("flac_video_repair_failed", exc.message)
                 partial_error = exc
                 flac_repair_failed = True
+
+            if (
+                not repaired_flac
+                and not flac_repair_failed
+                and container_metadata is not None
+                and not container_metadata.is_empty()
+                and ext.lower() == "mp4"
+            ):
+                emit_event(
+                    on_event,
+                    StageEvent(task_id=task_id, stage="postprocessing", detail="embed_metadata"),
+                )
+                try:
+                    ff.embed_media_metadata(staged_file, ffmpeg_bin, container_metadata)
+                except PostProcessError as exc:
+                    add_warning("metadata_embed_failed", exc.message)
+                    if partial_error is None:
+                        partial_error = exc
 
         video_dest = render_output_path(
             output_dir, template, variables, extension=ext, fallback_stem="video"
@@ -442,6 +524,7 @@ class MediaService:
                 audio_dir,
                 policy,
                 ffmpeg_bin,
+                container_metadata,
                 task_id,
                 on_event,
                 add_warning,
@@ -460,6 +543,7 @@ class MediaService:
         audio_dir: Path,
         policy: ConflictPolicy,
         ffmpeg_bin: Optional[str],
+        container_metadata: Optional[ff.ContainerMetadata],
         task_id: str,
         on_event: Optional[EventSink],
         add_warning: Callable[[str, str], None],
@@ -480,7 +564,12 @@ class MediaService:
         try:
             with staging_dir(audio_dir) as audio_stage:
                 staged_audio = audio_stage / "extracted.m4a"
-                ff.extract_audio_single_pass(source_video, staged_audio, ffmpeg_bin)
+                if container_metadata is not None:
+                    ff.extract_audio_single_pass(
+                        source_video, staged_audio, ffmpeg_bin, metadata=container_metadata
+                    )
+                else:
+                    ff.extract_audio_single_pass(source_video, staged_audio, ffmpeg_bin)
                 published_audio, skipped_audio = atomic_publish(staged_audio, audio_dest, policy)
             a_art = Artifact(ArtifactKind.AUDIO, published_audio, skipped=skipped_audio)
             emit_event(on_event, ArtifactEvent(task_id=task_id, artifact=a_art))

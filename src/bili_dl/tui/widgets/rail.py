@@ -17,8 +17,9 @@ NAV_ITEMS: tuple[tuple[str, str, str], ...] = (
     ("download", "1", "下载"),
     ("comments", "2", "评论"),
     ("batch", "3", "批量"),
-    ("account", "4", "账号"),
-    ("settings", "5", "设置"),
+    ("tools", "4", "工具"),
+    ("account", "5", "账号"),
+    ("settings", "6", "设置"),
 )
 
 

@@ -22,6 +22,7 @@ from .auth import (
 from .client import BiliClient
 from .content import SubtitleTrack
 from .core import (
+    DEFAULT_REPLY_LIMIT,
     AppConfig,
     Artifact,
     ArtifactEvent,
@@ -41,6 +42,7 @@ from .core import (
     ConfigError,
     ConflictPolicy,
     ContentError,
+    CoverRequest,
     DependencyMissingError,
     DownloadDefaults,
     ErrorCode,
@@ -79,11 +81,12 @@ from .core import (
     load_config,
     write_config,
 )
-from .targets import PageMeta, ParsedReference, PartSelector, TargetKind, VideoMeta
+from .targets import PageMeta, ParsedReference, PartSelector, TargetKind, VideoMeta, VideoStats
 
-__version__ = "1.1.7"
+__version__ = "1.2.0"
 
 __all__ = [
+    "DEFAULT_REPLY_LIMIT",
     "AppConfig",
     "Artifact",
     "ArtifactEvent",
@@ -107,6 +110,7 @@ __all__ = [
     "ConflictPolicy",
     "ContentError",
     "CookieRecord",
+    "CoverRequest",
     "Credential",
     "DependencyMissingError",
     "DownloadDefaults",
@@ -153,6 +157,7 @@ __all__ = [
     "UnsupportedTargetError",
     "VideoCodecPreference",
     "VideoMeta",
+    "VideoStats",
     "WarningEvent",
     "WarningInfo",
     "WbiError",

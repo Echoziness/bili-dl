@@ -53,6 +53,9 @@ class CommentFields(StrEnum):
     FULL = "full"
 
 
+DEFAULT_REPLY_LIMIT = 20
+
+
 class ArtifactKind(StrEnum):
     VIDEO = "video"
     AUDIO = "audio"
@@ -118,6 +121,7 @@ class MediaRequest:
     filename_template: Optional[str] = None
     parts: Optional[str] = None
     insecure: Optional[bool] = None
+    embed_metadata: bool = True
 
 
 @dataclass(frozen=True)
@@ -133,8 +137,17 @@ class SubtitleRequest:
 
 
 @dataclass(frozen=True)
+class CoverRequest:
+    """Parameters for downloading a video's cover image."""
+
+    output_dir: Optional[Path] = None
+    conflict: ConflictPolicy = ConflictPolicy.SKIP
+    filename_template: Optional[str] = None
+
+
+@dataclass(frozen=True)
 class CommentRequest:
-    """Parameters for exporting main comments or a reply thread."""
+    """Parameters for exporting main comments, complete reply trees, or a single thread."""
 
     output_dir: Optional[Path] = None
     root_id: Optional[str] = None
@@ -143,6 +156,8 @@ class CommentRequest:
     fields: CommentFields = CommentFields.LEAN
     conflict: ConflictPolicy = ConflictPolicy.SKIP
     filename_template: Optional[str] = None
+    with_replies: bool = False
+    reply_limit: Optional[int] = DEFAULT_REPLY_LIMIT
 
 
 @dataclass(frozen=True)

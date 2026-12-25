@@ -8,13 +8,14 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
-from textual.widgets import Button, Collapsible, Input, Static
+from textual.widgets import Button, Collapsible, Input, Static, Switch
 
 from ...content.subtitles import SubtitleTrack
 from ...core.config import AppConfig
 from ...core.models import (
     AudioCodecPreference,
     ConflictPolicy,
+    CoverRequest,
     MediaMode,
     MediaRequest,
     QualityPreference,
@@ -26,7 +27,7 @@ from ...core.models import (
 from ...targets.resolver import PageMeta, VideoMeta
 from ..runner import (
     compact_path,
-    format_duration,
+    format_video_meta,
     sanitize_text,
     validate_parts,
     validate_target,
@@ -103,9 +104,16 @@ class DownloadView(VerticalScroll):
             self.target = target
             self.parts = parts
 
+    class SaveCover(Message):
+        def __init__(self, *, target: str, request: CoverRequest) -> None:
+            super().__init__()
+            self.target = target
+            self.request = request
+
     def __init__(self, config: AppConfig, *, id: Optional[str] = "download-view") -> None:
         super().__init__(id=id, classes="stage-scroll")
         self._config = config
+        self._preview_target: Optional[str] = None
 
     def compose(self) -> ComposeResult:
         dl = self._config.download
@@ -169,6 +177,12 @@ class DownloadView(VerticalScroll):
                     placeholder="支持 {title} {bvid} {aid} {owner} {part} {part_title}",
                     id="dl-template",
                 )
+                with Horizontal(classes="switch-row"):
+                    yield Switch(value=True, id="dl-embed-meta")
+                    yield Static(
+                        Text("自动写入视频/音频容器元数据（标题 / UP 主 / 发布日期 / 简介）"),
+                        classes="switch-label",
+                    )
 
             with Horizontal(classes="action-bar"):
                 yield Button("▶ 开始保存", id="btn-dl-start", variant="primary", flat=True)
@@ -177,6 +191,13 @@ class DownloadView(VerticalScroll):
             with Vertical(id="dl-feedback-sheet", classes="feedback-sheet hidden"):
                 with Horizontal(classes="feedback-header"):
                     yield Static(Text(""), id="dl-feedback-title", classes="feedback-title")
+                    yield Button(
+                        "保存封面",
+                        id="btn-dl-save-cover",
+                        compact=True,
+                        flat=True,
+                        classes="hidden",
+                    )
                     yield Button("× 收起", id="btn-dl-feedback-close", compact=True, flat=True)
                 yield Static(Text(""), id="dl-feedback-body")
 
@@ -203,7 +224,12 @@ class DownloadView(VerticalScroll):
             self._sync_mode_visibility()
 
     def set_busy(self, busy: bool) -> None:
-        for btn_id in ("#btn-dl-start", "#btn-dl-preview", "#btn-dl-sub-probe"):
+        for btn_id in (
+            "#btn-dl-start",
+            "#btn-dl-preview",
+            "#btn-dl-sub-probe",
+            "#btn-dl-save-cover",
+        ):
             self.query_one(btn_id, Button).disabled = busy
 
     def _sync_mode_visibility(self) -> None:
@@ -219,30 +245,25 @@ class DownloadView(VerticalScroll):
         if event.control.id in {"dl-mode", "dl-sub-strategy"}:
             self._sync_mode_visibility()
 
-    def _show_feedback(self, title: str, body: Text, *, tone: str = "") -> None:
+    def _show_feedback(
+        self,
+        title: str,
+        body: Text,
+        *,
+        tone: str = "",
+        allow_cover: bool = False,
+    ) -> None:
         sheet = self.query_one("#dl-feedback-sheet", Vertical)
         sheet.set_classes(f"feedback-sheet {tone}".strip())
         self.query_one("#dl-feedback-title", Static).update(Text(sanitize_text(title)))
+        self.query_one("#btn-dl-save-cover", Button).set_class(not allow_cover, "hidden")
         self.query_one("#dl-feedback-body", Static).update(body)
         sheet.scroll_visible(animate=False)
 
     def show_video_preview(self, meta: VideoMeta) -> None:
-        body = Text()
-        body.append(f"{sanitize_text(meta.title)}\n", style="bold")
-        body.append(
-            f"{sanitize_text(meta.owner_name)}  ·  {meta.bvid} / av{meta.aid}  ·  共 {len(meta.pages)} P\n",
-            style="dim",
-        )
-        for page in meta.pages[:10]:
-            dur = format_duration(page.duration_seconds)
-            body.append(f"\n  {page.part:02d}  ", style="bold")
-            body.append(f"{dur}  ", style="dim")
-            body.append(sanitize_text(page.title))
-        if len(meta.pages) > 10:
-            body.append(f"\n  … 其余 {len(meta.pages) - 10} 个分 P 未展开", style="dim")
-        if meta.is_multi_part:
-            body.append("\n\n提示：展开上方「进阶选项」可填写分 P（如 1-3 或 all）。", style="dim")
-        self._show_feedback("视频解析预览", body)
+        self._preview_target = meta.bvid
+        body = format_video_meta(meta, show_multip_hint=True)
+        self._show_feedback("视频解析预览", body, allow_cover=bool(meta.cover_url))
 
     def show_subtitle_preview(
         self, items: list[tuple[PageMeta, tuple[SubtitleTrack, ...]]]
@@ -345,6 +366,7 @@ class DownloadView(VerticalScroll):
         quality = QualityPreference(self.query_one("#dl-quality", PillGroup).value)
         vcodec = VideoCodecPreference(self.query_one("#dl-vcodec", PillGroup).value)
         acodec = AudioCodecPreference(self.query_one("#dl-acodec", PillGroup).value)
+        embed_metadata = self.query_one("#dl-embed-meta", Switch).value
         media_req = MediaRequest(
             mode=mode,
             conflict=conflict,
@@ -353,12 +375,15 @@ class DownloadView(VerticalScroll):
             acodec=acodec,
             filename_template=template_raw or self._config.download.filename_template,
             parts=parts,
+            embed_metadata=embed_metadata,
         )
         self.post_message(self.StartDownload(target=target, mode=mode, media_request=media_req))
 
     def _reset_form(self) -> None:
+        self._preview_target = None
         self.query_one("#dl-target", Input).value = ""
         self.query_one("#dl-parts", Input).value = ""
+        self.query_one("#dl-embed-meta", Switch).value = True
         self.apply_config(self._config, sync_controls=True)
         self.query_one("#dl-sub-strategy", PillGroup).set_value_silent(
             "lang" if self._config.subtitles.languages else "first"
@@ -381,6 +406,21 @@ class DownloadView(VerticalScroll):
             self._reset_form()
         elif bid == "btn-dl-feedback-close":
             self.query_one("#dl-feedback-sheet", Vertical).add_class("hidden")
+        elif bid == "btn-dl-save-cover":
+            target = self._preview_target or self.query_one("#dl-target", Input).value.strip()
+            if target:
+                conflict = ConflictPolicy(self.query_one("#dl-conflict", PillGroup).value)
+                template_raw = self.query_one("#dl-template", Input).value.strip() or None
+                self.post_message(
+                    self.SaveCover(
+                        target=target,
+                        request=CoverRequest(
+                            conflict=conflict,
+                            filename_template=template_raw
+                            or self._config.download.filename_template,
+                        ),
+                    )
+                )
         elif bid == "btn-dl-preview":
             parsed = self._validated_target_and_parts()
             if parsed is not None:

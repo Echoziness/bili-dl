@@ -113,6 +113,12 @@ from ..presenter import (
 )
 @click.option("--all-subs", is_flag=True, default=False, help="下载当前分 P 全部可用字幕轨")
 @click.option(
+    "--no-metadata",
+    is_flag=True,
+    default=False,
+    help="不向下载的视频/音频容器写入标题、UP 主、发布时间等原生元数据",
+)
+@click.option(
     "-k",
     "--insecure",
     is_flag=True,
@@ -138,6 +144,7 @@ def download_cmd(
     template: Optional[str],
     sub_langs: tuple[str, ...],
     all_subs: bool,
+    no_metadata: bool,
     insecure: Optional[bool],
     config_path: Optional[Path],
     session_dir: Optional[Path],
@@ -221,6 +228,7 @@ def download_cmd(
             filename_template=template or cfg.download.filename_template,
             parts=parts,
             insecure=insecure,
+            embed_metadata=not no_metadata,
         )
         if len(targets) == 1:
             res = client.download_media(

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from .ffmpeg import (
     REPAIR_MIN_SIZE_RATIO,
+    ContainerMetadata,
+    embed_media_metadata,
     extract_audio_single_pass,
     find_ffmpeg,
     repair_audio_container,
@@ -24,10 +26,12 @@ __all__ = [
     "FMT_AUDIO_DEFAULT",
     "FMT_AV_DEFAULT",
     "REPAIR_MIN_SIZE_RATIO",
+    "ContainerMetadata",
     "MediaService",
     "StagedDownload",
     "build_format_selector",
     "download_to_staging",
+    "embed_media_metadata",
     "extract_audio_single_pass",
     "find_ffmpeg",
     "has_flac_sample_entry",

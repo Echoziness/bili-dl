@@ -1,4 +1,4 @@
-"""Five primary workspace tab views for bili-dl Textual TUI."""
+"""Primary workspace views for bili-dl Textual TUI."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from .batch import BatchView
 from .comments import CommentsView
 from .download import DownloadView
 from .settings import SettingsView
+from .tools import ToolsView
 
 __all__ = [
     "AccountView",
@@ -14,4 +15,5 @@ __all__ = [
     "CommentsView",
     "DownloadView",
     "SettingsView",
+    "ToolsView",
 ]

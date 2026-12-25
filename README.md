@@ -19,10 +19,10 @@
 
 ## 核心能力与工程保障
 
-- **原子发布，不写坏文件**：采用进程内 `yt_dlp.YoutubeDL`，全产物先落同卷隔离临时目录，后处理并校验通过后再原子替换目标文件；默认 `skip` 防覆盖，`all` 模式下已有本地视频直接复用提取音频免重下；后处理失败准确返回 `PARTIAL`（退出码 `1`）。
+- **原子发布，不写坏文件**：采用进程内 `yt_dlp.YoutubeDL`（自动规避 PCDN/MCDN 节点并支持失败回退），全产物先落同卷隔离临时目录，自动通过 `-c copy` 写入标题/UP 主/发布日期/简介等容器原生元数据并校验通过后再原子替换目标文件；默认 `skip` 防覆盖，`all` 模式下已有本地视频直接复用提取音频免重下；后处理失败准确返回 `PARTIAL`（退出码 `1`）。
 - **无损高规格音轨护城河**：音频提取与容器整理全程 `-c:a copy -f mp4 -movflags +faststart` 单遍无损重封装，内置有边界 ISO BMFF 盒解析，专为 Hi-Res FLAC 恢复被编辑列表隐藏的尾包，同时完整保留 E-AC-3 与 AAC 编码延迟。
 - **隔离扫码会话，不碰浏览器资料**：纯扫码登录（`bili-dl auth login`），凭证与每日自动续期事务统一存入单一 `0600` 原子 `session.json`（跨进程锁保护）；`yt-dlp` 仅经内存 `CookieJar` 域隔离注入，磁盘不留明文 Netscape Cookie 文件。
-- **原生字幕与评论**：字幕经 WBI 签名请求 `/x/player/wbi/v2`，支持首轨、语言优先级或 `--all-subs` 导出为 UTF-8 BOM + CRLF SRT；主评论与楼中楼流式原子导出 UTF-8 JSON（`schema_version: 2`），支持最新/热门排序、批量抓取与精简/完整字段。
+- **原生字幕、评论与实用工具**：字幕经 WBI 签名请求 `/x/player/wbi/v2`，支持首轨、语言优先级或 `--all-subs` 导出为 UTF-8 BOM + CRLF SRT；评论支持主评论、指定楼中楼与 `--with-replies` 完整回复树流式原子导出 UTF-8 JSON（`schema_version: 2`）；内置 `info` 元数据解析与 `cover` 高清封面提取小工具。
 - **全链路代理与隐私隔离**：基于 `httpx[socks]` 统一支持 HTTP / HTTPS / SOCKS4 / SOCKS5 与显式直连（`proxy=""`）；`b23.tv` 短链解析与字幕 CDN 请求严格不携带登录 Cookie。
 
 ## 安装
@@ -102,8 +102,9 @@ with BiliClient(credential=cred, proxy="socks5://127.0.0.1:1080") as client:
 | 仅视频 / 仅音频 / 仅字幕 | `bili-dl -v URL` / `bili-dl -a URL` / `bili-dl -s URL` |
 | 多 P 与画质/编码偏好 | `bili-dl download URL -p 1-3 --quality 1080p --vcodec hevc` |
 | 指定语言或全部字幕轨 | `bili-dl -s URL --sub-lang zh-CN --sub-lang en-US` / `--all-subs` |
+| 解析视频元信息 / 提取高清封面 | `bili-dl info URL` / `bili-dl cover URL` |
 | 自定义相对命名模板与冲突策略 | `bili-dl download URL --template "{title} [{bvid}]/{title}" --overwrite` |
-| 导出主评论 / 楼中楼 | `bili-dl comments URL --limit 100` / `bili-dl comments URL --root ROOT_ID` |
+| 导出主评论 / 完整回复树 / 楼中楼 | `bili-dl comments URL --limit 100` / `--with-replies` / `--root ROOT_ID` |
 | 批量下载或批量导评论 | `bili-dl download --batch urls.txt` / `bili-dl comments --batch urls.txt` |
 | 账号登录 / 状态 / 退出 | `bili-dl auth login` / `bili-dl auth status` / `bili-dl auth logout` |
 | 初始化 / 查看配置 | `bili-dl config init` / `bili-dl config show` / `bili-dl config path` |

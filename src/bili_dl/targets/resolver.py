@@ -7,7 +7,7 @@ import urllib.parse
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from ..core.errors import (
     ConfigError,
@@ -119,8 +119,29 @@ class PageMeta:
 
 
 @dataclass(frozen=True)
+class VideoStats:
+    """Public engagement counters returned by Bilibili's ``/view`` endpoint."""
+
+    view: Optional[int] = None
+    like: Optional[int] = None
+    coin: Optional[int] = None
+    favorite: Optional[int] = None
+    share: Optional[int] = None
+    reply: Optional[int] = None
+    danmaku: Optional[int] = None
+
+    def to_dict(self) -> dict[str, int]:
+        out: dict[str, int] = {}
+        for key in ("view", "like", "coin", "favorite", "share", "reply", "danmaku"):
+            val = getattr(self, key)
+            if val is not None:
+                out[key] = val
+        return out
+
+
+@dataclass(frozen=True)
 class VideoMeta:
-    """Resolved metadata shared across media, subtitle, comment, and archive tasks."""
+    """Resolved metadata shared across media, subtitle, cover, and comment tasks."""
 
     aid: int
     bvid: str
@@ -129,10 +150,48 @@ class VideoMeta:
     pages: tuple[PageMeta, ...]
     selected_parts: tuple[PageMeta, ...]
     cover_url: Optional[str] = None
+    owner_mid: Optional[int] = None
+    description: str = ""
+    pubdate: Optional[int] = None
+    tname: str = ""
+    duration_seconds: Optional[int] = None
+    stats: Optional[VideoStats] = None
 
     @property
     def is_multi_part(self) -> bool:
         return len(self.pages) > 1
+
+    @property
+    def canonical_url(self) -> str:
+        return f"https://www.bilibili.com/video/{self.bvid}"
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "aid": self.aid,
+            "bvid": self.bvid,
+            "url": self.canonical_url,
+            "title": self.title,
+            "owner": {"name": self.owner_name, "mid": self.owner_mid},
+            "tname": self.tname,
+            "description": self.description,
+            "pubdate": self.pubdate,
+            "duration_seconds": self.duration_seconds,
+            "cover_url": self.cover_url,
+            "is_multi_part": self.is_multi_part,
+            "pages": [
+                {
+                    "part": page.part,
+                    "cid": page.cid,
+                    "title": page.title,
+                    "duration_seconds": page.duration_seconds,
+                }
+                for page in self.pages
+            ],
+            "selected_parts": [page.part for page in self.selected_parts],
+        }
+        if self.stats is not None:
+            payload["stats"] = self.stats.to_dict()
+        return payload
 
 
 def extract_reference_text(raw: str) -> str:
@@ -261,8 +320,37 @@ def resolve_video_meta(
     title = str(data.get("title") or bvid)
     owner = data.get("owner")
     owner_name = str(owner.get("name") or "") if isinstance(owner, dict) else ""
+    owner_mid_raw = owner.get("mid") if isinstance(owner, dict) else None
+    owner_mid = owner_mid_raw if type(owner_mid_raw) is int and owner_mid_raw > 0 else None
     pic = data.get("pic")
     cover_url = pic if isinstance(pic, str) and pic.startswith(("http://", "https://")) else None
+    desc_raw = data.get("desc")
+    description = desc_raw.strip() if isinstance(desc_raw, str) else ""
+    pubdate_raw = data.get("pubdate")
+    pubdate = pubdate_raw if type(pubdate_raw) is int and pubdate_raw > 0 else None
+    tname_raw = data.get("tname") or data.get("tname_v2")
+    tname = tname_raw.strip() if isinstance(tname_raw, str) else ""
+    dur_total_raw = data.get("duration")
+    duration_seconds = dur_total_raw if type(dur_total_raw) is int and dur_total_raw >= 0 else None
+
+    def _stat_int(mapping: dict[str, Any], key: str) -> Optional[int]:
+        val = mapping.get(key)
+        return val if type(val) is int and val >= 0 else None
+
+    stat_raw = data.get("stat")
+    stats: Optional[VideoStats] = None
+    if isinstance(stat_raw, dict):
+        candidate_stats = VideoStats(
+            view=_stat_int(stat_raw, "view"),
+            like=_stat_int(stat_raw, "like"),
+            coin=_stat_int(stat_raw, "coin"),
+            favorite=_stat_int(stat_raw, "favorite"),
+            share=_stat_int(stat_raw, "share"),
+            reply=_stat_int(stat_raw, "reply"),
+            danmaku=_stat_int(stat_raw, "danmaku"),
+        )
+        if candidate_stats.to_dict():
+            stats = candidate_stats
 
     pages: list[PageMeta] = []
     for fallback_index, item in enumerate(raw_pages, 1):
@@ -297,6 +385,12 @@ def resolve_video_meta(
         pages=tuple(pages),
         selected_parts=selected,
         cover_url=cover_url,
+        owner_mid=owner_mid,
+        description=description,
+        pubdate=pubdate,
+        tname=tname,
+        duration_seconds=duration_seconds,
+        stats=stats,
     )
 
 

@@ -7,6 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-25
+
+### Added
+
+- **Rich video metadata inspection & automatic container metadata embedding**:
+  - Enriched `VideoMeta` (`targets/resolver.py`) with `owner_mid`, `description`,
+    `pubdate`, `tname` (with `tname_v2` fallback), `duration_seconds`,
+    `VideoStats`, `canonical_url`, and `to_dict()` from the existing `/view`
+    response (zero extra network requests).
+  - Added read-only `bili-dl info <URL>` CLI command (supporting `--json`) and
+    upgraded TUI preview cards to display full metadata and engagement stats.
+  - Added `ContainerMetadata` (`media/ffmpeg.py`) using FFmpeg `-f ffmetadata`
+    with zero-copy `-c copy -movflags +faststart` to embed public video tags
+    (`title`, `artist`, `album`, `date`, `genre`, `description`, `comment`) into
+    downloaded MP4 videos and extracted/repaired M4A audio by default (opt-out
+    via `--no-metadata` / `MediaRequest(embed_metadata=False)`), preserving
+    24-bit FLAC tail packets and AAC priming delay bit-for-bit.
+- **Standalone cover image downloader tool** (`content/cover.py`):
+  - Added `CoverService`, `CoverRequest`, `BiliClient.download_cover()`,
+    `BiliClient.download_batch(..., cover_request=...)`, and `bili-dl cover <URL>`
+    using cookie-less `http.public()` CDN downloads, MIME/URL extension detection,
+    conflict policies, and atomic staging publish.
+  - Added a dedicated `4 工具` (`ToolsView`) toolbox tab in the Textual TUI
+    (cover extraction + metadata lookup) and a one-click `保存封面` shortcut in
+    the download preview sheet.
+- **Complete comment reply trees (`--with-replies`)**:
+  - Extended `CommentRequest` (`with_replies=False`, `reply_limit=20` guardrail)
+    and `CommentService` to export nested `kind: "comment_tree"` JSON
+    (`.comments.tree.json`), skipping zero-reply roots (`rcount == 0`),
+    throttling per-root reply pages, supporting `CancelToken`, honoring
+    `TaskStatus.PARTIAL` on non-fatal single-root failures, and aborting
+    immediately on rate limits.
+  - Added CLI flags `--with-replies` / `--reply-limit N` (`0` = unlimited,
+    mutually exclusive with `--root`) and TUI `完整回复树` scope selector.
+
+### Changed
+
+- Consolidated duplicated background SDK task workers in `tui/app.py` into a
+  single `_run_sdk_task` helper while adding `ToolsView`.
+
 ## [1.1.7] - 2026-12-25
 
 ### Fixed
@@ -896,7 +936,8 @@ the system *larger* without making it *simpler*.
 - `--version` is now exposed as `-V` (capital), since `-v` is taken by
   `--video`. Matches yt-dlp / curl / pip convention.
 
-[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.1.7...HEAD
+[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/Echoziness/bili-dl/compare/v1.1.7...v1.2.0
 [1.1.7]: https://github.com/Echoziness/bili-dl/compare/v1.1.6...v1.1.7
 [1.1.6]: https://github.com/Echoziness/bili-dl/compare/v1.1.5...v1.1.6
 [1.1.5]: https://github.com/Echoziness/bili-dl/compare/v1.1.0...v1.1.5
