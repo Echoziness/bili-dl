@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.0.0] - 2026-12-25
+## [1.0.1] - 2026-12-25
+
+> Note: Version `1.0.0` was skipped because that filename was previously used on PyPI; `1.0.1` is the first published v1.0 architecture release.
 
 ### Breaking Changes
 
@@ -822,8 +824,8 @@ the system *larger* without making it *simpler*.
 - `--version` is now exposed as `-V` (capital), since `-v` is taken by
   `--video`. Matches yt-dlp / curl / pip convention.
 
-[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.0.0...HEAD
-[1.0.0]: https://github.com/Echoziness/bili-dl/compare/v0.5.2...v1.0.0
+[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/Echoziness/bili-dl/compare/v0.5.2...v1.0.1
 [0.5.2]: https://github.com/Echoziness/bili-dl/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/Echoziness/bili-dl/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Echoziness/bili-dl/compare/v0.4.9...v0.5.0
