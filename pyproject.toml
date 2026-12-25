@@ -5,12 +5,26 @@ build-backend = "hatchling.build"
 [project]
 name = "bili-dl"
 dynamic = ["version"]
-description = "Bilibili media, subtitle, and comment toolkit: zero-UI Python SDK, scriptable CLI (NDJSON), and full-screen Textual TUI with lossless audio container handling."
+description = "All-in-one Bilibili media, subtitle, cover & comment-tree toolkit: zero-UI Python SDK, NDJSON CLI, and full-screen Textual TUI with bundled FFmpeg and lossless Hi-Res audio handling."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
 authors = [{ name = "Echoziness", email = "217080389+Echoziness@users.noreply.github.com" }]
-keywords = ["bilibili", "sdk", "cli", "downloader", "yt-dlp", "ffmpeg", "flac", "subtitles", "comments"]
+keywords = [
+    "bilibili",
+    "bilibili-downloader",
+    "python-sdk",
+    "cli",
+    "tui",
+    "textual",
+    "ndjson",
+    "yt-dlp",
+    "ffmpeg",
+    "flac",
+    "hires-audio",
+    "subtitles",
+    "comments",
+]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Environment :: Console",
@@ -64,6 +78,9 @@ include = [
     "/LICENSE",
     "/pyproject.toml",
     "/uv.lock",
+]
+exclude = [
+    "/docs/assets",
 ]
 
 [tool.hatch.version]
