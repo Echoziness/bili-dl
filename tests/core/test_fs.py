@@ -1,0 +1,114 @@
+"""Unit tests for filesystem sanitization, filename templates, and atomic staging."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from bili_dl.core import (
+    ConfigError,
+    ConflictPolicy,
+    MediaError,
+    atomic_publish,
+    atomic_write_text,
+    render_output_path,
+    resolve_destination,
+    sanitize_segment,
+    staging_dir,
+)
+
+
+def test_sanitize_segment_handles_windows_reserved_and_utf8_byte_cap() -> None:
+    assert sanitize_segment("CON") == "CON_"
+    assert sanitize_segment("nul.txt") == "nul.txt_"
+    assert sanitize_segment("a:b/c*d?e") == "a_b_c_d_e"
+    assert sanitize_segment("   ...  ") == "item"
+
+    long_cjk = "测" * 80
+    trimmed = sanitize_segment(long_cjk, max_bytes=30)
+    assert len(trimmed.encode("utf-8")) <= 30
+    assert trimmed.encode("utf-8").decode("utf-8") == trimmed
+
+
+def test_render_output_path_sanitizes_values_and_preserves_subdirectories(tmp_path: Path) -> None:
+    out = render_output_path(
+        tmp_path,
+        "{title} [{bvid}]/p{part:02d}-{part_title}",
+        {"title": "演示:视频", "bvid": "BV1Got26ZE5K", "part": 2, "part_title": "第二集"},
+        extension="mp4",
+    )
+    assert out == tmp_path / "演示_视频 [BV1Got26ZE5K]" / "p02-第二集.mp4"
+
+
+@pytest.mark.parametrize(
+    "bad_template",
+    [
+        "",
+        "../escape/{title}",
+        "/abs/{title}",
+        r"win\backslash",
+        "C:/drive/{title}",
+        "{unknown_field}",
+        "{title!r}",
+        "{part:invalid}",
+    ],
+)
+def test_render_output_path_rejects_unsafe_or_invalid_templates(
+    tmp_path: Path, bad_template: str
+) -> None:
+    with pytest.raises(ConfigError):
+        render_output_path(tmp_path, bad_template, {"title": "ok", "part": 1}, extension="mp4")
+
+
+def test_resolve_destination_handles_skip_overwrite_rename_and_zero_byte(tmp_path: Path) -> None:
+    dest = tmp_path / "clip.mp4"
+    assert resolve_destination(dest, ConflictPolicy.SKIP) == (dest, False)
+
+    # Zero-byte leftover is not treated as a complete artifact to skip.
+    dest.write_bytes(b"")
+    assert resolve_destination(dest, ConflictPolicy.SKIP) == (dest, False)
+
+    dest.write_bytes(b"existing-valid-content")
+    assert resolve_destination(dest, ConflictPolicy.SKIP) == (dest, True)
+    assert resolve_destination(dest, ConflictPolicy.OVERWRITE) == (dest, False)
+    assert resolve_destination(dest, ConflictPolicy.RENAME) == (tmp_path / "clip (1).mp4", False)
+
+    # Rename increments past occupied numbered siblings.
+    (tmp_path / "clip (1).mp4").write_bytes(b"first")
+    assert resolve_destination(dest, ConflictPolicy.RENAME) == (tmp_path / "clip (2).mp4", False)
+
+    as_dir = tmp_path / "folder"
+    as_dir.mkdir()
+    with pytest.raises(MediaError):
+        resolve_destination(as_dir, ConflictPolicy.OVERWRITE)
+
+
+def test_staging_dir_and_atomic_publish_protect_existing_files(tmp_path: Path) -> None:
+    dest = tmp_path / "clip.mp4"
+    dest.write_bytes(b"existing-valid-content")
+
+    with staging_dir(tmp_path) as stage:
+        assert stage.is_dir() and stage.parent == tmp_path
+        staged = stage / "new.mp4"
+        staged.write_bytes(b"new-bytes")
+        published, skipped = atomic_publish(staged, dest, ConflictPolicy.RENAME)
+        assert not skipped and published == tmp_path / "clip (1).mp4"
+        assert published.read_bytes() == b"new-bytes"
+        assert dest.read_bytes() == b"existing-valid-content"
+    assert not stage.exists()
+
+
+def test_staging_dir_cleans_up_on_exception(tmp_path: Path) -> None:
+    leaked_stage: Path | None = None
+    with pytest.raises(RuntimeError), staging_dir(tmp_path) as stage:
+        leaked_stage = stage
+        (stage / "partial.part").write_bytes(b"123")
+        raise RuntimeError("abort")
+    assert leaked_stage is not None and not leaked_stage.exists()
+
+
+def test_atomic_write_text_preserves_bom_and_crlf(tmp_path: Path) -> None:
+    txt = tmp_path / "note.txt"
+    atomic_write_text(txt, "hello\n", encoding="utf-8-sig", newline="\r\n")
+    assert txt.read_bytes() == b"\xef\xbb\xbfhello\r\n"

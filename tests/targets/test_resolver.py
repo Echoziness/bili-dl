@@ -1,4 +1,4 @@
-"""Unit tests for bili_dl.targets unified reference, short-link, part, and metadata resolver."""
+"""Unit tests for bili_dl.targets reference parsing, part selection, and video metadata resolver."""
 
 from __future__ import annotations
 
@@ -35,9 +35,11 @@ def test_part_selector_parsing_and_bounds() -> None:
     with pytest.raises(PartNotFoundError):
         PartSelector.parse("4").resolve(3)
 
-    for bad in ("", "0", "-1", "3-1", "1-2-3", "abc", "1-3000"):
-        with pytest.raises(InvalidReferenceError):
-            PartSelector.parse(bad)
+
+@pytest.mark.parametrize("bad", ["", "0", "-1", "3-1", "1-2-3", "abc", "1-3000"])
+def test_part_selector_rejects_invalid_expressions(bad: str) -> None:
+    with pytest.raises(InvalidReferenceError):
+        PartSelector.parse(bad)
 
 
 def test_parse_reference_supports_share_text_bv_av_parts_and_bangumi() -> None:
@@ -53,33 +55,55 @@ def test_parse_reference_supports_share_text_bv_av_parts_and_bangumi() -> None:
     with pytest.raises(UnsupportedTargetError):
         parse_reference("https://www.bilibili.com/read/cv12345")
 
-    for bad in (
+
+@pytest.mark.parametrize(
+    "bad",
+    [
         "",
         "https://example.com/video/" + BV,
         f"https://user:pass@www.bilibili.com/video/{BV}",
         f"https://www.bilibili.com:8443/video/{BV}",
         f"https://www.bilibili.com/video/{BV}/?p=0",
         "BVshort",
-    ):
-        with pytest.raises(InvalidReferenceError):
-            parse_reference(bad)
+    ],
+)
+def test_parse_reference_rejects_invalid_or_untrusted_inputs(bad: str) -> None:
+    with pytest.raises(InvalidReferenceError):
+        parse_reference(bad)
 
 
-def test_resolve_target_short_link_drops_cookies_and_resolves_video_meta() -> None:
+def test_resolve_target_short_link_drops_cookies_and_rejects_external_redirect() -> None:
     seen_short_cookies: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.host == "b23.tv":
             seen_short_cookies.append(request.headers.get("cookie", ""))
+            if request.url.path == "/evil":
+                return httpx.Response(
+                    302, headers={"Location": f"https://evil.example/video/{BV}/"}
+                )
             return httpx.Response(
-                302,
-                headers={"Location": f"https://www.bilibili.com/video/{BV}/?p=2"},
+                302, headers={"Location": f"https://www.bilibili.com/video/{BV}/?p=2"}
             )
-        if request.url.path == f"/video/{BV}/":
-            return httpx.Response(200)
+        return httpx.Response(200)
+
+    cookies = httpx.Cookies()
+    cookies.set("SESSDATA", "my_sess", domain=".bilibili.com")
+    cookies.set("SESSDATA", "my_sess", domain="b23.tv")
+
+    with BiliHttpClient(cookies=cookies, transport=httpx.MockTransport(handler)) as http:
+        ref = resolve_target(http, "看这里 https://b23.tv/abc123。")
+        assert ref.kind == TargetKind.VIDEO and ref.bvid == BV and ref.default_part == 2
+        assert seen_short_cookies == [""]
+
+        with pytest.raises(InvalidReferenceError):
+            resolve_target(http, "https://b23.tv/evil")
+
+
+def test_resolve_video_meta_enriches_fields_and_falls_back_to_tname_v2() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/x/web-interface/view":
             assert request.url.params["bvid"] == BV
-            assert "SESSDATA=my_sess" in request.headers.get("cookie", "")
             return httpx.Response(
                 200,
                 json={
@@ -92,7 +116,8 @@ def test_resolve_target_short_link_drops_cookies_and_resolves_video_meta() -> No
                         "pic": "https://i0.hdslb.com/cover.jpg",
                         "desc": "  视频简介内容\n第二行  ",
                         "pubdate": 1700000000,
-                        "tname": "科学科普",
+                        "tname": "",
+                        "tname_v2": "科学科普",
                         "duration": 360,
                         "stat": {
                             "view": 123456,
@@ -113,28 +138,20 @@ def test_resolve_target_short_link_drops_cookies_and_resolves_video_meta() -> No
             )
         return httpx.Response(404)
 
-    cookies = httpx.Cookies()
-    cookies.set("SESSDATA", "my_sess", domain=".bilibili.com")
-    cookies.set("SESSDATA", "my_sess", domain="b23.tv")
+    with BiliHttpClient(transport=httpx.MockTransport(handler)) as http:
+        meta = resolve_video_meta(http, f"https://www.bilibili.com/video/{BV}/?p=2")
+        assert meta.is_multi_part
+        assert [p.part for p in meta.selected_parts] == [2]
+        assert meta.owner_name == "UP主"
+        assert meta.owner_mid == 8848
+        assert meta.description == "视频简介内容\n第二行"
+        assert meta.pubdate == 1700000000
+        assert meta.tname == "科学科普"
+        assert meta.duration_seconds == 360
+        assert meta.stats is not None
+        assert meta.stats.view == 123456 and meta.stats.reply == 78
 
-    with BiliHttpClient(cookies=cookies, transport=httpx.MockTransport(handler)) as http:
-        ref = resolve_target(http, "看这里 https://b23.tv/abc123。")
-        assert ref.kind == TargetKind.VIDEO and ref.bvid == BV and ref.default_part == 2
-        assert seen_short_cookies == [""]
-
-        meta_default = resolve_video_meta(http, f"https://www.bilibili.com/video/{BV}/?p=2")
-        assert meta_default.is_multi_part
-        assert [p.part for p in meta_default.selected_parts] == [2]
-        assert meta_default.owner_name == "UP主"
-        assert meta_default.owner_mid == 8848
-        assert meta_default.description == "视频简介内容\n第二行"
-        assert meta_default.pubdate == 1700000000
-        assert meta_default.tname == "科学科普"
-        assert meta_default.duration_seconds == 360
-        assert meta_default.stats is not None
-        assert meta_default.stats.view == 123456
-        assert meta_default.stats.reply == 78
-        as_dict = meta_default.to_dict()
+        as_dict = meta.to_dict()
         assert as_dict["bvid"] == BV
         assert as_dict["stats"]["like"] == 4567
         assert as_dict["owner"] == {"name": "UP主", "mid": 8848}

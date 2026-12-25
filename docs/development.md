@@ -11,7 +11,7 @@
 | 领域层 | `auth/`、`targets/`、`media/`、`content/` | 认证与续期事务、目标与多 P 解析、进程内媒体引擎、原生字幕与评论 |
 | 核心基础设施 | `core/` | 类型化异常/事件/模型、`httpx[socks]` 传输、WBI 签名、安全命名与原子 staging、`platformdirs` 路径与分组配置 |
 
-`tests/test_v1_architecture_guard.py` 通过 AST 强制约束：
+`tests/test_architecture_guard.py` 通过 AST 强制约束：
 
 - `core/`、`auth/`、`targets/`、`media/`、`content/`、`client.py`、`__init__.py` 严禁导入 `click`、`rich`、`textual`、`prompt_toolkit`、`questionary`、`qrcode`、`bili_dl.cli`、`bili_dl.tui`。
 - `yt_dlp` 与 `imageio_ffmpeg` 仅允许在 `media/` 中惰性导入，保证纯字幕/评论/认证 SDK 调用无媒体启动开销。
@@ -55,5 +55,5 @@ Core 全部为同步阻塞接口且无全局可变状态，通过 `CancelToken`�
 
 - `tests/conftest.py` 全局隔离宿主 `APPDATA` / `XDG_*` / `platformdirs` 与代理环境变量。
 - HTTP 与协议单测通过 `httpx.MockTransport` 注入确定响应，避免 monkeypatch 内部实现。
-- `tests/test_media_integration.py`（`uv run pytest -m media`）用内置 FFmpeg 生成 H.264/AAC/FLAC/ALAC/E-AC-3 样本，经本机 loopback 验证真实进程内 `yt-dlp`、单遍无损提取、FLAC 尾包与 AAC 延迟 PCM SHA-256、`proxy=""` 屏蔽环境代理、冲突策略、取消清理与内存 Cookie 作用域隔离。
+- `tests/media/test_integration.py`（`uv run pytest -m media`）用内置 FFmpeg 生成 H.264/AAC/FLAC/ALAC/E-AC-3 样本，经本机 loopback 验证真实进程内 `yt-dlp`、单遍无损提取、FLAC 尾包与 AAC 延迟 PCM SHA-256、`proxy=""` 屏蔽环境代理、冲突策略、取消清理与内存 Cookie 作用域隔离。
 - 本地全量门禁与三平台 CI（`.github/workflows/ci.yml`）覆盖 `ruff check`、`ruff format --check`、`mypy --strict`、`scripts/release.py check`、`pytest`（Windows / macOS / Linux × Python 3.11 / 3.13 / 3.14）与覆盖率下限（`--fail-under=70`）。

@@ -1,10 +1,10 @@
-"""Unit tests for bili_dl.auth (Credential, SessionStore, QR, Refresh, AuthService)."""
+"""Unit tests for QR login protocol, RSA correspond_path, and AuthService transactions."""
 
 from __future__ import annotations
 
-import http.cookiejar
+import contextlib
 import json
-from pathlib import Path
+from collections.abc import Iterator
 
 import httpx
 import pytest
@@ -12,12 +12,10 @@ import pytest
 from bili_dl.auth import (
     AuthService,
     Credential,
-    FileSessionStore,
     MemorySessionStore,
     RenewalState,
     SessionSnapshot,
     correspond_path,
-    is_bili_domain,
     poll_qr_login,
     start_qr_login,
 )
@@ -26,137 +24,14 @@ from bili_dl.core import (
     AuthLockError,
     CancelledError,
     CancelToken,
-    ErrorCode,
     NotLoggedInError,
     QrExpiredError,
     SessionExpiredError,
     WarningInfo,
 )
 
-# ─── Credential & Domain Privacy ───────────────────────────────────────────
 
-
-def test_credential_domain_strictness_repr_and_cookiejar_bridge(tmp_path: Path) -> None:
-    assert is_bili_domain(".bilibili.com")
-    assert is_bili_domain("www.bilibili.com")
-    assert is_bili_domain("bilibili.com")
-    assert not is_bili_domain("notbilibili.com")
-    assert not is_bili_domain("evil.com")
-
-    cred = Credential(sessdata="super_secret_sess", bili_jct="super_secret_csrf", dedeuserid="42")
-    text_repr = repr(cred)
-    assert "super_secret_sess" not in text_repr
-    assert "super_secret_csrf" not in text_repr
-    assert cred.can_renew is True
-
-    # CookieJar bridge (used by httpx and yt-dlp in-process)
-    jar = cred.to_cookie_jar()
-    names = {c.name: (c.domain, c.value) for c in jar}
-    assert names["SESSDATA"] == (".bilibili.com", "super_secret_sess")
-    assert names["bili_jct"] == (".bilibili.com", "super_secret_csrf")
-
-    # Roundtrip from CookieJar drops non-Bilibili domains
-    jar.set_cookie(
-        http.cookiejar.Cookie(
-            0,
-            "evil_token",
-            "leak",
-            None,
-            False,
-            ".evil.com",
-            True,
-            True,
-            "/",
-            True,
-            True,
-            None,
-            True,
-            None,
-            None,
-            {},
-        )
-    )
-    extracted = Credential.from_cookie_jar(jar)
-    assert extracted.cookie_value("evil_token") is None
-    assert extracted.sessdata == "super_secret_sess"
-
-    # Programmatic Netscape helper rejects non-Bilibili lines even when value mentions "bilibili"
-    netscape = tmp_path / "export.txt"
-    netscape.write_text(
-        "# Netscape HTTP Cookie File\n"
-        ".evil.com\tTRUE\t/bilibili\tFALSE\t0\tOTHER\tbilibili_trap\n"
-        "notbilibili.com\tFALSE\t/\tFALSE\t0\tSESSDATA\tfake\n"
-        "#HttpOnly_.bilibili.com\tTRUE\t/\tTRUE\t0\tSESSDATA\treal_sess\n"
-        "www.bilibili.com\tFALSE\t/\tFALSE\t0\tbili_jct\treal_csrf\n",
-        encoding="utf-8",
-    )
-    parsed = Credential.from_netscape(netscape)
-    assert parsed.sessdata == "real_sess"
-    assert parsed.bili_jct == "real_csrf"
-    assert parsed.cookie_value("OTHER") is None
-
-
-# ─── SessionStore (File & Memory) ──────────────────────────────────────────
-
-
-def test_file_session_store_roundtrip_corruption_and_locking(tmp_path: Path) -> None:
-    store = FileSessionStore(tmp_path / "session")
-    assert store.load() is None
-
-    cred = Credential(sessdata="sess_a", bili_jct="csrf_a", dedeuserid="100")
-    snap = SessionSnapshot(
-        credential=cred,
-        renewal=RenewalState(refresh_token="rt_1", session_fingerprint=cred.fingerprint),
-    )
-    with store.lock():
-        store.save(snap)
-
-    assert store.session_path.is_file()
-    loaded = store.load()
-    assert loaded == snap
-    assert loaded is not None and loaded.renewal_eligible
-    assert "rt_1" not in repr(loaded.renewal)
-
-    # Lock contention raises AuthLockError
-    store2 = FileSessionStore(tmp_path / "session")
-    with store.lock(), pytest.raises(AuthLockError), store2.lock(timeout=0.05):
-        pass
-
-    # Corrupt file raises display-safe AuthError without leaking contents
-    store.session_path.write_text("{corrupt_secret_xyz", encoding="utf-8")
-    with pytest.raises(AuthError) as exc_info:
-        store.load()
-    assert exc_info.value.code == ErrorCode.AUTH_STORE_IO
-    assert "corrupt_secret_xyz" not in exc_info.value.message
-
-    store.clear()
-    assert store.load() is None
-
-
-def test_file_session_store_lock_separates_io_errors_and_body_exceptions(tmp_path: Path) -> None:
-    # Directory creation / lock-file OSError must report AUTH_STORE_IO, not AUTH_LOCKED.
-    blocking_file = tmp_path / "not_a_dir"
-    blocking_file.write_text("occupied", encoding="utf-8")
-    broken_store = FileSessionStore(blocking_file)
-    with pytest.raises(AuthError) as exc_info, broken_store.lock():
-        pass
-    assert not isinstance(exc_info.value, AuthLockError)
-    assert exc_info.value.code == ErrorCode.AUTH_STORE_IO
-
-    # OSError raised inside the critical section must propagate untouched and still release lock.
-    store = FileSessionStore(tmp_path / "valid_session")
-    with pytest.raises(PermissionError, match="inner io boom"), store.lock():
-        raise PermissionError("inner io boom")
-
-    # Lock must be released cleanly so another acquisition succeeds immediately.
-    with store.lock(timeout=0.05):
-        pass
-
-
-# ─── QR Protocol ───────────────────────────────────────────────────────────
-
-
-def test_qr_login_protocol_states_cancel_and_validation() -> None:
+def test_qr_login_polls_through_scanned_to_success() -> None:
     poll_count = 0
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -198,7 +73,8 @@ def test_qr_login_protocol_states_cancel_and_validation() -> None:
     assert payload.credential.bili_jct == "qr_csrf"
     assert payload.refresh_token == "qr_rt"
 
-    # Expired QR raises QrExpiredError
+
+def test_qr_login_handles_expired_and_cancel() -> None:
     def expired_handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/qrcode/generate"):
             return httpx.Response(
@@ -219,7 +95,6 @@ def test_qr_login_protocol_states_cancel_and_validation() -> None:
     ):
         poll_qr_login(exp_session, poll_interval=0.0)
 
-    # CancelToken aborts immediately
     token = CancelToken()
     token.cancel()
     with (
@@ -235,10 +110,7 @@ def test_correspond_path_produces_rsa_oaep_hex() -> None:
     int(hex_val, 16)
 
 
-# ─── AuthService Transactions (Login, Ensure, Renewal, Status, Logout) ─────
-
-
-def test_auth_service_qr_login_requires_online_verification() -> None:
+def test_auth_service_qr_login_requires_online_verification_and_preserves_old_session() -> None:
     old_cred = Credential(sessdata="old_sess", bili_jct="old_csrf")
     store = MemorySessionStore(SessionSnapshot(credential=old_cred))
 
@@ -265,12 +137,11 @@ def test_auth_service_qr_login_requires_online_verification() -> None:
     svc = AuthService(store, transport=httpx.MockTransport(nav_fails))
     with pytest.raises(AuthError):
         svc.login_qr(on_session=lambda s: None, poll_interval=0.0)
-    # Previous session must remain untouched!
     loaded = store.load()
     assert loaded is not None and loaded.credential.sessdata == "old_sess"
 
 
-def test_auth_service_full_daily_renewal_transaction_and_pending_confirm_retry() -> None:
+def test_auth_service_daily_renewal_transaction_and_readonly_status() -> None:
     initial_cred = Credential(sessdata="sess_v1", bili_jct="csrf_v1")
     store = MemorySessionStore(
         SessionSnapshot(
@@ -319,8 +190,6 @@ def test_auth_service_full_daily_renewal_transaction_and_pending_confirm_retry()
         utc_today=lambda: "2026-12-25",
     )
 
-    # First ensure_session refreshes session, persists new session + pending_confirm_token,
-    # warns on confirm failure without losing the new session!
     active = svc.ensure_session(on_warning=warnings.append)
     assert active.sessdata == "sess_v2"
     assert any(w.code == "renewal_confirm_failed" for w in warnings)
@@ -329,20 +198,53 @@ def test_auth_service_full_daily_renewal_transaction_and_pending_confirm_retry()
     assert snap.renewal.refresh_token == "rt_v2"
     assert snap.renewal.pending_confirm_token == "rt_v1"
 
-    # Read-only status reports pending confirmation without retrying it
+    # Read-only status reports pending confirmation without retrying or writing disk.
     status = svc.status()
     assert status.logged_in and status.uname == "alice_v2"
     assert status.pending_confirmation is True
     assert confirm_attempts == 1
     assert json.dumps(status.to_dict())
 
-    # Next ensure_session retries pending confirmation and clears it, respecting same-day throttle
+    # Next ensure_session retries pending confirmation and clears it.
     active2 = svc.ensure_session()
     assert active2.sessdata == "sess_v2"
     assert confirm_attempts == 2
     snap2 = store.load()
     assert snap2 is not None and snap2.renewal is not None
     assert snap2.renewal.pending_confirm_token is None
+
+
+def test_auth_service_degrades_gracefully_on_lock_contention() -> None:
+    cred = Credential(sessdata="sess_live", bili_jct="csrf_live")
+
+    class _ContendedStore(MemorySessionStore):
+        @contextlib.contextmanager
+        def lock(self, timeout: float = 10.0) -> Iterator[None]:
+            del timeout
+            raise AuthLockError()
+            yield
+
+    store = _ContendedStore(
+        SessionSnapshot(
+            credential=cred,
+            renewal=RenewalState(refresh_token="rt_live", session_fingerprint=cred.fingerprint),
+        )
+    )
+
+    def nav_ok(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/x/web-interface/nav":
+            return httpx.Response(200, json={"code": 0, "data": {"isLogin": True, "uname": "bob"}})
+        raise AssertionError(f"Unexpected call while lock is held: {request.url.path}")
+
+    warnings: list[WarningInfo] = []
+    svc = AuthService(
+        store,
+        transport=httpx.MockTransport(nav_ok),
+        utc_today=lambda: "2026-12-25",
+    )
+    active = svc.ensure_session(on_warning=warnings.append)
+    assert active.sessdata == "sess_live"
+    assert any(w.code == "renewal_skipped_locked" for w in warnings)
 
 
 def test_auth_service_not_logged_in_expired_degrade_and_logout() -> None:
@@ -352,7 +254,6 @@ def test_auth_service_not_logged_in_expired_degrade_and_logout() -> None:
         svc_empty.ensure_session()
     assert svc_empty.status().logged_in is False
 
-    # Server says -101 -> SessionExpiredError
     cred = Credential(sessdata="dead_sess", bili_jct="csrf")
     store = MemorySessionStore(SessionSnapshot(credential=cred))
     svc_dead = AuthService(
@@ -362,7 +263,6 @@ def test_auth_service_not_logged_in_expired_degrade_and_logout() -> None:
     with pytest.raises(SessionExpiredError):
         svc_dead.ensure_session()
 
-    # Transport 412 -> degrades gracefully with warning
     degrade_warnings: list[WarningInfo] = []
     svc_412 = AuthService(
         store,

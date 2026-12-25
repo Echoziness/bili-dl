@@ -1,4 +1,4 @@
-"""AST import-boundary guard enforcing v1.0 Clean Architecture layering across the entire package."""
+"""AST import-boundary guard enforcing Clean Architecture layering across the package."""
 
 from __future__ import annotations
 

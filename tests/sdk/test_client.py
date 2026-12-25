@@ -1,4 +1,4 @@
-"""Public SDK tests for bili_dl.BiliClient."""
+"""Public SDK contract tests for bili_dl.BiliClient."""
 
 from __future__ import annotations
 
@@ -11,7 +11,9 @@ import bili_dl
 from bili_dl import (
     AppConfig,
     BiliClient,
+    CancelToken,
     CommentRequest,
+    CoverRequest,
     Credential,
     ErrorCode,
     MediaMode,
@@ -27,9 +29,7 @@ IMG_KEY = "7cd084941338484aae1ad9425b84077c"
 SUB_KEY = "4932caff0ff746eab6f01bf08b70ac45"
 
 
-def test_public_sdk_exports_metadata_subtitles_comments_and_batch(tmp_path: Path) -> None:
-    assert isinstance(bili_dl.__version__, str)
-
+def _sdk_transport() -> httpx.MockTransport:
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
         if path == "/x/web-interface/nav":
@@ -59,6 +59,7 @@ def test_public_sdk_exports_metadata_subtitles_comments_and_batch(tmp_path: Path
                         "bvid": bvid,
                         "title": f"视频_{bvid}",
                         "owner": {"name": "UP"},
+                        "pic": "https://i0.hdslb.com/bfs/archive/sdk_cover.jpg",
                         "pages": [{"page": 1, "cid": aid * 10, "part": "P1"}],
                     },
                 },
@@ -83,6 +84,10 @@ def test_public_sdk_exports_metadata_subtitles_comments_and_batch(tmp_path: Path
             )
         if request.url.host == "aisubtitle.hdslb.com":
             return httpx.Response(200, json={"body": [{"from": 0.0, "to": 1.0, "content": "你好"}]})
+        if request.url.host == "i0.hdslb.com":
+            return httpx.Response(
+                200, content=b"\xff\xd8\xff\xe0jpg", headers={"content-type": "image/jpeg"}
+            )
         if path == "/x/v2/reply/wbi/main":
             oid = request.url.params["oid"]
             if oid == "1002":
@@ -108,28 +113,50 @@ def test_public_sdk_exports_metadata_subtitles_comments_and_batch(tmp_path: Path
             )
         return httpx.Response(404)
 
-    cred = Credential(sessdata="sdk_sess", bili_jct="sdk_csrf")
-    with BiliClient(
+    return httpx.MockTransport(handler)
+
+
+def _client() -> BiliClient:
+    return BiliClient(
         config=AppConfig(),
-        credential=cred,
+        credential=Credential(sessdata="sdk_sess", bili_jct="sdk_csrf"),
         proxy="",
-        transport=httpx.MockTransport(handler),
+        transport=_sdk_transport(),
         page_delay=0.0,
-    ) as client:
+    )
+
+
+def test_sdk_version_auth_status_and_logout() -> None:
+    assert isinstance(bili_dl.__version__, str)
+    with _client() as client:
         status = client.auth_status()
         assert status.logged_in and status.uname == "sdk_user"
+        client.logout()
+        assert client.auth_status().logged_in is False
 
+
+def test_sdk_resolve_video_and_list_subtitles() -> None:
+    with _client() as client:
         meta = client.resolve_video(BV1)
         assert meta.bvid == BV1 and meta.aid == 1001
-
         listed = client.list_subtitles(BV1)
         assert len(listed) == 1 and listed[0][1][0].lan == "ai-zh"
 
-        sub_via_media = client.download_media(
+
+def test_sdk_download_media_subtitle_and_cover(tmp_path: Path) -> None:
+    with _client() as client:
+        sub_res = client.download_media(
             BV1, MediaRequest(mode=MediaMode.SUBTITLE, output_dir=tmp_path)
         )
-        assert sub_via_media.status == TaskStatus.SUCCEEDED
+        assert sub_res.status == TaskStatus.SUCCEEDED
 
+        cover_res = client.download_cover(BV1, CoverRequest(output_dir=tmp_path))
+        assert cover_res.status == TaskStatus.SUCCEEDED
+        assert cover_res.artifacts[0].path.read_bytes() == b"\xff\xd8\xff\xe0jpg"
+
+
+def test_sdk_download_batch_aggregates_comments_and_covers(tmp_path: Path) -> None:
+    with _client() as client:
         batch = client.download_batch(
             [BV1, BV2],
             comment_request=CommentRequest(output_dir=tmp_path),
@@ -142,11 +169,28 @@ def test_public_sdk_exports_metadata_subtitles_comments_and_batch(tmp_path: Path
             ]
             == BV1
         )
-        client.logout()
-        assert client.auth_status().logged_in is False
+
+        cover_batch = client.download_batch(
+            [BV1, BV2],
+            cover_request=CoverRequest(output_dir=tmp_path),
+        )
+        assert cover_batch.ok and cover_batch.succeeded == 2
 
 
-def test_client_not_logged_in_returns_structured_auth_error(tmp_path: Path) -> None:
+def test_sdk_download_batch_stops_when_cancelled(tmp_path: Path) -> None:
+    token = CancelToken()
+    token.cancel()
+    with _client() as client:
+        batch = client.download_batch(
+            [BV1, BV2],
+            cover_request=CoverRequest(output_dir=tmp_path),
+            cancel=token,
+        )
+    assert len(batch.items) == 2
+    assert all(item.status == TaskStatus.CANCELLED for item in batch.items)
+
+
+def test_sdk_not_logged_in_returns_structured_auth_error(tmp_path: Path) -> None:
     with BiliClient(session_store=MemorySessionStore(), proxy="") as client:
         res = client.download_subtitles(BV1, SubtitleRequest(output_dir=tmp_path))
         assert res.status == TaskStatus.FAILED

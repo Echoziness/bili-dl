@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Comment reply-tree rate-limit abort** (`content/comment_api.py`): Preserved
+  `RateLimitedError` (HTTP 412 / exhausted HTTP 429) in `_retry` instead of
+  wrapping it as `CommentProtocolError`, ensuring `--with-replies` aborts
+  immediately on risk-control responses instead of continuing to query remaining
+  root comments.
+
 ## [1.2.0] - 2026-12-25
 
 ### Added

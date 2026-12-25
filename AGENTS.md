@@ -7,7 +7,7 @@
 - Python 3.11+、`src/` 布局、hatchling 构建；依赖及工具配置以 `pyproject.toml` 为准，开发环境由 `uv.lock` 复现。
 - **Core / SDK 优先**：`bili_dl.BiliClient`（`client.py`）是统一业务门面，编排 `core/`、`auth/`、`targets/`、`media/`、`content/`。
 - **独立平级前端**：`cli/`（Click + Rich / `--json`）与 `tui/`（Textual 全屏响应式工作台）均为只消费公开 SDK 接口的薄前端，彼此不耦合；`tui/` 在 CLI 入口惰性导入，CLI 快捷命令与 SDK 不加载 Textual。
-- `tests/test_v1_architecture_guard.py` 通过 AST 静态强制守卫：Core/领域层严禁导入 UI/CLI 依赖（`click`/`rich`/`textual`/`prompt_toolkit`/`questionary`/`qrcode`），`yt_dlp` 与 `imageio_ffmpeg` 仅允许在 `media/` 中惰性导入。
+- `tests/test_architecture_guard.py` 通过 AST 静态强制守卫：Core/领域层严禁导入 UI/CLI 依赖（`click`/`rich`/`textual`/`prompt_toolkit`/`questionary`/`qrcode`），`yt_dlp` 与 `imageio_ffmpeg` 仅允许在 `media/` 中惰性导入。
 
 ## 架构与关键行为
 

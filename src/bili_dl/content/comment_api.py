@@ -197,6 +197,8 @@ def _retry(
                 or (isinstance(exc, HttpStatusError) and exc.status in {500, 502, 503, 504})
             )
             if not transient or attempt == len(COMMENT_RETRY_DELAYS):
+                if isinstance(exc, RateLimitedError):
+                    raise
                 raise CommentProtocolError(f"获取评论失败：{exc.message}") from exc
             _sleep_cancelable(COMMENT_RETRY_DELAYS[attempt], cancel)
     raise AssertionError("unreachable")
