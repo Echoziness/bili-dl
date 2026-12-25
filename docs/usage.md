@@ -2,7 +2,7 @@
 
 [返回项目首页](../README.md)
 
-[安装与升级](#安装与升级) · [登录与会话](#登录与会话) · [下载与命名](#下载与命名) · [字幕与评论](#字幕与评论) · [交互菜单](#交互菜单) · [配置与目录](#配置与目录) · [Python SDK](#python-sdk) · [常见问题](#常见问题)
+[安装与升级](#安装与升级) · [登录与会话](#登录与会话) · [下载与命名](#下载与命名) · [字幕与评论](#字幕与评论) · [交互菜单](#交互菜单) · [配置与目录](#配置与目录) · [Python SDK](#python-sdk) · [从 0.5.x 升级到 1.0](#从-05x-升级到-10) · [常见问题](#常见问题)
 
 ## 安装与升级
 
@@ -24,7 +24,7 @@ bili-dl auth status             # 只读查看账号与续期状态
 bili-dl auth logout             # 清除本地 session.json
 ```
 
-扫码登录建立独立的 B 站 Web 会话，不读取浏览器配置或 Cookie。会话凭据与自动续期状态统一保存在受限权限（POSIX `0600`）的单一 `session.json` 文件中，由跨进程锁保护。下载前按 UTC 日至多检查一次服务端是否要求续期，仅在需要时自动刷新并确认旧凭证。
+扫码登录建立独立的 B 站 Web 会话，不读取浏览器配置或 Cookie。会话凭据与自动续期状态统一保存在受限权限（POSIX `0600`）的单一 `session.json` 文件中，由同目录 `.session.lock` 跨进程锁保护。任务启动前按 UTC 日至多检查一次服务端是否要求续期，仅在需要时自动刷新、在线强校验并确认旧凭证。
 
 ## 下载与命名
 
@@ -37,9 +37,10 @@ bili-dl download BV1Got26ZE5K --vcodec hevc --acodec flac
 bili-dl download --batch urls.txt --overwrite
 ```
 
-- **统一安全命名**：默认单 P 为 `标题 [BVxxx].ext`，多 P 自动带 `pN`（如 `标题 [BVxxx] p2.mp4`），避免同标题或多分 P 互相覆盖；可用 `--template "{title} [{bvid}]/{title}"` 自定义相对路径模板。
-- **冲突保护与原子发布**：所有下载与后处理均在同卷隐藏临时目录中完成，校验通过后原子移动至目标目录；默认冲突策略为 `skip`（跳过已有非空文件），可通过 `--overwrite` 或 `--conflict rename` 调整。
-- **机器输出与退出码**：任意命令附加 `--json` 向 stdout 输出结构化 NDJSON 事件流与最终结果对象。退出码：`0` 成功/跳过、`1` 失败或部分完成、`2` 参数/配置错误、`3` 未登录或会话失效、`130` 用户取消。
+- **统一安全命名**：默认单 P 为 `{title} [{bvid}].ext`，多 P 自动带 `p{part}`（如 `标题 [BVxxx] p2.mp4`），避免同标题或多分 P 互相覆盖。
+- **自定义相对模板**：支持 `--template` 或在 `config.toml` 中配置 `download.filename_template`，可用占位符包括 `{title}`、`{bvid}`、`{aid}`、`{part}`、`{part_title}`、`{owner}`、`{lan}`、`{root_id}`、`{sort}`，支持整数补零（如 `{part:02d}`）与正斜杠子目录（如 `{title} [{bvid}]/{title}`），自动清洗非法字符、转义 Windows 保留名并拒绝越界路径。
+- **冲突保护与原子发布**：所有下载与后处理均在同卷隐藏临时目录中完成，校验通过后原子移动至目标目录；默认冲突策略为 `skip`（跳过已有非空文件），在 `all` 模式下若本地视频已存在但缺独立音频，会直接复用本地视频单遍提取音频而免重下。可通过 `--overwrite` 或 `--conflict rename` 调整策略。
+- **机器输出与退出码**：任意命令附加 `--json` 向 stdout 输出结构化 NDJSON 事件流与最终结果对象（人类提示发到 stderr）。退出码：`0` 成功/跳过、`1` 失败或部分完成（`PARTIAL`）、`2` 参数/配置错误、`3` 未登录或会话失效、`130` 用户取消。
 
 ## 字幕与评论
 
@@ -56,16 +57,16 @@ bili-dl comments BV1Got26ZE5K --root 317745878352 --limit 50
 bili-dl comments --batch urls.txt --full
 ```
 
-- 字幕 CDN 与 `b23.tv` 短链解析绝不携带登录 Cookie；默认取首条可用轨道，支持按语言优先级匹配或 `--all-subs`。
+- 字幕接口 `/x/player/wbi/v2` 自动使用 WBI 签名；字幕 CDN 与 `b23.tv` 短链解析绝不携带登录 Cookie。默认取首条可用轨道，支持按语言优先级匹配或 `--all-subs`。
 - 评论默认导出阅读友好的精简字段（`--full` 保留原始字段，两种模式均去掉嵌套回复预览）；仅在接口明确结束或楼中楼返回空页时 `result.complete` 才为 `true`。失败或 Ctrl+C 保留已有旧文件。
 
 ## 交互菜单
 
-直接运行 `bili-dl`（或 `bili-dl tui`）打开轻量引导菜单，覆盖下载、评论/楼中楼、批量任务（支持仅重试失败项）、扫码登录与账号状态、会话设置及安全配置导出。下载与评论过程中实时展示 Rich 进度条，按 Ctrl+C 立即取消并返回首页；在 `TERM=dumb` 或非增强终端下自动降级为数字菜单。
+直接运行 `bili-dl`（或 `bili-dl tui`）打开轻量引导菜单，覆盖下载、评论/楼中楼、批量任务（支持仅重试失败项）、扫码登录与账号状态、会话设置及安全配置导出。无参数打开首页时不预先探测网络、登录或媒体工具；下载与评论过程中实时展示 Rich 进度条，按 Ctrl+C 立即取消并返回首页；在 `TERM=dumb` 或非增强终端下自动降级为数字菜单。
 
 ## 配置与目录
 
-跨平台目录通过 `platformdirs` 自动适配（尊重 Windows 迁盘的库目录与 Linux XDG `user-dirs.dirs`）。运行 `bili-dl config path` 查看本机路径，`bili-dl config init` 生成默认 `config.toml`（默认不覆盖已有文件）：
+跨平台目录通过 `platformdirs` 自动适配（尊重 Windows 迁盘的库目录与 Linux XDG `user-dirs.dirs`）。运行 `bili-dl config path` 查看本机路径，`bili-dl config init` 生成默认 `config.toml`（默认不覆盖已有文件，并剥离含认证信息的代理 URL）：
 
 ```toml
 version = 1
@@ -76,7 +77,7 @@ audio_dir = "~/Music/bilibili_audio"
 # session_dir = "~/.config/bili-dl"
 
 [network]
-proxy = ""          # 空串显式直连；省略时读取环境代理；支持 http/https/socks4/socks5
+proxy = ""          # 空串显式直连；省略时读取环境代理；支持 http/https/socks4/socks5/socks5h
 insecure = false    # 仅影响 yt-dlp；认证与内容 API 始终校验 TLS
 timeout = 15
 
@@ -86,9 +87,10 @@ conflict = "skip"   # skip | overwrite | rename
 quality = "best"    # best | 4k | 1080p | 720p
 vcodec = "any"      # any | avc | hevc | av1
 acodec = "any"      # any | flac | aac
+# filename_template = "{title} [{bvid}]"
 
 [subtitles]
-languages = []
+languages = []      # 空列表默认首条；可填 ["zh-CN", "ai-zh"]
 
 [comments]
 sort = "newest"     # newest | hot
@@ -112,7 +114,20 @@ with BiliClient(credential=Credential(sessdata="...", bili_jct="...")) as client
     )
 ```
 
-`BiliClient` 零 UI 依赖、无全局状态，可在异步 TUI/GUI 的工作线程中安全运行并通过 `CancelToken` 与 `EventSink` 与界面层通信。
+`BiliClient` 零 UI 依赖、无全局状态，支持 `FileSessionStore`、`MemorySessionStore` 或自定义 `SessionStore`，可在异步 TUI / GUI / 服务的工作线程中安全运行并通过 `CancelToken` 与 `EventSink` 与调用方通信。
+
+## 从 0.5.x 升级到 1.0
+
+`1.0.0` 是一次面向 SDK 与长期维护的架构断代，以下变更需升级用户留意：
+
+| 变更项 | 0.5.x | 1.0.0 |
+| --- | --- | --- |
+| 账号命令 | `bili-dl auth -i` / `-c` / `--logout` | `bili-dl auth login` / `status` / `logout` |
+| 评论命令 | `bili-dl -c URL` 或 `comments` 子命令 | 统一 `bili-dl comments URL`（含 `--root` 与 `--batch`） |
+| 配置命令 | 交互菜单导出或 `--config` | `bili-dl config init` / `show` / `path` |
+| 会话存储 | `cookies_bilibili.txt` + `auth_state.json` | 单一 `session.json` + `.session.lock`（升级后运行 `bili-dl auth login` 重新扫码即可，无需手动导出浏览器 `.txt`；SDK 仍保留 `Credential.from_netscape`） |
+| 配置文件 | 扁平键名 `config.toml` | 带 `version = 1` 的分组结构（运行 `bili-dl config init --force` 或按上文示例迁移） |
+| 默认命名与冲突 | 仅标题、可能覆盖旧文件 | `标题 [BVxxx]`（多 P 自动 `pN`）+ 默认 `skip` 防覆盖（需覆盖加 `--overwrite`） |
 
 ## 常见问题
 

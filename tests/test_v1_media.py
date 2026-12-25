@@ -184,3 +184,65 @@ def test_media_service_multip_skip_and_partial_status(
     assert not res.ok
     assert res.error is not None and res.error.code == ErrorCode.POSTPROCESS_FAILED
     assert (out_dir / f"多P演示 [{BV}] p2.mp4").read_bytes() == b"fake-video-bytes"
+
+
+def test_media_service_all_skip_reuses_existing_video_for_missing_audio(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def view_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/x/web-interface/view":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "aid": 2002,
+                        "bvid": BV,
+                        "title": "复用视频",
+                        "owner": {"name": "作者"},
+                        "pages": [{"page": 1, "cid": 11, "part": "P1"}],
+                    },
+                },
+            )
+        return httpx.Response(404)
+
+    def fail_if_downloaded(*_a: Any, **_kw: Any) -> StagedDownload:
+        raise AssertionError("yt-dlp should not run when existing video can supply missing audio")
+
+    extracted_sources: list[Path] = []
+
+    def fake_extract(source_video: Path, dest_audio: Path, _exe: str) -> None:
+        extracted_sources.append(source_video)
+        dest_audio.write_bytes(b"extracted-m4a-bytes")
+
+    monkeypatch.setattr(ytdlp_adapter, "download_to_staging", fail_if_downloaded)
+    monkeypatch.setattr(ff, "extract_audio_single_pass", fake_extract)
+
+    out_dir = tmp_path / "videos"
+    audio_dir = tmp_path / "audio"
+    out_dir.mkdir()
+    audio_dir.mkdir()
+    existing_video = out_dir / f"复用视频 [{BV}].mp4"
+    existing_video.write_bytes(b"existing-video-bytes")
+
+    svc = MediaService(AppConfig(), ffmpeg_bin="ffmpeg")
+    with BiliHttpClient(transport=httpx.MockTransport(view_handler)) as http:
+        res = svc.download(
+            BV,
+            MediaRequest(
+                mode=MediaMode.ALL,
+                output_dir=out_dir,
+                audio_dir=audio_dir,
+                conflict=ConflictPolicy.SKIP,
+            ),
+            http=http,
+        )
+
+    assert res.status == TaskStatus.SUCCEEDED
+    assert extracted_sources == [existing_video]
+    assert len(res.artifacts) == 2
+    assert res.artifacts[0].skipped is True
+    assert res.artifacts[0].path == existing_video
+    assert res.artifacts[1].skipped is False
+    assert res.artifacts[1].path == audio_dir / f"复用视频 [{BV}].m4a"
+    assert res.artifacts[1].path.read_bytes() == b"extracted-m4a-bytes"

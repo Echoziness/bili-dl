@@ -270,12 +270,28 @@ class MediaService:
                         audio_dir, template, variables, extension="m4a", fallback_stem="audio"
                     )
                     resolved_a, skip_a = resolve_destination(candidate_audio, policy)
+                    v_art = Artifact(ArtifactKind.VIDEO, resolved_v, skipped=True)
+                    emit_event(on_event, ArtifactEvent(task_id=task_id, artifact=v_art))
                     if skip_a:
-                        v_art = Artifact(ArtifactKind.VIDEO, resolved_v, skipped=True)
                         a_art = Artifact(ArtifactKind.AUDIO, resolved_a, skipped=True)
-                        emit_event(on_event, ArtifactEvent(task_id=task_id, artifact=v_art))
                         emit_event(on_event, ArtifactEvent(task_id=task_id, artifact=a_art))
                         return [v_art, a_art], None
+                    if cancel is not None:
+                        cancel.raise_if_cancelled()
+                    extracted, extract_err = self._extract_audio_from_video(
+                        resolved_v,
+                        candidate_audio,
+                        audio_dir,
+                        policy,
+                        ffmpeg_bin,
+                        task_id,
+                        on_event,
+                        add_warning,
+                    )
+                    artifacts_out = [v_art]
+                    if extracted is not None:
+                        artifacts_out.append(extracted)
+                    return artifacts_out, extract_err
 
         stage_root = audio_dir if request.mode == MediaMode.AUDIO else output_dir
         with staging_dir(stage_root) as stage:
@@ -416,35 +432,58 @@ class MediaService:
         emit_event(on_event, ArtifactEvent(task_id=task_id, artifact=v_art))
 
         if mode == MediaMode.ALL and not flac_repair_failed:
-            if ffmpeg_bin is None:
-                add_warning("ffmpeg_unavailable", "ffmpeg 不可用，跳过独立音频提取")
-            else:
-                audio_dest = render_output_path(
-                    audio_dir, template, variables, extension="m4a", fallback_stem="audio"
-                )
-                resolved_audio, skip_audio = resolve_destination(audio_dest, policy)
-                if skip_audio:
-                    a_art = Artifact(ArtifactKind.AUDIO, resolved_audio, skipped=True)
-                    artifacts.append(a_art)
-                    emit_event(on_event, ArtifactEvent(task_id=task_id, artifact=a_art))
-                else:
-                    emit_event(
-                        on_event,
-                        StageEvent(task_id=task_id, stage="postprocessing", detail="extract_audio"),
-                    )
-                    try:
-                        with staging_dir(audio_dir) as audio_stage:
-                            staged_audio = audio_stage / "extracted.m4a"
-                            ff.extract_audio_single_pass(published_video, staged_audio, ffmpeg_bin)
-                            published_audio, skipped_audio = atomic_publish(
-                                staged_audio, audio_dest, policy
-                            )
-                        a_art = Artifact(ArtifactKind.AUDIO, published_audio, skipped=skipped_audio)
-                        artifacts.append(a_art)
-                        emit_event(on_event, ArtifactEvent(task_id=task_id, artifact=a_art))
-                    except (PostProcessError, MediaError) as exc:
-                        add_warning("audio_extract_failed", exc.message)
-                        if partial_error is None:
-                            partial_error = exc
+            audio_dest = render_output_path(
+                audio_dir, template, variables, extension="m4a", fallback_stem="audio"
+            )
+            extracted, extract_err = self._extract_audio_from_video(
+                published_video,
+                audio_dest,
+                audio_dir,
+                policy,
+                ffmpeg_bin,
+                task_id,
+                on_event,
+                add_warning,
+            )
+            if extracted is not None:
+                artifacts.append(extracted)
+            if extract_err is not None and partial_error is None:
+                partial_error = extract_err
 
         return artifacts, partial_error
+
+    def _extract_audio_from_video(
+        self,
+        source_video: Path,
+        audio_dest: Path,
+        audio_dir: Path,
+        policy: ConflictPolicy,
+        ffmpeg_bin: Optional[str],
+        task_id: str,
+        on_event: Optional[EventSink],
+        add_warning: Callable[[str, str], None],
+    ) -> tuple[Optional[Artifact], Optional[BiliError]]:
+        if ffmpeg_bin is None:
+            add_warning("ffmpeg_unavailable", "ffmpeg 不可用，跳过独立音频提取")
+            return None, None
+        resolved_audio, skip_audio = resolve_destination(audio_dest, policy)
+        if skip_audio:
+            a_art = Artifact(ArtifactKind.AUDIO, resolved_audio, skipped=True)
+            emit_event(on_event, ArtifactEvent(task_id=task_id, artifact=a_art))
+            return a_art, None
+
+        emit_event(
+            on_event,
+            StageEvent(task_id=task_id, stage="postprocessing", detail="extract_audio"),
+        )
+        try:
+            with staging_dir(audio_dir) as audio_stage:
+                staged_audio = audio_stage / "extracted.m4a"
+                ff.extract_audio_single_pass(source_video, staged_audio, ffmpeg_bin)
+                published_audio, skipped_audio = atomic_publish(staged_audio, audio_dest, policy)
+            a_art = Artifact(ArtifactKind.AUDIO, published_audio, skipped=skipped_audio)
+            emit_event(on_event, ArtifactEvent(task_id=task_id, artifact=a_art))
+            return a_art, None
+        except (PostProcessError, MediaError) as exc:
+            add_warning("audio_extract_failed", exc.message)
+            return None, exc

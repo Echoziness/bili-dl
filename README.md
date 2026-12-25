@@ -1,34 +1,46 @@
 # bili-dl
 
-跨平台 B 站视频、音频、字幕与评论下载工具及 Python SDK。支持 Windows、macOS、Linux，提供规范命令行（含 `--json` 机器输出）、轻量中文交互引导菜单，以及零 UI 耦合的 Python SDK。
+面向终端用户、自动化工作流与 Python 开发者的跨平台 B 站媒体与内容工具箱——以**零 UI 耦合的 Python Core SDK** 为底座，提供**可脚本化 CLI（支持 `--json` NDJSON）** 与**独立轻量交互菜单**，支持 Windows、macOS、Linux。
 
 [![CI](https://github.com/Echoziness/bili-dl/actions/workflows/ci.yml/badge.svg)](https://github.com/Echoziness/bili-dl/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/bili-dl)](https://pypi.org/project/bili-dl/)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://github.com/Echoziness/bili-dl/blob/main/LICENSE)](https://github.com/Echoziness/bili-dl/blob/main/LICENSE)
 
-[安装](#安装) · [快速上手](#快速上手) · [常用命令](#常用命令) · [Python SDK](#python-sdk) · [详细使用说明](https://github.com/Echoziness/bili-dl/blob/main/docs/usage.md)
+[产品定位](#一套底座三种用法) · [核心设计](#核心能力与工程保障) · [安装](#安装) · [快速上手](#快速上手) · [Python SDK](#python-sdk) · [常用命令](#常用命令) · [从 0.5.x 升级](https://github.com/Echoziness/bili-dl/blob/main/docs/usage.md#从-05x-升级到-10)
 
-## 核心特性
+## 一套底座，三种用法
 
-| 能力 | 产出与特性 |
-| --- | --- |
-| 视频 / 音频 | 进程内 `yt-dlp` 调度 + 隔离临时目录原子发布；支持画质/编码偏好、多 P 选择、Hi-Res FLAC / E-AC-3 / AAC 无损容器整理 |
-| 字幕 | WBI 签名请求多轨列表；支持首轨、按语言偏好或全轨导出为 UTF-8 BOM + CRLF SRT |
-| 主评论 / 楼中楼 | 原子流式 UTF-8 JSON（`schema_version: 2`）；支持最新/热门排序、数量上限、批量导出与精简/完整字段 |
-| 独立会话管理 | 纯扫码登录（`bili-dl auth login`）+ 单一 `0600` `session.json` + 每日自动续期事务，不读取浏览器资料 |
-| 统一体验与安全 | 全产物统一 `标题 [BVxxx]` 命名与默认 `skip` 防覆盖；HTTP/HTTPS/SOCKS5 全链路代理；支持 `--json` NDJSON 事件流 |
+| 使用场景 | 入口形态 | 特点 |
+| --- | --- | --- |
+| **日常下载与保存** | `bili-dl <URL>` / `bili-dl` | `pipx install bili-dl` 开箱即用（随依赖自带 `yt-dlp` 与内置 FFmpeg）；快捷直达命令 + 轻量中文引导菜单 |
+| **自动化 / 脚本 / Agent** | `bili-dl --json <cmd>` | 规范子命令树、stdout 结构化 NDJSON 事件流、明确退出码契约（`0`/`1`/`2`/`3`/`130`）、默认 `skip` 与原子落盘 |
+| **Python 应用 / GUI 集成** | `from bili_dl import BiliClient` | 同步无全局状态 Core SDK（AST 测试强制零 UI 依赖），提供 `CancelToken`、结构化事件流与可注入 `Credential` / `SessionStore` |
+
+## 核心能力与工程保障
+
+- **原子发布，不写坏文件**：采用进程内 `yt_dlp.YoutubeDL`，全产物先落同卷隔离临时目录，后处理并校验通过后再原子替换目标文件；默认 `skip` 防覆盖，`all` 模式下已有本地视频直接复用提取音频免重下；后处理失败准确返回 `PARTIAL`（退出码 `1`）。
+- **无损高规格音轨护城河**：音频提取与容器整理全程 `-c:a copy -f mp4 -movflags +faststart` 单遍无损重封装，内置有边界 ISO BMFF 盒解析，专为 Hi-Res FLAC 恢复被编辑列表隐藏的尾包，同时完整保留 E-AC-3 与 AAC 编码延迟。
+- **隔离扫码会话，不碰浏览器资料**：纯扫码登录（`bili-dl auth login`），凭证与每日自动续期事务统一存入单一 `0600` 原子 `session.json`（跨进程锁保护）；`yt-dlp` 仅经内存 `CookieJar` 域隔离注入，磁盘不留明文 Netscape Cookie 文件。
+- **原生字幕与评论**：字幕经 WBI 签名请求 `/x/player/wbi/v2`，支持首轨、语言优先级或 `--all-subs` 导出为 UTF-8 BOM + CRLF SRT；主评论与楼中楼流式原子导出 UTF-8 JSON（`schema_version: 2`），支持最新/热门排序、批量抓取与精简/完整字段。
+- **全链路代理与隐私隔离**：基于 `httpx[socks]` 统一支持 HTTP / HTTPS / SOCKS4 / SOCKS5 与显式直连（`proxy=""`）；`b23.tv` 短链解析与字幕 CDN 请求严格不携带登录 Cookie。
 
 ## 安装
 
-需要 Python 3.11+。推荐使用 pipx 安装到独立环境：
+需要 Python 3.11+。作为命令行工具推荐使用 pipx 安装到独立环境：
 
 ```bash
 pipx install bili-dl
 bili-dl -V
 ```
 
-也可在虚拟环境中运行 `python -m pip install bili-dl`。`yt-dlp` 与平台内置 FFmpeg（由 `imageio-ffmpeg` 提供）随依赖自动安装，常见 Windows、macOS、Linux 平台开箱即用；详见[安装与升级](https://github.com/Echoziness/bili-dl/blob/main/docs/usage.md#安装与升级)。
+作为 Python SDK 集成或项目依赖安装：
+
+```bash
+pip install bili-dl
+```
+
+`yt-dlp` 与平台内置 FFmpeg（经 `imageio-ffmpeg`）随依赖自动安装，常见 Windows、macOS、Linux 平台开箱即用；详见[安装与升级](https://github.com/Echoziness/bili-dl/blob/main/docs/usage.md#安装与升级)。
 
 ## 快速上手
 
@@ -36,9 +48,49 @@ bili-dl -V
 # 1. 扫码登录（独立 Web 会话，自动启用每日续期检查）
 bili-dl auth login
 
-# 2. 快捷下载，或直接运行 bili-dl 打开中文引导菜单
+# 2. 快捷下载（视频 + 无损独立音频），或直接运行 bili-dl 打开中文引导菜单
 bili-dl BV1Got26ZE5K
 bili-dl
+
+# 3. 机器可读 NDJSON 输出（适合脚本、CI 或 Agent 编排）
+bili-dl --json download BV1Got26ZE5K -a
+```
+
+## Python SDK
+
+`BiliClient` 零 UI 耦合、无全局可变状态，可直接嵌入脚本、后端任务，或放入异步 TUI / 桌面 GUI / Web 服务的工作线程运行：
+
+```python
+from pathlib import Path
+from bili_dl import (
+    BiliClient,
+    CancelToken,
+    CommentRequest,
+    Credential,
+    MediaMode,
+    MediaRequest,
+    QualityPreference,
+)
+
+# 方式一：复用本地 config.toml 与 session.json（含自动续期）
+cancel = CancelToken()
+with BiliClient.from_default_config() as client:
+    res = client.download_media(
+        "BV1Got26ZE5K",
+        MediaRequest(mode=MediaMode.ALL, quality=QualityPreference.FHD_1080),
+        on_event=lambda ev: print(ev.to_dict()),
+        cancel=cancel,
+    )
+    print(res.status, res.artifacts)
+
+# 方式二：无状态内存 Credential 注入（零磁盘副作用，适合服务/脚本）
+cred = Credential(sessdata="...", bili_jct="...")
+with BiliClient(credential=cred, proxy="socks5://127.0.0.1:1080") as client:
+    tracks = client.list_subtitles("BV1Got26ZE5K")
+    cmt = client.download_comments(
+        "BV1Got26ZE5K",
+        CommentRequest(limit=100, output_dir=Path("./out")),
+    )
 ```
 
 ## 常用命令
@@ -48,9 +100,9 @@ bili-dl
 | 打开交互引导菜单 | `bili-dl`（或 `bili-dl tui`） |
 | 快捷下载（视频 + 独立音频） | `bili-dl URL`（等同 `bili-dl download URL`） |
 | 仅视频 / 仅音频 / 仅字幕 | `bili-dl -v URL` / `bili-dl -a URL` / `bili-dl -s URL` |
-| 多 P 与画质偏好 | `bili-dl download URL -p 1-3 --quality 1080p` |
+| 多 P 与画质/编码偏好 | `bili-dl download URL -p 1-3 --quality 1080p --vcodec hevc` |
 | 指定语言或全部字幕轨 | `bili-dl -s URL --sub-lang zh-CN --sub-lang en-US` / `--all-subs` |
-| 覆盖已有文件（默认 skip） | `bili-dl download URL --overwrite`（或 `--conflict rename`） |
+| 自定义相对命名模板与冲突策略 | `bili-dl download URL --template "{title} [{bvid}]/{title}" --overwrite` |
 | 导出主评论 / 楼中楼 | `bili-dl comments URL --limit 100` / `bili-dl comments URL --root ROOT_ID` |
 | 批量下载或批量导评论 | `bili-dl download --batch urls.txt` / `bili-dl comments --batch urls.txt` |
 | 账号登录 / 状态 / 退出 | `bili-dl auth login` / `bili-dl auth status` / `bili-dl auth logout` |
@@ -59,29 +111,9 @@ bili-dl
 
 全局选项（`--config`、`--session-dir`、`--proxy`、`--no-color`、`-q/--quiet`、`--json`）在子命令前后均可使用。
 
-## Python SDK
-
-`bili_dl` 提供零 UI 耦合的同步 Python SDK，可直接嵌入脚本、服务端或桌面/Web GUI（配合工作线程与 `CancelToken`）：
-
-```python
-from pathlib import Path
-from bili_dl import BiliClient, CommentRequest, Credential, MediaMode, MediaRequest
-
-# 方式一：复用本地配置与 session.json
-with BiliClient.from_default_config() as client:
-    res = client.download_media("BV1Got26ZE5K", MediaRequest(mode=MediaMode.AUDIO))
-    print(res.status, res.artifacts)
-
-# 方式二：无状态内存 Credential 注入（零磁盘副作用）
-cred = Credential(sessdata="...", bili_jct="...")
-with BiliClient(credential=cred, proxy="socks5://127.0.0.1:1080") as client:
-    tracks = client.list_subtitles("BV1Got26ZE5K")
-    cmt = client.download_comments("BV1Got26ZE5K", CommentRequest(limit=100, output_dir=Path("./out")))
-```
-
 ## 文档与反馈
 
-- [详细使用说明](https://github.com/Echoziness/bili-dl/blob/main/docs/usage.md) · [更新记录](https://github.com/Echoziness/bili-dl/blob/main/CHANGELOG.md) · [问题反馈](https://github.com/Echoziness/bili-dl/issues)
+- [详细使用说明](https://github.com/Echoziness/bili-dl/blob/main/docs/usage.md) · [从 0.5.x 升级到 1.0](https://github.com/Echoziness/bili-dl/blob/main/docs/usage.md#从-05x-升级到-10) · [更新记录](https://github.com/Echoziness/bili-dl/blob/main/CHANGELOG.md) · [问题反馈](https://github.com/Echoziness/bili-dl/issues)
 - [开发说明](https://github.com/Echoziness/bili-dl/blob/main/docs/development.md) · [排障记录](https://github.com/Echoziness/bili-dl/blob/main/docs/troubleshooting.md) · [第三方组件说明](https://github.com/Echoziness/bili-dl/blob/main/docs/third-party.md)
 
 本项目使用 [MIT](https://github.com/Echoziness/bili-dl/blob/main/LICENSE) 许可证。

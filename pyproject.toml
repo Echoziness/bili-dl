@@ -5,15 +5,16 @@ build-backend = "hatchling.build"
 [project]
 name = "bili-dl"
 dynamic = ["version"]
-description = "Cross-platform Bilibili video, audio, subtitle and comment downloader."
+description = "Bilibili media, subtitle, and comment toolkit: zero-UI Python SDK, scriptable CLI (NDJSON), and guided TUI with lossless audio container handling."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
 authors = [{ name = "Echoziness", email = "217080389+Echoziness@users.noreply.github.com" }]
-keywords = ["bilibili", "downloader", "yt-dlp", "ffmpeg", "video", "audio"]
+keywords = ["bilibili", "sdk", "cli", "downloader", "yt-dlp", "ffmpeg", "flac", "subtitles", "comments"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Environment :: Console",
+    "Intended Audience :: Developers",
     "Intended Audience :: End Users/Desktop",
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
@@ -24,6 +25,7 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "Topic :: Multimedia :: Video",
+    "Topic :: Software Development :: Libraries :: Python Modules",
     "Topic :: Utilities",
 ]
 dependencies = [

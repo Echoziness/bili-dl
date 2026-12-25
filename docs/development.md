@@ -42,6 +42,7 @@ Core 全部为同步阻塞接口且无全局可变状态，通过 `CancelToken`�
   - `find_ffmpeg()` 优先严格验证 `IMAGEIO_FFMPEG_EXE`（`-version`，5s 超时，无效不静默回退），其次由 `imageio-ffmpeg` 解析包内/Conda/PATH，同一路径传入 `yt-dlp` 的 `ffmpeg_location`。捕获 stderr 固定 UTF-8 + `errors="replace"`。
   - `repair_audio_container()` 与单遍 `extract_audio_single_pass()` 均显式传 `-f mp4 -movflags +faststart`，仅为 `fLaC` 传 `-use_editlist 0`（保留 AAC 编码延迟处理）。
   - `repair_flac_video_container()` 仅对含 `fLaC` 的合并视频执行 `-ignore_editlist 1 -c copy -use_editlist 0 -movflags +faststart+negative_cts_offsets`，恢复隐藏尾包并保持视频帧哈希与 PTS。
+  - `all` 模式搭配 `ConflictPolicy.SKIP` 时，若本地目标视频已存在且非空而音频缺失，直接复用本地视频执行单遍音频提取，不重复触发下载。
   - 后处理失败保留已落盘视频并返回 `TaskStatus.PARTIAL`（退出码 `1`），不再伪装为成功。
 
 ## 命名、冲突与配置（`core/fs.py`、`core/paths.py`、`core/config.py`）
@@ -55,3 +56,4 @@ Core 全部为同步阻塞接口且无全局可变状态，通过 `CancelToken`�
 - `tests/conftest.py` 全局隔离宿主 `APPDATA` / `XDG_*` / `platformdirs` 与代理环境变量。
 - HTTP 与协议单测通过 `httpx.MockTransport` 注入确定响应，避免 monkeypatch 内部实现。
 - `tests/test_media_integration.py`（`uv run pytest -m media`）用内置 FFmpeg 生成 H.264/AAC/FLAC/ALAC/E-AC-3 样本，经本机 loopback 验证真实进程内 `yt-dlp`、单遍无损提取、FLAC 尾包与 AAC 延迟 PCM SHA-256、`proxy=""` 屏蔽环境代理、冲突策略、取消清理与内存 Cookie 作用域隔离。
+- 本地全量门禁与三平台 CI（`.github/workflows/ci.yml`）覆盖 `ruff check`、`ruff format --check`、`mypy --strict`、`scripts/release.py check`、`pytest`（Windows / macOS / Linux × Python 3.11 / 3.13 / 3.14）与覆盖率下限（`--fail-under=70`）。

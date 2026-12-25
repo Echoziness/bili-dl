@@ -6,9 +6,9 @@ bili-dl 自身代码继续使用根目录 [MIT 许可证](../LICENSE)。依赖�
 
 | 组件 | 来源与许可证 | 项目使用方式 |
 | --- | --- | --- |
-| yt-dlp Python 包 | [源码与 PyPI 包：Unlicense](https://github.com/yt-dlp/yt-dlp#licensing) | pip 安装依赖，通过当前 Python 的 `-m yt_dlp` 启动 |
-| imageio-ffmpeg Python 包装层 | [BSD-2-Clause](https://github.com/imageio/imageio-ffmpeg/blob/v0.6.0/LICENSE) | 获取 FFmpeg 程序路径 |
-| FFmpeg 可执行程序 | [取决于实际构建的 LGPL / GPL 条款](https://ffmpeg.org/legal.html) | 作为独立进程，通过命令行参数和媒体文件完成处理 |
+| yt-dlp Python 包 | [源码与 PyPI 包：Unlicense](https://github.com/yt-dlp/yt-dlp#licensing) | pip 安装依赖，在进程内经 `yt_dlp.YoutubeDL` 调用（仅 `media/` 惰性导入） |
+| imageio-ffmpeg Python 包装层 | [BSD-2-Clause](https://github.com/imageio/imageio-ffmpeg/blob/v0.6.0/LICENSE) | 惰性获取 FFmpeg 程序路径（仅 `media/`） |
+| FFmpeg 可执行程序 | [取决于实际构建的 LGPL / GPL 条款](https://ffmpeg.org/legal.html) | 作为独立进程，通过命令行参数和媒体文件完成合并、提取与容器整理 |
 
 imageio-ffmpeg 的 BSD-2-Clause 只描述包装层，不能据此认为其自带 FFmpeg 也是 BSD。2026-10-22 核对的 0.6.0 Windows x64 包内 FFmpeg 7.1 启用 `--enable-gpl --enable-version3`，自身报告 GPLv3 或更高版本。其他平台和未来版本应按实际二进制核对，不根据 Python 包分类推断。
 
@@ -25,4 +25,4 @@ FFmpeg 二进制由 imageio-ffmpeg 的平台 wheel 提供；bili-dl 的 wheel / 
 
 ## 其他 Python 依赖
 
-其余依赖的许可证以各自发行包中的许可证文件和元数据为准，安装时随依赖保留。本页重点记录媒体工具的分层关系，不替代第三方许可证原文。
+除上述媒体工具外，bili-dl 声明的运行期依赖（包括 `click`、`cryptography`、`filelock`、`httpx[socks]`、`platformdirs`、`qrcode`、`questionary`、`rich` 及其传递依赖）均以各自发行包中的许可证文件和元数据为准，安装时随依赖保留。本页重点记录媒体工具的分层关系，不替代第三方许可证原文。

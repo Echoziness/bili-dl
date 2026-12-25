@@ -7,6 +7,79 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-25
+
+### Breaking Changes
+
+- **Clean-break v1.0 architecture**: Rebuilt around a zero-UI, synchronous Python
+  Core SDK (`bili_dl.BiliClient`) with independent CLI (`bili_dl.cli`) and guided
+  TUI (`bili_dl.tui`) frontends. Internal module paths from `0.5.x` were removed.
+- **Canonical CLI command tree**: Replaced legacy manual argv routing with Click
+  subcommands (`download`, `comments`, `auth login|status|logout`,
+  `config init|show|path`, `tui`) while keeping `bili-dl <URL>` and
+  `bili-dl -a/-v/-s <URL>` shortcuts.
+- **Unified `session.json` authentication**: Consolidated `cookies_bilibili.txt`
+  and `auth_state.json` into a single `0600` atomic `session.json` (guarded by
+  `.session.lock`). Browser `.txt` cookie scanning was removed from the CLI/TUI;
+  run `bili-dl auth login` after upgrading (SDK callers retain
+  `Credential.from_netscape()` and `Credential.from_cookies()`).
+- **Versioned grouped `config.toml` (`version = 1`)**: Replaced flat keys with
+  `[paths]`, `[network]`, `[download]`, `[subtitles]`, and `[comments]` sections;
+  use `bili-dl config init` to generate a v1 template.
+- **Safer naming and conflict defaults**: Outputs now default to
+  `{title} [{bvid}]` (with `p{part}` for multi-part videos) and
+  `ConflictPolicy.SKIP` instead of overwriting existing files (pass `--overwrite`
+  or `--conflict rename` to change).
+
+### Added
+
+- Public Python SDK (`BiliClient`, `Credential`, `FileSessionStore`,
+  `MemorySessionStore`, `CancelToken`, immutable progress/stage/warning/artifact
+  events, typed `BiliError` / `ErrorCode`, and `TaskResult` / `BatchResult`).
+- Machine-readable `--json` NDJSON event stream across CLI commands and stable
+  exit codes (`0` success/skip, `1` failed/partial, `2` usage/config error,
+  `3` auth error, `130` cancelled).
+- Multi-part selection (`-p 1-3,5` / `-p all`), quality and codec preferences
+  (`--quality`, `--vcodec`, `--acodec`, `--format`), safe relative filename
+  templates (`--template`), and multi-track subtitle selection (`--sub-lang`,
+  `--all-subs`) plus unified batch support for media, subtitles, and comments.
+- Native HTTP / HTTPS / SOCKS4 / SOCKS5 proxy support via `httpx[socks]` and
+  cross-platform OS directory resolution via `platformdirs`.
+- AST-enforced architecture boundary tests and global host-environment test
+  isolation (`tests/conftest.py`).
+
+### Changed
+
+- Replaced two-phase `yt-dlp` subprocesses with in-process `yt_dlp.YoutubeDL`,
+  in-memory domain-scoped `CookieJar` bridging (no Netscape `.txt` written to
+  disk), same-volume hidden staging directories, and atomic publishing.
+- Collapsed audio extraction + container repair into a single-pass lossless
+  FFmpeg remux (`extract_audio_single_pass`) while preserving Hi-Res FLAC tail
+  recovery, bounded ISO BMFF box parsing (`media/isobmff.py`), and AAC
+  encoder-delay handling.
+- In `all` mode with `skip`, existing non-empty local videos are reused directly
+  to extract missing audio without re-downloading.
+- Replaced full-screen `prompt_toolkit` layout overrides and dual UI stacks with
+  an independent lightweight Rich guided TUI featuring live progress bars and
+  `Ctrl+C` cancellation.
+- Updated `README.md`, `AGENTS.md`, `docs/usage.md`, `docs/development.md`,
+  `docs/troubleshooting.md`, and `docs/third-party.md` for v1.0.
+
+### Fixed
+
+- Added WBI signing to subtitle track discovery (`/x/player/wbi/v2`) while
+  keeping subtitle CDN and `b23.tv` redirect resolution cookie-less.
+- Returned `TaskStatus.PARTIAL` (exit code `1`) instead of success when
+  post-processing fails after video download.
+- Caught `OSError` alongside `TOMLDecodeError` when loading `config.toml`, and
+  expanded `~` and environment variables uniformly across config, CLI, and TUI.
+
+### Removed
+
+- Removed legacy two-phase `yt-dlp` subprocess runner, hand-rolled `urllib`
+  transport, browser `.txt` cookie auto-discovery, and `ui.py` / `terminal.py`
+  full-screen layout patches.
+
 ## [0.5.2] - 2026-11-17
 
 ### Fixed
@@ -749,7 +822,8 @@ the system *larger* without making it *simpler*.
 - `--version` is now exposed as `-V` (capital), since `-v` is taken by
   `--video`. Matches yt-dlp / curl / pip convention.
 
-[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/Echoziness/bili-dl/compare/v0.5.2...v1.0.0
 [0.5.2]: https://github.com/Echoziness/bili-dl/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/Echoziness/bili-dl/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Echoziness/bili-dl/compare/v0.4.9...v0.5.0
