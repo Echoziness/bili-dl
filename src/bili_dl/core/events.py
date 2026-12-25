@@ -1,0 +1,143 @@
+"""Cooperative cancellation and structured lifecycle events.
+
+Frontends (CLI Rich progress, CLI --json, TUI, GUI) subscribe via EventSink
+without Core knowing anything about terminal formatting or UI widgets.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, Optional, TypeAlias
+
+from .errors import CancelledError
+from .models import Artifact
+
+
+class CancelToken:
+    """Thread-safe cooperative cancellation token."""
+
+    def __init__(self) -> None:
+        self._event = threading.Event()
+
+    def cancel(self) -> None:
+        self._event.set()
+
+    @property
+    def is_cancelled(self) -> bool:
+        return self._event.is_set()
+
+    def raise_if_cancelled(self, message: str = "操作已取消") -> None:
+        if self._event.is_set():
+            raise CancelledError(message)
+
+    def wait(self, timeout: float) -> bool:
+        """Sleep up to *timeout* seconds; return True immediately if cancelled."""
+        return self._event.wait(timeout)
+
+
+@dataclass(frozen=True)
+class StageEvent:
+    """High-level lifecycle stage transition (e.g. resolving, downloading, publishing)."""
+
+    task_id: str
+    stage: str
+    detail: str = ""
+
+    @property
+    def kind(self) -> str:
+        return "stage"
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "event": self.kind,
+            "task_id": self.task_id,
+            "stage": self.stage,
+        }
+        if self.detail:
+            payload["detail"] = self.detail
+        return payload
+
+
+@dataclass(frozen=True)
+class ProgressEvent:
+    """Incremental progress update (bytes downloaded, comment pages/records fetched, etc.)."""
+
+    task_id: str
+    label: str
+    completed: int
+    total: Optional[int] = None
+    unit: str = "bytes"
+    speed: Optional[float] = None
+    eta_seconds: Optional[float] = None
+
+    @property
+    def kind(self) -> str:
+        return "progress"
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "event": self.kind,
+            "task_id": self.task_id,
+            "label": self.label,
+            "completed": self.completed,
+            "unit": self.unit,
+        }
+        if self.total is not None:
+            payload["total"] = self.total
+        if self.speed is not None:
+            payload["speed"] = self.speed
+        if self.eta_seconds is not None:
+            payload["eta_seconds"] = self.eta_seconds
+        return payload
+
+
+@dataclass(frozen=True)
+class WarningEvent:
+    """Non-fatal warning emitted while a task is still running."""
+
+    task_id: str
+    code: str
+    message: str
+
+    @property
+    def kind(self) -> str:
+        return "warning"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "event": self.kind,
+            "task_id": self.task_id,
+            "code": self.code,
+            "message": self.message,
+        }
+
+
+@dataclass(frozen=True)
+class ArtifactEvent:
+    """Emitted as soon as an output artifact is published or skipped."""
+
+    task_id: str
+    artifact: Artifact
+
+    @property
+    def kind(self) -> str:
+        return "artifact"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "event": self.kind,
+            "task_id": self.task_id,
+            "artifact": self.artifact.to_dict(),
+        }
+
+
+Event: TypeAlias = StageEvent | ProgressEvent | WarningEvent | ArtifactEvent
+EventSink: TypeAlias = Callable[[Event], None]
+
+
+def emit_event(sink: Optional[EventSink], event: Event) -> None:
+    """Safely deliver an event when a subscriber is attached."""
+    if sink is not None:
+        sink(event)

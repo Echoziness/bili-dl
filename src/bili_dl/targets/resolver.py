@@ -1,0 +1,309 @@
+"""Unified Bilibili target parsing, short-link resolution, and video metadata lookup."""
+
+from __future__ import annotations
+
+import re
+import urllib.parse
+from dataclasses import dataclass
+from enum import StrEnum
+from pathlib import Path
+from typing import Optional
+
+from ..core.errors import (
+    ConfigError,
+    ErrorCode,
+    InvalidReferenceError,
+    PartNotFoundError,
+    TargetError,
+    UnsupportedTargetError,
+)
+from ..core.http import DEFAULT_TIMEOUT, BiliHttpClient, unwrap_api_data
+
+VIDEO_INFO_API = "https://api.bilibili.com/x/web-interface/view"
+
+_BILI_HOSTS = frozenset({"bilibili.com", "www.bilibili.com", "m.bilibili.com"})
+_SHORT_HOSTS = frozenset({"b23.tv", "www.b23.tv"})
+_URL_IN_TEXT = re.compile(r"https?://[^\s<>]+")
+_TRAILING_PUNCT = "，。；！）】),.;!]"
+_BV_RE = re.compile(r"BV[0-9A-Za-z]{10}")
+_AV_RE = re.compile(r"av([0-9]{1,20})", flags=re.IGNORECASE)
+_VIDEO_PATH_RE = re.compile(r"/video/([^/]+)/?")
+_BANGUMI_PATH_RE = re.compile(r"/bangumi/play/((?:ep|ss)[0-9]{1,20})/?", flags=re.IGNORECASE)
+
+
+class TargetKind(StrEnum):
+    VIDEO = "video"
+    BANGUMI = "bangumi"
+
+
+@dataclass(frozen=True)
+class PartSelector:
+    """Selection over 1-indexed video parts (single, comma/range list, or all)."""
+
+    all_parts: bool = False
+    indices: tuple[int, ...] = ()
+
+    @classmethod
+    def single(cls, part: int) -> PartSelector:
+        if type(part) is not int or part < 1:
+            raise InvalidReferenceError("分 P 参数必须是正整数")
+        return cls(all_parts=False, indices=(part,))
+
+    @classmethod
+    def parse(cls, spec: str) -> PartSelector:
+        text = spec.strip().lower()
+        if not text:
+            raise InvalidReferenceError("分 P 选择范围不能为空")
+        if text in {"all", "*"}:
+            return cls(all_parts=True)
+
+        selected: set[int] = set()
+        for token in text.split(","):
+            chunk = token.strip()
+            if not chunk:
+                raise InvalidReferenceError(f"分 P 选择格式无效：{spec}")
+            if "-" in chunk:
+                bounds = chunk.split("-")
+                if len(bounds) != 2 or not all(
+                    item.isascii() and item.isdigit() for item in bounds
+                ):
+                    raise InvalidReferenceError(f"分 P 区间格式无效：{chunk}")
+                start, end = int(bounds[0]), int(bounds[1])
+                if start < 1 or end < start:
+                    raise InvalidReferenceError(f"分 P 区间无效：{chunk}")
+                if end - start > 2000:
+                    raise InvalidReferenceError(f"分 P 区间过大：{chunk}")
+                selected.update(range(start, end + 1))
+            else:
+                if not (chunk.isascii() and chunk.isdigit()):
+                    raise InvalidReferenceError(f"分 P 序号无效：{chunk}")
+                num = int(chunk)
+                if num < 1:
+                    raise InvalidReferenceError("分 P 序号必须是正整数")
+                selected.add(num)
+        return cls(all_parts=False, indices=tuple(sorted(selected)))
+
+    def resolve(self, total_parts: int) -> tuple[int, ...]:
+        if total_parts < 1:
+            raise PartNotFoundError("视频缺少有效分 P 信息")
+        if self.all_parts:
+            return tuple(range(1, total_parts + 1))
+        if not self.indices:
+            return (1,)
+        missing = [idx for idx in self.indices if idx < 1 or idx > total_parts]
+        if missing:
+            raise PartNotFoundError(f"请求的分 P {missing[0]} 不存在（当前视频共 {total_parts} P）")
+        return self.indices
+
+
+@dataclass(frozen=True)
+class ParsedReference:
+    """Normalized Bilibili target reference parsed from URL, share text, or ID."""
+
+    kind: TargetKind
+    canonical_url: str
+    bvid: Optional[str] = None
+    aid: Optional[int] = None
+    bangumi_id: Optional[str] = None
+    default_part: int = 1
+
+
+@dataclass(frozen=True)
+class PageMeta:
+    """Metadata for one part (page) of a regular Bilibili video."""
+
+    part: int
+    cid: int
+    title: str
+    duration_seconds: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class VideoMeta:
+    """Resolved metadata shared across media, subtitle, comment, and archive tasks."""
+
+    aid: int
+    bvid: str
+    title: str
+    owner_name: str
+    pages: tuple[PageMeta, ...]
+    selected_parts: tuple[PageMeta, ...]
+    cover_url: Optional[str] = None
+
+    @property
+    def is_multi_part(self) -> bool:
+        return len(self.pages) > 1
+
+
+def extract_reference_text(raw: str) -> str:
+    """Extract a URL from pasted Bilibili share text, or return the trimmed ID."""
+    text = raw.strip()
+    if not text:
+        raise InvalidReferenceError("视频链接或 BV/AV 号不能为空")
+    match = _URL_IN_TEXT.search(text)
+    if match:
+        return match.group(0).rstrip(_TRAILING_PUNCT)
+    return text
+
+
+def _split_url(value: str) -> urllib.parse.SplitResult:
+    try:
+        parsed = urllib.parse.urlsplit(value)
+        if parsed.username is not None or parsed.password is not None:
+            raise ValueError
+        if parsed.port not in {None, 80, 443}:
+            raise ValueError
+        return parsed
+    except ValueError as exc:
+        raise InvalidReferenceError("视频链接格式异常或包含不允许的认证/端口信息") from exc
+
+
+def _is_short_link(value: str) -> Optional[str]:
+    if "://" not in value:
+        return None
+    parsed = _split_url(value)
+    host = (parsed.hostname or "").lower()
+    if host in _SHORT_HOSTS and parsed.scheme in {"http", "https"} and parsed.path.strip("/"):
+        return urllib.parse.urlunsplit(parsed._replace(scheme="https"))
+    return None
+
+
+def parse_reference(raw: str) -> ParsedReference:
+    """Parse a BV/AV ID, regular video URL, bangumi URL, or share text."""
+    value = extract_reference_text(raw)
+    default_part = 1
+    if "://" in value:
+        parsed = _split_url(value)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme not in {"http", "https"} or host not in _BILI_HOSTS:
+            raise InvalidReferenceError("请提供 B 站视频链接、b23.tv 短链或 BV/AV 号")
+
+        bangumi_match = _BANGUMI_PATH_RE.fullmatch(parsed.path)
+        if bangumi_match:
+            bid = bangumi_match.group(1).lower()
+            return ParsedReference(
+                kind=TargetKind.BANGUMI,
+                canonical_url=f"https://www.bilibili.com/bangumi/play/{bid}",
+                bangumi_id=bid,
+            )
+
+        video_match = _VIDEO_PATH_RE.fullmatch(parsed.path)
+        if not video_match:
+            raise UnsupportedTargetError("暂不支持该 B 站链接类型，请提供普通投稿或番剧播放页链接")
+
+        raw_part = urllib.parse.parse_qs(parsed.query).get("p", ["1"])[0]
+        if not (raw_part.isascii() and raw_part.isdigit()) or int(raw_part) < 1:
+            raise InvalidReferenceError("分 P 参数 p 必须是正整数")
+        default_part = int(raw_part)
+        value = video_match.group(1)
+
+    if _BV_RE.fullmatch(value):
+        suffix = f"?p={default_part}" if default_part > 1 else ""
+        return ParsedReference(
+            kind=TargetKind.VIDEO,
+            canonical_url=f"https://www.bilibili.com/video/{value}{suffix}",
+            bvid=value,
+            default_part=default_part,
+        )
+
+    av_match = _AV_RE.fullmatch(value)
+    if av_match and int(av_match.group(1)) > 0:
+        aid = int(av_match.group(1))
+        suffix = f"?p={default_part}" if default_part > 1 else ""
+        return ParsedReference(
+            kind=TargetKind.VIDEO,
+            canonical_url=f"https://www.bilibili.com/video/av{aid}{suffix}",
+            aid=aid,
+            default_part=default_part,
+        )
+
+    raise InvalidReferenceError("无法识别视频的 BV/AV 号")
+
+
+def resolve_target(http: BiliHttpClient, raw: str) -> ParsedReference:
+    """Resolve optional ``b23.tv`` short links (cookie-less) and parse the target."""
+    extracted = extract_reference_text(raw)
+    short_url = _is_short_link(extracted)
+    if short_url is not None:
+        resolved = http.public().resolve_redirect(short_url, timeout=DEFAULT_TIMEOUT)
+        return parse_reference(resolved)
+    return parse_reference(extracted)
+
+
+def resolve_video_meta(
+    http: BiliHttpClient,
+    raw: str,
+    *,
+    parts: Optional[str | PartSelector] = None,
+) -> VideoMeta:
+    """Resolve full video metadata and selected parts for a regular Bilibili video."""
+    ref = resolve_target(http, raw)
+    if ref.kind != TargetKind.VIDEO:
+        raise UnsupportedTargetError("当前操作仅支持 B 站普通投稿视频（BV/AV）")
+
+    params: dict[str, str] = {}
+    if ref.bvid is not None:
+        params["bvid"] = ref.bvid
+    elif ref.aid is not None:
+        params["aid"] = str(ref.aid)
+    else:
+        raise InvalidReferenceError("无法识别视频标识符")
+
+    payload = http.get_json(VIDEO_INFO_API, params=params, timeout=DEFAULT_TIMEOUT)
+    data = unwrap_api_data(payload, stage="获取视频信息")
+
+    aid = data.get("aid")
+    raw_pages = data.get("pages")
+    if type(aid) is not int or aid <= 0 or not isinstance(raw_pages, list) or not raw_pages:
+        raise TargetError(ErrorCode.VIDEO_META_ERROR, "视频缺少有效的 aid 或分 P 信息")
+
+    bvid = str(data.get("bvid") or f"av{aid}")
+    title = str(data.get("title") or bvid)
+    owner = data.get("owner")
+    owner_name = str(owner.get("name") or "") if isinstance(owner, dict) else ""
+    pic = data.get("pic")
+    cover_url = pic if isinstance(pic, str) and pic.startswith(("http://", "https://")) else None
+
+    pages: list[PageMeta] = []
+    for fallback_index, item in enumerate(raw_pages, 1):
+        if not isinstance(item, dict):
+            raise TargetError(ErrorCode.VIDEO_META_ERROR, "视频分 P 列表格式异常")
+        cid = item.get("cid")
+        if type(cid) is not int or cid <= 0:
+            raise TargetError(ErrorCode.VIDEO_META_ERROR, "视频分 P 缺少有效的 cid")
+        page_num_raw = item.get("page", fallback_index)
+        page_num = (
+            page_num_raw if type(page_num_raw) is int and page_num_raw > 0 else fallback_index
+        )
+        part_title = str(item.get("part") or f"P{page_num}")
+        dur_raw = item.get("duration")
+        duration = dur_raw if type(dur_raw) is int and dur_raw >= 0 else None
+        pages.append(PageMeta(part=page_num, cid=cid, title=part_title, duration_seconds=duration))
+
+    if parts is None:
+        selector = PartSelector.single(ref.default_part)
+    elif isinstance(parts, str):
+        selector = PartSelector.parse(parts)
+    else:
+        selector = parts
+
+    chosen_indices = selector.resolve(len(pages))
+    selected = tuple(pages[idx - 1] for idx in chosen_indices)
+    return VideoMeta(
+        aid=aid,
+        bvid=bvid,
+        title=title,
+        owner_name=owner_name,
+        pages=tuple(pages),
+        selected_parts=selected,
+        cover_url=cover_url,
+    )
+
+
+def read_batch_file(path: Path) -> list[str]:
+    """Read UTF-8 batch targets, skipping blank lines and ``#`` comments."""
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError as exc:
+        raise ConfigError(ErrorCode.CONFIG_IO, f"无法读取批量文件 {path}: {exc}") from exc
+    return [line.strip() for line in lines if line.strip() and not line.strip().startswith("#")]

@@ -27,9 +27,12 @@ classifiers = [
     "Topic :: Utilities",
 ]
 dependencies = [
+    "click>=8.1,<9",
     "cryptography>=45",
     "filelock>=3.16",
+    "httpx[socks]>=0.28,<1",
     "imageio-ffmpeg>=0.6,<0.7",
+    "platformdirs>=4.3,<5",
     "qrcode>=8",
     "questionary>=2.1,<3",
     "rich>=14,<15",
