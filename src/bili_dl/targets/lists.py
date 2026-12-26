@@ -15,6 +15,7 @@ from .resolver import (
     _is_short_link,
     _split_url,
     extract_reference_text,
+    is_short_link,
     parse_batch_text,
     parse_reference,
 )
@@ -152,6 +153,12 @@ def resolve_list_reference(http: BiliHttpClient, raw: str) -> ParsedListReferenc
     return parse_list_reference(extracted)
 
 
+def validate_list_target(raw: str) -> None:
+    """Validate a list reference or ``b23.tv`` short URL without making network requests."""
+    if not is_short_link(raw):
+        parse_list_reference(raw)
+
+
 def classify_input(raw: str) -> Literal["video", "list", "batch", "invalid"]:
     """Classify arbitrary user input into single video, list URL, multi-line batch, or invalid."""
     trimmed = raw.strip()
@@ -164,7 +171,7 @@ def classify_input(raw: str) -> Literal["video", "list", "batch", "invalid"]:
         return "list"
     except BiliError:
         pass
-    if "b23.tv" in trimmed:
+    if is_short_link(trimmed):
         return "video"
     try:
         parse_reference(trimmed)

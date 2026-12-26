@@ -448,3 +448,54 @@ def test_lan_password_sandbox_and_cli_validation(tmp_path: Path) -> None:
     runner = CliRunner()
     assert runner.invoke(cli, ["web", "--host", "0.0.0.0", "--no-open"]).exit_code == 2
     assert runner.invoke(cli, ["web", "--port", "70000", "--no-open"]).exit_code == 2
+
+
+def test_strict_short_link_validation_batch_status_and_prepare_server(tmp_path: Path) -> None:
+    from bili_dl.targets import classify_input, is_short_link
+    from bili_dl.web.app import prepare_web_server
+
+    assert is_short_link("https://b23.tv/abc123") is True
+    assert is_short_link("https://evil.example/?q=b23.tv") is False
+    assert classify_input("https://evil.example/?q=b23.tv") == "invalid"
+
+    assert BatchResult(items=(TaskResult("a", TaskStatus.SKIPPED),)).status is TaskStatus.SKIPPED
+    assert (
+        BatchResult(
+            items=(TaskResult("a", TaskStatus.SUCCEEDED), TaskResult("b", TaskStatus.FAILED))
+        ).status
+        is TaskStatus.PARTIAL
+    )
+    assert (
+        BatchResult(items=(TaskResult("a", TaskStatus.CANCELLED),)).status is TaskStatus.CANCELLED
+    )
+
+    tc, app, _fake, sec = _make_client(tmp_path)
+    with tc:
+        tc.get(f"/?token={sec.policy.launch_token}")
+        assert (
+            tc.post("/api/resolve", json={"target": "https://evil.example/?q=b23.tv"}).status_code
+            == 400
+        )
+        assert (
+            tc.post(
+                "/api/tasks/list", json={"target": "https://evil.example/?q=b23.tv"}
+            ).status_code
+            == 400
+        )
+        # Comment limit is no longer artificially capped at 5000 in Web.
+        res = tc.post(
+            "/api/tasks/run",
+            json={"action": "comments", "target": "BV1ra411d7xU", "limit": 10000},
+        )
+        assert res.status_code == 202
+        _wait_idle(app)
+
+    prepared = prepare_web_server(
+        config=AppConfig(paths=PathsConfig(output_dir=tmp_path, audio_dir=tmp_path)),
+        config_path=tmp_path / "config.toml",
+    )
+    try:
+        assert prepared.port > 0
+        assert prepared.launch_url.startswith(f"http://127.0.0.1:{prepared.port}/?token=")
+    finally:
+        prepared.sock.close()

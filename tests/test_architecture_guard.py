@@ -138,3 +138,96 @@ def test_cli_never_eagerly_imports_web() -> None:
                             top_level_imports.add(f"{prefix}.{alias.name}")
         violations = _matches_any(top_level_imports, frozenset({"bili_dl.web"}))
         assert not violations, f"{py_file.relative_to(SRC_ROOT)} eagerly imports web: {violations}"
+
+
+def test_frontends_consume_sdk_facade_not_low_level_services() -> None:
+    """CLI, TUI, and Web must orchestrate via BiliClient instead of instantiating domain Services."""
+    low_level_services = frozenset(
+        {
+            "AuthService",
+            "MediaService",
+            "SubtitleService",
+            "CoverService",
+            "CommentService",
+            "DigestService",
+            "ListService",
+        }
+    )
+    for pkg in ("cli", "tui", "web"):
+        for py_file in sorted((SRC_ROOT / pkg).rglob("*.py")):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            leaked: list[str] = []
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom):
+                    leaked.extend(
+                        alias.name for alias in node.names if alias.name in low_level_services
+                    )
+            assert not leaked, (
+                f"{py_file.relative_to(SRC_ROOT)} imports low-level Services directly: {leaked}"
+            )
+
+
+def test_no_giant_nested_closure_factories() -> None:
+    """Reject monolithic factory closures (e.g. stuffing dozens of route handlers inside one def)."""
+    max_direct_nested_defs = 4
+    offenders: list[str] = []
+    for py_file in sorted(SRC_ROOT.rglob("*.py")):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                nested = [
+                    child
+                    for child in node.body
+                    if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+                ]
+                if len(nested) > max_direct_nested_defs:
+                    offenders.append(
+                        f"{py_file.relative_to(SRC_ROOT)}:{node.lineno} {node.name} "
+                        f"has {len(nested)} nested defs (max {max_direct_nested_defs})"
+                    )
+    assert not offenders, "Nested closure bloat detected:\n" + "\n".join(offenders)
+
+
+def test_frontends_use_targets_short_link_validators() -> None:
+    """Frontends must delegate short-link checks to targets.*, never hand-roll 'b23.tv' matches."""
+    offenders: list[str] = []
+    for pkg in ("cli", "tui", "web"):
+        for py_file in sorted((SRC_ROOT / pkg).rglob("*.py")):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Compare):
+                    for sub in ast.walk(node):
+                        if (
+                            isinstance(sub, ast.Constant)
+                            and isinstance(sub.value, str)
+                            and "b23.tv" in sub.value
+                        ):
+                            offenders.append(
+                                f"{py_file.relative_to(SRC_ROOT)}:{node.lineno} "
+                                f"hand-rolls short-link check ({sub.value!r})"
+                            )
+    assert not offenders, "Use bili_dl.targets short-link helpers:\n" + "\n".join(offenders)
+
+
+def test_web_avoids_base_http_middleware() -> None:
+    """Web UI uses streaming SSE; keep pure ASGI middleware instead of BaseHTTPMiddleware."""
+    for py_file in sorted((SRC_ROOT / "web").rglob("*.py")):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module == "starlette.middleware.base":
+                raise AssertionError(
+                    f"{py_file.relative_to(SRC_ROOT)} imports BaseHTTPMiddleware; "
+                    "use a pure ASGI middleware to avoid SSE streaming interference"
+                )
+
+
+def test_tui_css_never_overrides_scrollbar_size_on_universal_selector() -> None:
+    """Universal '*' scrollbar-size rules clobber Textual Input/Footer horizontal defaults."""
+    import re
+
+    tcss = (SRC_ROOT / "tui" / "styles.tcss").read_text(encoding="utf-8")
+    for match in re.finditer(r"(?m)^\s*\*\s*\{([^}]*)\}", tcss):
+        assert "scrollbar-size" not in match.group(1), (
+            "Do not set scrollbar-size inside '*' in styles.tcss; "
+            "use Widget { scrollbar-size-vertical: 1; } to preserve Input/Footer horizontal defaults"
+        )

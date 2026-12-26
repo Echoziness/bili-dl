@@ -154,7 +154,7 @@ class CommentService:
             meta["stopped_reason"] = "reply_limit"
         return replies, meta, requests_made, truncated_by_limit, None
 
-    def download(
+    def download(  # noqa: C901 - audited pagination, reply-tree, dedup & staging stream loop
         self,
         http: BiliHttpClient,
         signer: WbiSigner,

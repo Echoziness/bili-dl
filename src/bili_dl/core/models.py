@@ -280,9 +280,21 @@ class BatchResult:
     def ok(self) -> bool:
         return all(item.ok for item in self.items)
 
+    @property
+    def status(self) -> TaskStatus:
+        """Aggregate outcome status for the entire batch run."""
+        if self.cancelled > 0:
+            return TaskStatus.CANCELLED
+        if self.failed > 0 or self.partial > 0:
+            return TaskStatus.PARTIAL if (self.succeeded + self.skipped) > 0 else TaskStatus.FAILED
+        if self.succeeded == 0 and self.skipped > 0:
+            return TaskStatus.SKIPPED
+        return TaskStatus.SUCCEEDED
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "ok": self.ok,
+            "status": str(self.status),
             "counts": {
                 "total": len(self.items),
                 "succeeded": self.succeeded,

@@ -51,6 +51,23 @@ class VideoInspection:
     subtitle_probed: bool = False
     subtitle_warning: Optional[str] = None
 
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "video": self.meta.to_dict(),
+            "subtitles": [
+                {
+                    "part": page.part,
+                    "tracks": [
+                        {"lan": track.lan, "lan_doc": track.lan_doc, "is_ai": track.is_ai}
+                        for track in tracks
+                    ],
+                }
+                for page, tracks in self.subtitles
+            ],
+            "subtitle_probed": self.subtitle_probed,
+            "subtitle_warning": self.subtitle_warning,
+        }
+
 
 class BiliClient:
     """Thread-friendly, zero-UI SDK facade shared by CLI, TUI, GUI, and third-party callers."""

@@ -243,7 +243,7 @@ class AuthService:
             warn(str(exc.code), f"自动续期失败，继续使用当前会话：{exc.message}")
             return fallback_credential
 
-    def _renew_if_due_locked(
+    def _renew_if_due_locked(  # noqa: C901 - audited 4-step atomic cookie-renewal state machine
         self,
         fallback_credential: Credential,
         warn: Callable[[str, str], None],

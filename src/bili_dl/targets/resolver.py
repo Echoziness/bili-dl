@@ -233,6 +233,21 @@ def _is_short_link(value: str) -> Optional[str]:
     return None
 
 
+def is_short_link(raw: str) -> bool:
+    """Return True if *raw* (or share text containing it) is a valid ``b23.tv`` short URL."""
+    extracted = extract_reference_text(raw)
+    try:
+        return _is_short_link(extracted) is not None
+    except InvalidReferenceError:
+        return False
+
+
+def validate_video_target(raw: str) -> None:
+    """Validate a single video reference or ``b23.tv`` short URL without making network requests."""
+    if not is_short_link(raw):
+        parse_reference(raw)
+
+
 def parse_reference(raw: str) -> ParsedReference:
     """Parse a BV/AV ID, regular video URL, bangumi URL, or share text."""
     value = extract_reference_text(raw)

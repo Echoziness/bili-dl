@@ -47,6 +47,15 @@ def _parse_host(host_header: str) -> tuple[str, Optional[int]]:
 
 
 @dataclass(frozen=True)
+class PasswordCheckResult:
+    """Structured outcome of a LAN password verification attempt."""
+
+    ok: bool
+    message: Optional[str] = None
+    rate_limited: bool = False
+
+
+@dataclass(frozen=True)
 class SecurityPolicy:
     """Immutable security rules fixed once at server startup."""
 
@@ -103,21 +112,25 @@ class SecurityManager:
             return None
         return self.issue_session()
 
-    def verify_password(self, candidate: str, client_ip: str) -> tuple[bool, Optional[str]]:
+    def verify_password(self, candidate: str, client_ip: str) -> PasswordCheckResult:
         expected = self.policy.password
         if not expected:
-            return False, "当前服务未启用口令登录"
+            return PasswordCheckResult(ok=False, message="当前服务未启用口令登录")
 
         now = time.monotonic()
         with self._lock:
             attempts, blocked_until = self._failed.get(client_ip, (0, 0.0))
             if now < blocked_until:
-                return False, f"尝试过于频繁，请 {max(1, round(blocked_until - now))} 秒后再试"
+                return PasswordCheckResult(
+                    ok=False,
+                    message=f"尝试过于频繁，请 {max(1, round(blocked_until - now))} 秒后再试",
+                    rate_limited=True,
+                )
 
         if hmac.compare_digest(candidate, expected):
             with self._lock:
                 self._failed.pop(client_ip, None)
-            return True, None
+            return PasswordCheckResult(ok=True)
 
         with self._lock:
             attempts, _ = self._failed.get(client_ip, (0, 0.0))
@@ -128,7 +141,7 @@ class SecurityManager:
                     _MAX_LOCKOUT_SECONDS, _LOCKOUT_BASE_SECONDS * (2 ** min(attempts - 5, 4))
                 )
             self._failed[client_ip] = (attempts, now + delay)
-        return False, "访问口令不正确"
+        return PasswordCheckResult(ok=False, message="访问口令不正确")
 
     def is_authenticated(
         self, *, cookie_sid: Optional[str], token_header: Optional[str] = None

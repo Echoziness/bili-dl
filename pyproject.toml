@@ -103,6 +103,7 @@ select = [
     "B",        # bugbear
     "UP",       # pyupgrade
     "C4",       # comprehensions
+    "C901",     # McCabe complexity guardrail against bloated functions
     "SIM",      # simplify
     "RUF",      # ruff-specific
 ]
@@ -113,6 +114,9 @@ ignore = [
     "SIM102",   # collapsible nested if — kept for readability of two-step logic
     "UP046",    # keep isinstance tuple form for readability
 ]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 18
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S"]  # tests may use asserts/prints

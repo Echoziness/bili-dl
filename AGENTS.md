@@ -7,7 +7,16 @@
 - Python 3.11+、`src/` 布局、hatchling 构建；依赖及工具配置以 `pyproject.toml` 为准，开发环境由 `uv.lock` 复现。
 - **Core / SDK 优先**：`bili_dl.BiliClient`（`client.py`）是统一业务门面，编排 `core/`、`auth/`、`targets/`、`media/`、`content/`。
 - **独立平级前端**：`cli/`（Click + Rich / `--json`）、`tui/`（Textual 全屏响应式工作台）与 `web/`（Starlette + Uvicorn 极薄本地 Web 界面，零前端构建链）均为只消费公开 SDK 接口的薄前端，彼此不耦合；`tui/` 与 `web/` 在 CLI 入口惰性导入，CLI 快捷命令与 SDK 不加载二者。
-- `tests/test_architecture_guard.py` 通过 AST 静态强制守卫：Core/领域层严禁导入 UI/CLI/Web 依赖（`click`/`rich`/`textual`/`prompt_toolkit`/`questionary`/`qrcode`/`starlette`/`uvicorn`/`bili_dl.cli`/`bili_dl.tui`/`bili_dl.web`），`yt_dlp` 与 `imageio_ffmpeg` 仅允许在 `media/` 中惰性导入。
+- `tests/test_architecture_guard.py` 通过 AST 静态强制守卫：Core/领域层严禁导入 UI/CLI/Web 依赖（`click`/`rich`/`textual`/`prompt_toolkit`/`questionary`/`qrcode`/`starlette`/`uvicorn`/`bili_dl.cli`/`bili_dl.tui`/`bili_dl.web`），`yt_dlp` 与 `imageio_ffmpeg` 仅允许在 `media/` 中惰性导入；前端仅能经 `BiliClient` 门面消费业务服务。
+
+## 工程红线与门禁
+
+- **先对齐再动手**：新增子系统、跨层改动或较大重构前，先明确边界、复用点与取舍并对齐方案，不急着堆代码。
+- **Core 唯一事实源**：跨前端（CLI/TUI/Web/未来桌面端）共享的输入校验、短链判定、状态归约、序列化、默认上限与请求派发一律下沉 Core SDK，禁止前端各自复制判断或私定业务上限。
+- **顺应框架原生机制**：Starlette 使用原生 `exception_handlers` 与纯 ASGI 中间件（禁止 `BaseHTTPMiddleware`）；Textual 配色走 `Theme.variables`，样式做精确覆写（禁止 `*` 通配符覆写 `scrollbar-size`，且 Textual 的单边 `margin-*` 会重置四边，组合类必须用原子 `margin`）。不以补丁叠补丁的方式掩盖根因。
+- **扁平、清晰、可审计**：拒绝巨型嵌套闭包工厂、用自然语言/中文错误文案做分支判断、以及运行时 `assert` 替代类型安全构造；错误与限流状态一律用结构化字段/错误码表达。
+- **克制膨胀与即刻清理**：不造平行轮子，改动落地时同步删除被替代的旧代码与冗余辅助函数。
+- **自动化门禁强制生效**：`pyproject.toml` 启用 Ruff `C901`（`max-complexity = 18`），`tests/test_architecture_guard.py` 强制校验分层依赖、前端禁直连底层 `*Service`、单函数嵌套定义上限（`<= 4`）、前端禁写 `"b23.tv"` 字符串比较、`web/` 禁 `BaseHTTPMiddleware` 及 `tui/styles.tcss` 禁 `*` 覆写 `scrollbar-size`。
 
 ## 架构与关键行为
 

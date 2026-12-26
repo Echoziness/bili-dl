@@ -244,18 +244,7 @@ class WebRuntime:
                 if isinstance(tr.get("artifacts"), list):
                     final_artifacts = tr["artifacts"]
             elif isinstance(data, dict) and isinstance(data.get("batch_result"), dict):
-                raw_counts = data["batch_result"].get("counts")
-                counts: dict[str, Any] = raw_counts if isinstance(raw_counts, dict) else {}
-                if counts.get("cancelled", 0) > 0:
-                    status = "cancelled"
-                elif counts.get("failed", 0) > 0 or counts.get("partial", 0) > 0:
-                    status = (
-                        "partial"
-                        if counts.get("succeeded", 0) + counts.get("skipped", 0) > 0
-                        else "failed"
-                    )
-                elif counts.get("succeeded", 0) == 0 and counts.get("skipped", 0) > 0:
-                    status = "skipped"
+                status = str(data["batch_result"].get("status", "succeeded"))
         except CancelledError as exc:
             status, error = "cancelled", exc.to_info().to_dict()
         except BiliError as exc:

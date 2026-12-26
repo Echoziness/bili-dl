@@ -10,7 +10,7 @@ from textual.message import Message
 
 from ..core.errors import BiliError
 from ..core.events import Event
-from ..targets.lists import parse_list_reference
+from ..targets.lists import validate_list_target as _validate_core_list_target
 from ..targets.resolver import PartSelector
 
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]")
@@ -84,10 +84,8 @@ def validate_list_target(value: str) -> Optional[str]:
     trimmed = value.strip()
     if not trimmed:
         return "请输入合集、系列、收藏夹或 UP 主空间链接。"
-    if "b23.tv" in trimmed:
-        return None
     try:
-        parse_list_reference(trimmed)
+        _validate_core_list_target(trimmed)
     except BiliError as exc:
         return exc.message
     return None

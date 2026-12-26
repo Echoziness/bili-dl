@@ -256,7 +256,7 @@ def _extract_single_filepath(info: Any) -> tuple[Path, str, str, Optional[str]]:
     return filepath, title, ext, bvid
 
 
-def download_to_staging(
+def download_to_staging(  # noqa: C901 - audited yt-dlp in-process hook, CDN fallback & staging flow
     url: str,
     *,
     staging_path: Path,

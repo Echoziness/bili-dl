@@ -59,18 +59,21 @@ def test_lan_password_verify_and_backoff_lockout() -> None:
     assert sec.policy.allow_remote_shutdown is False
 
     for _ in range(5):
-        ok, msg = sec.verify_password("bad", "192.168.1.20")
-        assert ok is False
-        assert msg == "访问口令不正确"
+        res = sec.verify_password("bad", "192.168.1.20")
+        assert res.ok is False
+        assert res.rate_limited is False
+        assert res.message == "访问口令不正确"
 
-    ok, msg = sec.verify_password("s3cret-pass", "192.168.1.20")
-    assert ok is False
-    assert msg is not None and "频繁" in msg
+    res = sec.verify_password("s3cret-pass", "192.168.1.20")
+    assert res.ok is False
+    assert res.rate_limited is True
+    assert res.message is not None and "频繁" in res.message
 
     # Different client IP is unaffected and succeeds cleanly.
-    ok, msg = sec.verify_password("s3cret-pass", "192.168.1.21")
-    assert ok is True
-    assert msg is None
+    res = sec.verify_password("s3cret-pass", "192.168.1.21")
+    assert res.ok is True
+    assert res.rate_limited is False
+    assert res.message is None
 
 
 def test_host_header_guards_dns_rebinding() -> None:
