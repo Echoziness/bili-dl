@@ -13,6 +13,7 @@ from textual.message import Message
 from textual.widgets import Button, ProgressBar, RichLog, Static
 
 from ...core.events import (
+    STAGE_LABELS,
     ArtifactEvent,
     Event,
     ProgressEvent,
@@ -28,18 +29,7 @@ from ..runner import (
     sanitize_text,
 )
 
-_STAGE_LABELS: dict[str, str] = {
-    "resolving": "解析目标",
-    "downloading": "下载中",
-    "merging": "合并封装",
-    "postprocessing": "整理容器",
-    "extracting": "无损提取音轨",
-    "publishing": "原子发布",
-    "subtitles": "拉取字幕",
-    "comments": "抓取评论",
-    "fetching_list": "提取列表",
-    "writing": "写入文件",
-}
+_STAGE_LABELS = STAGE_LABELS
 
 
 class TaskDock(Vertical):

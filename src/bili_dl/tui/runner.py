@@ -16,7 +16,13 @@ from ..core.errors import BiliError
 from ..core.events import Event
 from ..core.models import BatchResult, TaskResult
 from ..targets.lists import parse_list_reference
-from ..targets.resolver import PageMeta, PartSelector, VideoMeta, parse_reference
+from ..targets.resolver import (
+    PageMeta,
+    PartSelector,
+    VideoMeta,
+    parse_batch_text,
+    parse_reference,
+)
 
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]")
 _CTRL_CHARS_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
@@ -206,13 +212,7 @@ def validate_non_negative_int(
 
 def parse_batch_lines(text: str) -> list[str]:
     """Extract non-empty, non-comment target lines from pasted batch input."""
-    items: list[str] = []
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        items.append(line)
-    return items
+    return parse_batch_text(text)
 
 
 class SdkEventMessage(Message):

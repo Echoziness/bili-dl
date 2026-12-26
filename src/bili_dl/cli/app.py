@@ -20,6 +20,7 @@ from .commands.digest import digest_cmd
 from .commands.download import download_cmd
 from .commands.info import info_cmd
 from .commands.list_cmd import list_cmd
+from .commands.web import web_cmd
 from .context import CliContext, common_options
 from .presenter import EXIT_CANCELLED, EXIT_FAILED, EXIT_USAGE, exit_code_for_error
 
@@ -81,6 +82,7 @@ class DefaultDownloadGroup(click.Group):
         "\b\n"
         "常用示例：\n"
         "  bili-dl                       打开全屏交互工作台 (TUI)\n"
+        "  bili-dl web                   启动本地图形 Web 界面\n"
         "  bili-dl auth login            扫码登录\n"
         "  bili-dl BV1ra411d7xU          快捷下载（等同 download）\n"
         "  bili-dl -a BV1ra411d7xU       仅提取音频（原流封装不二次转码）\n"
@@ -194,6 +196,7 @@ cli.add_command(info_cmd)
 cli.add_command(cover_cmd)
 cli.add_command(digest_cmd)
 cli.add_command(list_cmd)
+cli.add_command(web_cmd)
 cli.add_command(auth_group)
 cli.add_command(config_group)
 

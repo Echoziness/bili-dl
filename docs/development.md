@@ -6,16 +6,16 @@
 
 | 层 | 包路径 | 职责 |
 | --- | --- | --- |
-| 独立前端层 | `cli/`、`tui/` | Click + Rich 命令行（含 `--json`）与全屏 Textual 交互工作台；彼此平级解耦，只消费公开 SDK |
+| 独立前端层 | `cli/`、`tui/`、`web/` | Click + Rich 命令行（含 `--json`）、全屏 Textual 交互工作台与 Starlette + Uvicorn 本地轻量 Web 界面；彼此平级解耦，只消费公开 SDK |
 | Public SDK 门面 | `__init__.py`、`client.py` | `BiliClient` 统一编排、连接池生命周期与批量调度 |
 | 领域层 | `auth/`、`targets/`、`media/`、`content/` | 认证与续期事务、目标/列表与多 P 解析、进程内媒体引擎、字幕/封面/评论/摘要/批量清单 |
 | 核心基础设施 | `core/` | 类型化异常/事件/模型、`httpx[socks]` 传输、WBI 签名、安全命名与原子 staging、`platformdirs` 路径与分组配置 |
 
 `tests/test_architecture_guard.py` 通过 AST 强制约束：
 
-- `core/`、`auth/`、`targets/`、`media/`、`content/`、`client.py`、`__init__.py` 严禁导入 `click`、`rich`、`textual`、`prompt_toolkit`、`questionary`、`qrcode`、`bili_dl.cli`、`bili_dl.tui`。
+- `core/`、`auth/`、`targets/`、`media/`、`content/`、`client.py`、`__init__.py` 严禁导入 `click`、`rich`、`textual`、`prompt_toolkit`、`questionary`、`qrcode`、`starlette`、`uvicorn`、`bili_dl.cli`、`bili_dl.tui`、`bili_dl.web`。
 - `yt_dlp` 与 `imageio_ffmpeg` 仅允许在 `media/` 中惰性导入，保证纯字幕/评论/认证 SDK 调用无媒体启动开销。
-- `tui/` 严禁导入 `cli/` 内部模块；`core/` 严禁反向依赖上层领域包。
+- `tui/`、`web/` 严禁导入 `cli/` 或彼此内部模块；`cli/` 仅在入口惰性导入 `tui/` 与 `web/`；`core/` 严禁反向依赖上层领域包。
 
 ## 执行模型与事件契约
 

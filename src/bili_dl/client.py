@@ -311,6 +311,22 @@ class BiliClient:
         )
         return payload
 
+    def save_digest_payload(
+        self,
+        payload: dict[str, Any],
+        request: Optional[DigestRequest] = None,
+        *,
+        target: Optional[str] = None,
+        on_event: Optional[EventSink] = None,
+    ) -> TaskResult:
+        """Atomically persist a digest payload returned by :meth:`build_digest`."""
+        req = request or DigestRequest(
+            languages=self.config.subtitles.languages,
+            conflict=self.config.download.conflict,
+            filename_template=self.config.download.filename_template,
+        )
+        return self.digest.publish_payload(payload, req, target=target, on_event=on_event)
+
     def download_digest(
         self,
         target: str,
@@ -345,6 +361,18 @@ class BiliClient:
             http, wbi, target, req, on_event=on_event, cancel=cancel
         )
         return vlist
+
+    def save_list(
+        self,
+        vlist: VideoList,
+        request: Optional[ListRequest] = None,
+        *,
+        target: Optional[str] = None,
+        on_event: Optional[EventSink] = None,
+    ) -> TaskResult:
+        """Atomically persist a :class:`VideoList` returned by :meth:`fetch_list`."""
+        req = request or ListRequest(conflict=self.config.download.conflict)
+        return self.lists.publish_list(vlist, req, target=target, on_event=on_event)
 
     def export_list(
         self,

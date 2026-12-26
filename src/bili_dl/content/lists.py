@@ -599,6 +599,71 @@ class ListService:
             warnings,
         )
 
+    def publish_list(
+        self,
+        vlist: VideoList,
+        request: ListRequest,
+        *,
+        target: Optional[str] = None,
+        warnings: tuple[WarningInfo, ...] = (),
+        on_event: Optional[EventSink] = None,
+        cancel: Optional[CancelToken] = None,
+        task_id: Optional[str] = None,
+    ) -> TaskResult:
+        """Atomically persist an already-fetched :class:`VideoList` as a batch manifest."""
+        tid = task_id or uuid.uuid4().hex[:8]
+        effective_target = target or vlist.source_url
+        try:
+            explicit_file = (
+                expand_path(request.output_file) if request.output_file is not None else None
+            )
+            if explicit_file is not None:
+                desired_path = explicit_file
+                out_dir = desired_path.parent
+            else:
+                out_dir = self.config.resolved_output_dir(request.output_dir)
+                desired_path = out_dir / _default_filename(vlist)
+
+            meta = {
+                "kind": str(vlist.kind),
+                "title": vlist.title,
+                "valid_count": vlist.valid_count,
+                "invalid_count": vlist.invalid_count,
+                "truncated": vlist.truncated,
+            }
+            dest, should_skip = resolve_destination(desired_path, request.conflict)
+            if should_skip:
+                art = Artifact(ArtifactKind.LIST, dest, skipped=True, metadata=meta)
+                emit_event(on_event, ArtifactEvent(task_id=tid, artifact=art))
+                return TaskResult(
+                    effective_target,
+                    TaskStatus.SKIPPED,
+                    artifacts=(art,),
+                    warnings=warnings,
+                )
+
+            content = render_batch_manifest(vlist, note=warnings[0].message if warnings else None)
+            emit_event(on_event, StageEvent(task_id=tid, stage="writing", detail=dest.name))
+            with staging_dir(out_dir) as stage:
+                tmp_path = stage / "list.txt"
+                tmp_path.write_text(content, encoding="utf-8", newline="\n")
+                if cancel is not None:
+                    cancel.raise_if_cancelled()
+                published, skipped = atomic_publish(tmp_path, desired_path, request.conflict)
+
+            art = Artifact(ArtifactKind.LIST, published, skipped=skipped, metadata=meta)
+            emit_event(on_event, ArtifactEvent(task_id=tid, artifact=art))
+            status = TaskStatus.SKIPPED if skipped else TaskStatus.SUCCEEDED
+            return TaskResult(effective_target, status, artifacts=(art,), warnings=warnings)
+        except CancelledError as exc:
+            return TaskResult(
+                effective_target, TaskStatus.CANCELLED, warnings=warnings, error=exc.to_info()
+            )
+        except BiliError as exc:
+            return TaskResult(
+                effective_target, TaskStatus.FAILED, warnings=warnings, error=exc.to_info()
+            )
+
     def export(
         self,
         http: BiliHttpClient,
@@ -630,41 +695,15 @@ class ListService:
             if cancel is not None:
                 cancel.raise_if_cancelled()
 
-            if explicit_file is not None:
-                desired_path = explicit_file
-                out_dir = desired_path.parent
-            else:
-                out_dir = self.config.resolved_output_dir(request.output_dir)
-                desired_path = out_dir / _default_filename(vlist)
-
-            meta = {
-                "kind": str(vlist.kind),
-                "title": vlist.title,
-                "valid_count": vlist.valid_count,
-                "invalid_count": vlist.invalid_count,
-                "truncated": vlist.truncated,
-            }
-            dest, should_skip = resolve_destination(desired_path, request.conflict)
-            if should_skip:
-                art = Artifact(ArtifactKind.LIST, dest, skipped=True, metadata=meta)
-                emit_event(on_event, ArtifactEvent(task_id=task_id, artifact=art))
-                return TaskResult(
-                    target, TaskStatus.SKIPPED, artifacts=(art,), warnings=tuple(warnings)
-                )
-
-            content = render_batch_manifest(vlist, note=warnings[0].message if warnings else None)
-            emit_event(on_event, StageEvent(task_id=task_id, stage="writing", detail=dest.name))
-            with staging_dir(out_dir) as stage:
-                tmp_path = stage / "list.txt"
-                tmp_path.write_text(content, encoding="utf-8", newline="\n")
-                if cancel is not None:
-                    cancel.raise_if_cancelled()
-                published, skipped = atomic_publish(tmp_path, desired_path, request.conflict)
-
-            art = Artifact(ArtifactKind.LIST, published, skipped=skipped, metadata=meta)
-            emit_event(on_event, ArtifactEvent(task_id=task_id, artifact=art))
-            status = TaskStatus.SKIPPED if skipped else TaskStatus.SUCCEEDED
-            return TaskResult(target, status, artifacts=(art,), warnings=tuple(warnings))
+            return self.publish_list(
+                vlist,
+                request,
+                target=target,
+                warnings=tuple(warnings),
+                on_event=on_event,
+                cancel=cancel,
+                task_id=task_id,
+            )
         except CancelledError as exc:
             return TaskResult(
                 target, TaskStatus.CANCELLED, warnings=tuple(warnings), error=exc.to_info()

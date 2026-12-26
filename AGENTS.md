@@ -6,8 +6,8 @@
 
 - Python 3.11+、`src/` 布局、hatchling 构建；依赖及工具配置以 `pyproject.toml` 为准，开发环境由 `uv.lock` 复现。
 - **Core / SDK 优先**：`bili_dl.BiliClient`（`client.py`）是统一业务门面，编排 `core/`、`auth/`、`targets/`、`media/`、`content/`。
-- **独立平级前端**：`cli/`（Click + Rich / `--json`）与 `tui/`（Textual 全屏响应式工作台）均为只消费公开 SDK 接口的薄前端，彼此不耦合；`tui/` 在 CLI 入口惰性导入，CLI 快捷命令与 SDK 不加载 Textual。
-- `tests/test_architecture_guard.py` 通过 AST 静态强制守卫：Core/领域层严禁导入 UI/CLI 依赖（`click`/`rich`/`textual`/`prompt_toolkit`/`questionary`/`qrcode`），`yt_dlp` 与 `imageio_ffmpeg` 仅允许在 `media/` 中惰性导入。
+- **独立平级前端**：`cli/`（Click + Rich / `--json`）、`tui/`（Textual 全屏响应式工作台）与 `web/`（Starlette + Uvicorn 极薄本地 Web 界面，零前端构建链）均为只消费公开 SDK 接口的薄前端，彼此不耦合；`tui/` 与 `web/` 在 CLI 入口惰性导入，CLI 快捷命令与 SDK 不加载二者。
+- `tests/test_architecture_guard.py` 通过 AST 静态强制守卫：Core/领域层严禁导入 UI/CLI/Web 依赖（`click`/`rich`/`textual`/`prompt_toolkit`/`questionary`/`qrcode`/`starlette`/`uvicorn`/`bili_dl.cli`/`bili_dl.tui`/`bili_dl.web`），`yt_dlp` 与 `imageio_ffmpeg` 仅允许在 `media/` 中惰性导入。
 
 ## 架构与关键行为
 
@@ -15,7 +15,7 @@
 
 - Core 全同步、无全局可变状态，通过 `CancelToken`（协作取消）、`EventSink`（`StageEvent`/`ProgressEvent`/`WarningEvent`/`ArtifactEvent`）和类型化 `TaskResult`/`BatchResult`/`BiliError` 与前端解耦，可直接置于异步 TUI/GUI 的工作线程运行。
 - CLI 人类消息发到 stderr，帮助、版本、`config show/path` 和 `--json` NDJSON 事件流发到 stdout；遵循 `--no-color`、`NO_COLOR`、`TERM=dumb`。
-- 规范子命令树：`download` / `comments` / `info` / `cover` / `digest` / `list` / `auth (login|status|logout)` / `config (init|show|path)` / `tui`；同时通过 `DefaultDownloadGroup` 支持 `bili-dl <URL>` / `bili-dl -a/-v/-s <URL>` 快捷直达。无参数且 stdin 为 TTY 时打开全屏 Textual 交互工作台，不预先探测网络、登录或媒体工具；非 TTY 或 `TERM=dumb` 直接报用法错误（退出码 `2`）。
+- 规范子命令树：`download` / `comments` / `info` / `cover` / `digest` / `list` / `web` / `auth (login|status|logout)` / `config (init|show|path)` / `tui`；同时通过 `DefaultDownloadGroup` 支持 `bili-dl <URL>` / `bili-dl -a/-v/-s <URL>` 快捷直达。无参数且 stdin 为 TTY 时打开全屏 Textual 交互工作台，不预先探测网络、登录或媒体工具；非 TTY 或 `TERM=dumb` 直接报用法错误（退出码 `2`）。
 - 退出码契约：`0` 成功/跳过、`1` 失败或 `PARTIAL` 部分完成、`2` 参数/配置错误、`3` 未登录或会话失效、`130` 取消。
 
 ### 媒体与文件

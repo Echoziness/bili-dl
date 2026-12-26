@@ -421,10 +421,19 @@ def resolve_video_meta(
     )
 
 
+def parse_batch_text(text: str) -> list[str]:
+    """Extract non-empty, non-comment targets from multi-line batch text."""
+    return [
+        line.strip()
+        for line in text.splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+
+
 def read_batch_file(path: Path) -> list[str]:
     """Read UTF-8 batch targets, skipping blank lines and ``#`` comments."""
     try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        raw = path.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
         raise ConfigError(ErrorCode.CONFIG_IO, f"无法读取批量文件 {path}: {exc}") from exc
-    return [line.strip() for line in lines if line.strip() and not line.strip().startswith("#")]
+    return parse_batch_text(raw)

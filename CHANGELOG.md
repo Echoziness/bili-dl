@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-26
+
+### Added
+
+- **Minimal local Web UI (`bili-dl web`)** (`web/app.py`, `web/runtime.py`, `web/security.py`, `web/static/`, `cli/commands/web.py`):
+  - Added a product-focused, thin local Web UI backed by Starlette + Uvicorn (pure Python, zero extra transitive dependencies beyond existing `anyio` / `h11` / `click`) and zero-build native HTML/CSS/ES Modules (~30 KB compressed in wheel, offline with zero CDN calls).
+  - Features a centered single-input canvas that auto-detects single videos (revealing HD 16:9 cover art, multi-part chips, subtitle availability, and one-click **Video / Audio / Text & AI Digest** cards), collection/favorite/UP space lists, and multi-line batch pastes; includes inline AI digest preview with one-click copy and cached save (no duplicate Bilibili fetches), vector SVG QR login, SSE live progress/cancel, light/dark/system themes, and progressive `<dialog>` sheets for batch manifests, account, and preferences.
+  - Hardened security defaults: binds to `127.0.0.1` on an ephemeral port with launch-token → `HttpOnly; SameSite=Strict` session exchange, Host DNS-rebinding checks, same-origin CSRF guards, strict CSP (`script-src 'self'`, zero raw HTML injection), and mandatory password + read-only output directory sandboxing when explicitly listening on non-loopback LAN interfaces (`--host 0.0.0.0`).
+- **Cross-frontend Core reuse** (`targets/resolver.py`, `core/events.py`, `content/digest.py`, `content/lists.py`, `client.py`):
+  - Extracted shared `parse_batch_text()`, canonical `STAGE_LABELS`, `DigestService.publish_payload()`, `ListService.publish_list()`, `BiliClient.save_digest_payload()`, and `BiliClient.save_list()` so CLI, TUI, and Web frontends share identical parsing, stage display, and atomic save semantics.
+  - Extended `tests/test_architecture_guard.py` to enforce isolation of `bili_dl.web`, `starlette`, and `uvicorn` from Core/SDK layers and lazy loading from `cli/`.
+
 ## [1.3.5] - 2026-12-26
 
 ### Added
@@ -994,7 +1006,8 @@ the system *larger* without making it *simpler*.
 - `--version` is now exposed as `-V` (capital), since `-v` is taken by
   `--video`. Matches yt-dlp / curl / pip convention.
 
-[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.3.5...HEAD
+[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/Echoziness/bili-dl/compare/v1.3.5...v1.4.0
 [1.3.5]: https://github.com/Echoziness/bili-dl/compare/v1.3.0...v1.3.5
 [1.3.0]: https://github.com/Echoziness/bili-dl/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/Echoziness/bili-dl/compare/v1.2.0...v1.2.1

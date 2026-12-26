@@ -35,6 +35,7 @@ from .core import (
     DEFAULT_LIST_MAX_ITEMS,
     DEFAULT_REPLY_LIMIT,
     MAX_LIST_LIMIT,
+    STAGE_LABELS,
     AppConfig,
     Artifact,
     ArtifactEvent,
@@ -106,10 +107,11 @@ from .targets import (
     TargetKind,
     VideoMeta,
     VideoStats,
+    parse_batch_text,
     parse_list_reference,
 )
 
-__version__ = "1.3.5"
+__version__ = "1.4.0"
 
 __all__ = [
     "COMMENT_DEPTH_PRESETS",
@@ -117,6 +119,7 @@ __all__ = [
     "DEFAULT_REPLY_LIMIT",
     "DIGEST_SCHEMA_VERSION",
     "MAX_LIST_LIMIT",
+    "STAGE_LABELS",
     "AppConfig",
     "Artifact",
     "ArtifactEvent",
@@ -203,6 +206,7 @@ __all__ = [
     "__version__",
     "format_digest",
     "load_config",
+    "parse_batch_text",
     "parse_list_reference",
     "render_batch_manifest",
     "render_digest_markdown",

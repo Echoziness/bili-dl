@@ -12,7 +12,7 @@
 
 <p>
   <strong>面向人与 AI Agent 的跨平台 B 站内容工具箱</strong><br>
-  视频、音频、字幕、封面、评论与 AI 摘要文档 · 全屏交互界面 + 命令行 + Python SDK · 内置 FFmpeg 免配置
+  视频、音频、字幕、封面、评论与 AI 摘要文档 · 本地网页端 + 全屏终端界面 + 命令行 + Python SDK · 内置 FFmpeg 免配置
 </p>
 
 [![PyPI](https://img.shields.io/pypi/v/bili-dl?style=flat-square&logo=pypi&logoColor=white&color=00a1d6)](https://pypi.org/project/bili-dl/)
@@ -57,7 +57,8 @@ pip install bili-dl
 支持直接传入任意 B 站链接、BV / AV 号、`b23.tv` 短链或手机端分享文本：
 
 ```bash
-bili-dl                                           # 打开全屏交互界面（下载 / 评论 / 批量 / 工具 / 账号 / 设置）
+bili-dl                                           # 打开全屏终端交互界面
+bili-dl web                                       # 启动本地轻量网页界面（贴链接自动识别，视/音/文一键获取）
 bili-dl BV1ra411d7xU                              # 下载视频 + 独立音频（自动写入标题、UP 主、简介与封面图）
 bili-dl -a BV1ra411d7xU                           # 仅提取音频（直接保留原流，不二次转码）
 bili-dl -s --all-subs BV1ra411d7xU                # 导出全部可用字幕（通用 SRT 格式）
@@ -70,7 +71,8 @@ bili-dl comments BV1ra411d7xU --with-replies      # 导出主评论与完整楼�
 `bili-dl` 把同一个核心能力同时提供给**日常使用者**、**AI Agent / 自动化脚本**和 **Python 开发者**：
 
 ### 给人用：直观、省心、开箱整齐
-- **全屏交互界面**：直接运行 `bili-dl` 即可在终端里完成预览分 P、探查字幕、下载、批量导入与失败重试、保存封面、导出摘要和扫码登录，自带暗色 / 灰调 / 亮色 / 透明 4 套主题。
+- **本地轻量网页端（`bili-dl web`）**：打开浏览器即用，粘贴链接自动识别高清封面与字幕，直接按「视频 / 音频 / 文字与 AI 摘要」一键获取，支持大号二维码扫码、合集/收藏夹清单提取与批量队列、自动跟随系统亮/暗外观，也支持设置口令在局域网手机浏览器使用。
+- **全屏终端交互界面（`bili-dl`）**：不离开终端也能预览分 P、探查字幕、下载、批量导入与失败重试、保存封面、导出摘要和扫码登录，自带暗色 / 灰调 / 亮色 / 透明 4 套主题。
 - **即下即用、自带封面与信息**：下载的视频和音频默认自动写入标题、UP 主、简介与高清封面图，拖进播放器或媒体库直接整齐展示（如需关闭可加 `--no-metadata`）。
 - **省心防误操作**：扫码登录后自动按需续期，不需要手动导出浏览器 Cookie；默认跳过已存在文件，避免反复下载或覆盖旧文件。
 
@@ -165,7 +167,7 @@ with BiliClient(credential=cred, proxy="socks5://127.0.0.1:1080") as client:
 
 | 场景 | 命令 |
 | --- | --- |
-| 打开全屏交互界面 | `bili-dl`（或 `bili-dl tui`） |
+| 打开全屏终端界面 / 本地网页界面 | `bili-dl`（或 `bili-dl tui`）/ `bili-dl web` |
 | 快捷下载（视频 + 独立音频） | `bili-dl URL`（等同 `bili-dl download URL`） |
 | 仅视频 / 仅音频 / 仅字幕 | `bili-dl -v URL` / `bili-dl -a URL` / `bili-dl -s URL` |
 | 多 P 与画质 / 编码偏好 | `bili-dl download URL -p 1-3 --quality 1080p --vcodec hevc` |

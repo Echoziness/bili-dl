@@ -136,6 +136,24 @@ class ArtifactEvent:
 Event: TypeAlias = StageEvent | ProgressEvent | WarningEvent | ArtifactEvent
 EventSink: TypeAlias = Callable[[Event], None]
 
+# Canonical human-readable stage labels shared across CLI, TUI, and Web frontends.
+STAGE_LABELS: dict[str, str] = {
+    "starting": "准备中",
+    "resolving": "解析目标",
+    "downloading": "下载中",
+    "merging": "合并封装",
+    "postprocessing": "整理容器",
+    "extracting": "提取原流音轨",
+    "extracting_audio": "提取原流音轨",
+    "subtitles": "拉取字幕",
+    "comments": "抓取评论",
+    "replies": "拉取楼中楼",
+    "fetching_list": "提取列表",
+    "writing": "写入文件",
+    "publishing": "原子发布",
+    "done": "已完成",
+}
+
 
 def emit_event(sink: Optional[EventSink], event: Event) -> None:
     """Safely deliver an event when a subscriber is attached."""

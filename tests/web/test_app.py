@@ -1,0 +1,420 @@
+"""End-to-end ASGI tests for the thin Starlette Web UI, SSE stream, and CLI entrypoint."""
+
+from __future__ import annotations
+
+import threading
+import time
+from pathlib import Path
+from typing import Any, Optional
+
+from click.testing import CliRunner
+from starlette.testclient import TestClient
+
+from bili_dl.auth.qr import QrSession
+from bili_dl.auth.service import AuthStatus, LoginResult
+from bili_dl.cli.app import cli
+from bili_dl.content.lists import ListItem, VideoList
+from bili_dl.content.subtitles import SubtitleTrack
+from bili_dl.core.config import AppConfig, PathsConfig
+from bili_dl.core.events import CancelToken, EventSink, ProgressEvent, StageEvent
+from bili_dl.core.http import BiliHttpClient
+from bili_dl.core.models import (
+    Artifact,
+    ArtifactKind,
+    BatchResult,
+    DigestRequest,
+    ListKind,
+    TaskResult,
+    TaskStatus,
+)
+from bili_dl.targets.resolver import PageMeta, VideoMeta, VideoStats, parse_batch_text
+from bili_dl.web.app import create_app
+from bili_dl.web.runtime import render_qr_svg_data_uri
+from bili_dl.web.security import MAX_JSON_BODY_BYTES, SecurityManager
+
+
+class _FakeClient:
+    def __init__(
+        self,
+        *,
+        out_dir: Path,
+        block_event: Optional[threading.Event] = None,
+        qr_gate: Optional[threading.Event] = None,
+    ) -> None:
+        self.out_dir = out_dir
+        self.block_event = block_event
+        self.qr_gate = qr_gate
+        self.build_digest_calls = 0
+        self.saved_digest_calls = 0
+        self.saved_list_calls = 0
+        self.batch_targets: list[str] = []
+
+    def __enter__(self) -> _FakeClient:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return
+
+    def auth_status(self) -> AuthStatus:
+        return AuthStatus(
+            logged_in=True, online_verified=True, uname="tester", auto_renewal_enabled=True
+        )
+
+    def logout(self) -> None:
+        return
+
+    def login_qr(
+        self, *, on_session: Any, on_scanned: Any = None, cancel: Optional[CancelToken] = None
+    ) -> LoginResult:
+        sess = QrSession(
+            url="https://passport.bilibili.com/h5-app/passport/login/scan?qrcode_key=abc",
+            key="abc",
+            http=BiliHttpClient(),
+        )
+        try:
+            on_session(sess)
+            if self.qr_gate is not None:
+                self.qr_gate.wait(timeout=2.0)
+            if cancel is not None:
+                cancel.raise_if_cancelled("登录已取消")
+            if on_scanned is not None:
+                on_scanned()
+            return LoginResult(uname="qr_user", auto_renewal_enabled=True)
+        finally:
+            sess.close()
+
+    def resolve_video(self, target: str, *, parts: Optional[str] = None) -> VideoMeta:
+        p1 = PageMeta(part=1, cid=101, title="P1", duration_seconds=241)
+        p2 = PageMeta(part=2, cid=102, title="P2", duration_seconds=120)
+        return VideoMeta(
+            aid=12345,
+            bvid="BV1ra411d7xU",
+            title="Test Video",
+            owner_name="UP",
+            pages=(p1, p2),
+            selected_parts=(p1,),
+            cover_url="https://i0.hdslb.com/bfs/archive/test.jpg",
+            duration_seconds=241,
+            stats=VideoStats(view=1000, like=100),
+        )
+
+    def list_subtitles(
+        self, target: str, *, parts: Optional[str] = None
+    ) -> list[tuple[PageMeta, tuple[SubtitleTrack, ...]]]:
+        p1 = PageMeta(part=1, cid=101, title="P1", duration_seconds=241)
+        return [(p1, (SubtitleTrack(lan="ai-zh", lan_doc="中文", url="https://sub", is_ai=True),))]
+
+    def build_digest(
+        self,
+        target: str,
+        request: Optional[DigestRequest] = None,
+        *,
+        on_event: Optional[EventSink] = None,
+        cancel: Optional[CancelToken] = None,
+    ) -> dict[str, Any]:
+        self.build_digest_calls += 1
+        if on_event:
+            on_event(StageEvent(task_id="d1", stage="resolving", detail=target))
+        return {
+            "schema_version": 1,
+            "video": {
+                "bvid": "BV1ra411d7xU",
+                "aid": 12345,
+                "url": "https://www.bilibili.com/video/BV1ra411d7xU",
+                "title": "Test Video",
+                "owner": {"name": "UP"},
+                "parts": [{"part": 1, "cid": 101, "title": "P1"}],
+            },
+            "subtitles": {
+                "status": "ok",
+                "tracks": [{"part": 1, "lan": "ai-zh", "is_ai": True, "lines": ["00:01 hi"]}],
+            },
+            "comments": {
+                "status": "ok",
+                "depth": "standard",
+                "sort": "hot",
+                "fetched": 1,
+                "items": [],
+            },
+        }
+
+    def save_digest_payload(
+        self,
+        payload: dict[str, Any],
+        request: Optional[DigestRequest] = None,
+        *,
+        target: Optional[str] = None,
+        on_event: Optional[EventSink] = None,
+    ) -> TaskResult:
+        self.saved_digest_calls += 1
+        dest = self.out_dir / "Test Video [BV1ra411d7xU].md"
+        dest.write_text("# Test Video\n", encoding="utf-8")
+        return TaskResult(
+            target=target or "BV1ra411d7xU",
+            status=TaskStatus.SUCCEEDED,
+            artifacts=(Artifact(ArtifactKind.DIGEST, dest),),
+        )
+
+    def download_media(
+        self,
+        target: str,
+        request: Any = None,
+        *,
+        on_event: Optional[EventSink] = None,
+        cancel: Optional[CancelToken] = None,
+    ) -> TaskResult:
+        if on_event:
+            on_event(StageEvent(task_id="m1", stage="downloading", detail=target))
+            on_event(ProgressEvent(task_id="m1", label="video", completed=50, total=100))
+        if self.block_event is not None:
+            while not self.block_event.is_set():
+                if cancel is not None and cancel.is_cancelled:
+                    cancel.raise_if_cancelled()
+                time.sleep(0.01)
+        return TaskResult(
+            target=target,
+            status=TaskStatus.SUCCEEDED,
+            artifacts=(Artifact(ArtifactKind.VIDEO, self.out_dir / "v.mp4"),),
+        )
+
+    def fetch_list(
+        self,
+        target: str,
+        request: Any = None,
+        *,
+        on_event: Optional[EventSink] = None,
+        cancel: Optional[CancelToken] = None,
+    ) -> VideoList:
+        return VideoList(
+            kind=ListKind.SPACE,
+            source_url=target,
+            title="UP 主投稿",
+            owner_name="UP",
+            items=(ListItem(bvid="BV1ra411d7xU", title="Test Video", duration_seconds=241),),
+        )
+
+    def save_list(
+        self,
+        vlist: VideoList,
+        request: Any = None,
+        *,
+        target: Optional[str] = None,
+        on_event: Optional[EventSink] = None,
+    ) -> TaskResult:
+        self.saved_list_calls += 1
+        dest = self.out_dir / "list.txt"
+        dest.write_text("BV1ra411d7xU\n", encoding="utf-8")
+        return TaskResult(
+            target=target or vlist.source_url,
+            status=TaskStatus.SUCCEEDED,
+            artifacts=(Artifact(ArtifactKind.LIST, dest),),
+        )
+
+    def download_batch(
+        self,
+        targets: list[str],
+        *,
+        on_event: Optional[EventSink] = None,
+        cancel: Optional[CancelToken] = None,
+        **kwargs: Any,
+    ) -> BatchResult:
+        self.batch_targets = list(targets)
+        return BatchResult(
+            items=tuple(TaskResult(target=t, status=TaskStatus.SUCCEEDED) for t in targets)
+        )
+
+
+def _make_client(
+    tmp_path: Path,
+    *,
+    host: str = "127.0.0.1",
+    password: Optional[str] = None,
+    block_event: Optional[threading.Event] = None,
+    qr_gate: Optional[threading.Event] = None,
+) -> tuple[TestClient, Any, _FakeClient, SecurityManager]:
+    cfg = AppConfig(paths=PathsConfig(output_dir=tmp_path, audio_dir=tmp_path))
+    sec = SecurityManager.for_bind(host, password=password)
+    fake = _FakeClient(out_dir=tmp_path, block_event=block_event, qr_gate=qr_gate)
+    app = create_app(
+        config=cfg,
+        config_path=tmp_path / "config.toml",
+        proxy="",
+        security=sec,
+        client_factory=lambda: fake,  # type: ignore[arg-type,return-value]
+    )
+    tc = TestClient(app, base_url="http://127.0.0.1")
+    return tc, app, fake, sec
+
+
+def _wait_idle(app: Any, timeout: float = 2.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if app.state.runtime.snapshot()["active_task"] is None:
+            return
+        time.sleep(0.01)
+    raise AssertionError("Background task did not complete in time")
+
+
+def test_parse_batch_text_shared_helper() -> None:
+    assert parse_batch_text("# comment\n\n  BV1ra411d7xU  \n# skip\nav170001\n") == [
+        "BV1ra411d7xU",
+        "av170001",
+    ]
+
+
+def test_render_qr_svg_data_uri() -> None:
+    uri = render_qr_svg_data_uri("https://passport.bilibili.com/test")
+    assert uri.startswith("data:image/svg+xml;base64,")
+    assert len(uri) > 100
+
+
+def test_auth_csrf_host_static_and_csp_guards(tmp_path: Path) -> None:
+    tc, _app, _fake, sec = _make_client(tmp_path)
+    with tc:
+        assert tc.get("/api/state").status_code == 401
+
+        # Token exchange sets HttpOnly cookie and strips query token via 302.
+        redir = tc.get(f"/?token={sec.policy.launch_token}", follow_redirects=False)
+        assert redir.status_code == 302
+        assert redir.headers["location"] == "/"
+        assert "httponly" in redir.headers["set-cookie"].lower()
+
+        st = tc.get("/api/state")
+        assert st.status_code == 200
+        assert "downloading" in st.json()["stage_labels"]
+
+        # CSRF & DNS rebinding & payload limit guards.
+        assert (
+            tc.post(
+                "/api/tasks/cancel", json={}, headers={"Origin": "https://evil.example"}
+            ).status_code
+            == 403
+        )
+        assert tc.get("/api/state", headers={"Host": "evil.example"}).status_code == 403
+        assert (
+            tc.post(
+                "/api/resolve",
+                content=b"x" * (MAX_JSON_BODY_BYTES + 16),
+                headers={"Content-Type": "application/json"},
+            ).status_code
+            == 400
+        )
+        assert (
+            tc.post(
+                "/api/resolve", content=b"raw", headers={"Content-Type": "text/plain"}
+            ).status_code
+            == 400
+        )
+
+        # Static assets served with strict CSP and zero unsafe DOM sinks.
+        for path in ("/", "/static/style.css", "/static/api.js", "/static/app.js"):
+            r = tc.get(path)
+            assert r.status_code == 200
+            assert "script-src 'self'" in r.headers["content-security-policy"]
+            if path.endswith(".js") or path == "/":
+                assert ".innerHTML" not in r.text
+                assert ".outerHTML" not in r.text
+                assert "insertAdjacentHTML" not in r.text
+
+
+def test_resolve_digest_cache_list_and_unified_batch_run(tmp_path: Path) -> None:
+    tc, app, fake, sec = _make_client(tmp_path)
+    with tc:
+        tc.get(f"/?token={sec.policy.launch_token}")
+
+        assert tc.get("/api/auth/status").json()["auth"]["uname"] == "tester"
+        res = tc.post("/api/resolve", json={"target": "BV1ra411d7xU"})
+        assert res.status_code == 200
+        assert res.json()["video"]["bvid"] == "BV1ra411d7xU"
+        assert res.json()["subtitles"][0]["tracks"][0]["lan"] == "ai-zh"
+
+        # Digest preview + cached save must invoke build_digest only once.
+        assert tc.post("/api/digest/preview", json={"target": "BV1ra411d7xU"}).status_code == 202
+        _wait_idle(app)
+        cache_id = app.state.runtime._digest_cache.cache_id
+        save = tc.post("/api/digest/save", json={"cache_id": cache_id})
+        assert save.status_code == 200
+        assert fake.build_digest_calls == 1
+        assert fake.saved_digest_calls == 1
+
+        # List extract + cached save.
+        assert (
+            tc.post(
+                "/api/tasks/list",
+                json={"target": "https://space.bilibili.com/14710405/video", "max_items": 30},
+            ).status_code
+            == 202
+        )
+        _wait_idle(app)
+        list_id = app.state.runtime._list_cache.cache_id
+        assert tc.post("/api/tasks/list/save", json={"cache_id": list_id}).status_code == 200
+        assert fake.saved_list_calls == 1
+
+        # Unified /api/tasks/run handles both batch text (ignoring # comments) and single target.
+        assert (
+            tc.post(
+                "/api/tasks/run",
+                json={"action": "media", "mode": "audio", "text": "# head\nBV1ra411d7xU\n"},
+            ).status_code
+            == 202
+        )
+        _wait_idle(app)
+        assert fake.batch_targets == ["BV1ra411d7xU"]
+
+
+def test_single_task_busy_conflict_cancel_and_qr(tmp_path: Path) -> None:
+    gate = threading.Event()
+    qr_gate = threading.Event()
+    tc, app, _fake, sec = _make_client(tmp_path, block_event=gate, qr_gate=qr_gate)
+    with tc:
+        tc.get(f"/?token={sec.policy.launch_token}")
+
+        assert (
+            tc.post(
+                "/api/tasks/run", json={"action": "media", "target": "BV1ra411d7xU"}
+            ).status_code
+            == 202
+        )
+        busy = tc.post("/api/tasks/run", json={"action": "cover", "target": "BV1ra411d7xU"})
+        assert busy.status_code == 409
+        assert tc.post("/api/tasks/cancel", json={}).json()["cancelled"] is True
+        _wait_idle(app)
+        gate.set()
+
+        # QR login transitions to ready (with SVG) then succeeded.
+        assert tc.post("/api/auth/qr/start", json={}).status_code == 202
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            qr = app.state.runtime.snapshot()["qr"]
+            if qr.get("status") == "ready":
+                assert qr["qr_svg"].startswith("data:image/svg+xml;base64,")
+                qr_gate.set()
+            if qr.get("status") == "succeeded":
+                assert qr["login"]["uname"] == "qr_user"
+                break
+            time.sleep(0.01)
+        assert app.state.runtime.snapshot()["qr"]["status"] == "succeeded"
+
+
+def test_lan_password_sandbox_and_cli_validation(tmp_path: Path) -> None:
+    tc, _app, _fake, _sec = _make_client(tmp_path, host="0.0.0.0", password="lan-password")
+    with tc:
+        assert tc.get("/api/state").status_code == 401
+        assert tc.post("/api/session", json={"password": "wrong"}).status_code == 401
+        assert tc.post("/api/session", json={"password": "lan-password"}).status_code == 200
+        assert tc.post("/api/shutdown", json={}).status_code == 403
+
+        escape = tc.post(
+            "/api/tasks/run",
+            json={
+                "action": "cover",
+                "target": "BV1ra411d7xU",
+                "output_dir": str(tmp_path / "other"),
+            },
+        )
+        assert escape.status_code == 400
+        assert "局域网模式已锁定" in escape.json()["error"]["message"]
+
+    runner = CliRunner()
+    assert runner.invoke(cli, ["web", "--host", "0.0.0.0", "--no-open"]).exit_code == 2
+    assert runner.invoke(cli, ["web", "--port", "70000", "--no-open"]).exit_code == 2

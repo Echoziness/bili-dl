@@ -8,6 +8,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Optional
 
 from ..core.config import AppConfig
@@ -718,6 +719,122 @@ class DigestService:
         }
         return payload, tuple(warnings)
 
+    def _resolve_dest(
+        self,
+        request: DigestRequest,
+        *,
+        title: str,
+        bvid: str,
+        aid: int,
+        owner: str,
+    ) -> tuple[Path, str]:
+        output_dir = self.config.resolved_output_dir(request.output_dir)
+        base_template = (
+            request.filename_template
+            or self.config.download.filename_template
+            or DEFAULT_SINGLE_TEMPLATE
+        )
+        if request.output_format == DigestFormat.JSON:
+            template = (
+                base_template if base_template.endswith(".digest") else f"{base_template}.digest"
+            )
+            ext = "json"
+        else:
+            template = base_template
+            ext = "md"
+        variables: dict[str, str | int] = {
+            "title": title,
+            "bvid": bvid,
+            "aid": aid,
+            "owner": owner,
+        }
+        dest = render_output_path(
+            output_dir,
+            template,
+            variables,
+            extension=ext,
+            fallback_stem="digest",
+        )
+        return dest, ext
+
+    def publish_payload(
+        self,
+        payload: dict[str, Any],
+        request: DigestRequest,
+        *,
+        target: Optional[str] = None,
+        warnings: tuple[WarningInfo, ...] = (),
+        on_event: Optional[EventSink] = None,
+        task_id: Optional[str] = None,
+    ) -> TaskResult:
+        """Atomically persist an already-built digest payload to disk."""
+        tid = task_id or uuid.uuid4().hex[:8]
+        raw_video = payload.get("video")
+        video: dict[str, Any] = raw_video if isinstance(raw_video, dict) else {}
+        raw_owner = video.get("owner")
+        owner: dict[str, Any] = raw_owner if isinstance(raw_owner, dict) else {}
+        bvid = str(video.get("bvid") or "")
+        effective_target = target or bvid or "digest"
+        try:
+            self._validate_request(request)
+            output_dir = self.config.resolved_output_dir(request.output_dir)
+            policy = request.conflict
+            dest, ext = self._resolve_dest(
+                request,
+                title=str(video.get("title") or bvid or "digest"),
+                bvid=bvid,
+                aid=video["aid"] if type(video.get("aid")) is int else 0,
+                owner=str(owner.get("name") or ""),
+            )
+            resolved, should_skip = resolve_destination(dest, policy)
+            if should_skip and policy == ConflictPolicy.SKIP:
+                art = Artifact(ArtifactKind.DIGEST, resolved, skipped=True)
+                emit_event(on_event, ArtifactEvent(task_id=tid, artifact=art))
+                return TaskResult(
+                    target=effective_target,
+                    status=TaskStatus.SKIPPED,
+                    artifacts=(art,),
+                    warnings=warnings,
+                )
+
+            emit_event(on_event, StageEvent(task_id=tid, stage="publishing", detail=dest.name))
+            with staging_dir(output_dir) as stage:
+                staged_file = stage / f"digest.{ext}"
+                with staged_file.open("w", encoding="utf-8", newline="\n") as handle:
+                    handle.write(format_digest(payload, request.output_format))
+                    handle.write("\n")
+                published, skipped = atomic_publish(staged_file, dest, policy)
+
+            subtitles = payload.get("subtitles")
+            tracks = subtitles.get("tracks") if isinstance(subtitles, dict) else []
+            comments = payload.get("comments")
+            comments_dict = comments if isinstance(comments, dict) else {}
+            art = Artifact(
+                ArtifactKind.DIGEST,
+                published,
+                skipped=skipped,
+                metadata={
+                    "format": request.output_format.value,
+                    "subtitle_tracks": len(tracks) if isinstance(tracks, list) else 0,
+                    "comments_fetched": comments_dict.get("fetched", 0),
+                    "comment_depth": comments_dict.get("depth", "none"),
+                },
+            )
+            emit_event(on_event, ArtifactEvent(task_id=tid, artifact=art))
+            return TaskResult(
+                target=effective_target,
+                status=TaskStatus.SKIPPED if skipped else TaskStatus.SUCCEEDED,
+                artifacts=(art,),
+                warnings=warnings,
+            )
+        except BiliError as exc:
+            return TaskResult(
+                target=effective_target,
+                status=TaskStatus.FAILED,
+                warnings=warnings,
+                error=exc.to_info(),
+            )
+
     def download(
         self,
         http: BiliHttpClient,
@@ -735,39 +852,16 @@ class DigestService:
             if cancel is not None:
                 cancel.raise_if_cancelled()
 
-            output_dir = self.config.resolved_output_dir(request.output_dir)
             policy = request.conflict
-
             emit_event(on_event, StageEvent(task_id=task_id, stage="resolving", detail=target))
             meta = resolve_video_meta(http, target, parts=request.parts)
 
-            base_template = (
-                request.filename_template
-                or self.config.download.filename_template
-                or DEFAULT_SINGLE_TEMPLATE
-            )
-            if request.output_format == DigestFormat.JSON:
-                template = (
-                    base_template
-                    if base_template.endswith(".digest")
-                    else f"{base_template}.digest"
-                )
-                ext = "json"
-            else:
-                template = base_template
-                ext = "md"
-            variables: dict[str, str | int] = {
-                "title": meta.title,
-                "bvid": meta.bvid,
-                "aid": meta.aid,
-                "owner": meta.owner_name,
-            }
-            dest = render_output_path(
-                output_dir,
-                template,
-                variables,
-                extension=ext,
-                fallback_stem="digest",
+            dest, _ext = self._resolve_dest(
+                request,
+                title=meta.title,
+                bvid=meta.bvid,
+                aid=meta.aid,
+                owner=meta.owner_name,
             )
             resolved, should_skip = resolve_destination(dest, policy)
             if should_skip and policy == ConflictPolicy.SKIP:
@@ -785,32 +879,13 @@ class DigestService:
                 _resolved_meta=meta,
                 _task_id=task_id,
             )
-
-            emit_event(on_event, StageEvent(task_id=task_id, stage="publishing", detail=dest.name))
-            with staging_dir(output_dir) as stage:
-                staged_file = stage / f"digest.{ext}"
-                with staged_file.open("w", encoding="utf-8", newline="\n") as handle:
-                    handle.write(format_digest(payload, request.output_format))
-                    handle.write("\n")
-                published, skipped = atomic_publish(staged_file, dest, policy)
-
-            art = Artifact(
-                ArtifactKind.DIGEST,
-                published,
-                skipped=skipped,
-                metadata={
-                    "format": request.output_format.value,
-                    "subtitle_tracks": len(payload["subtitles"]["tracks"]),
-                    "comments_fetched": payload["comments"].get("fetched", 0),
-                    "comment_depth": payload["comments"].get("depth", "none"),
-                },
-            )
-            emit_event(on_event, ArtifactEvent(task_id=task_id, artifact=art))
-            return TaskResult(
+            return self.publish_payload(
+                payload,
+                request,
                 target=target,
-                status=TaskStatus.SKIPPED if skipped else TaskStatus.SUCCEEDED,
-                artifacts=(art,),
                 warnings=warnings,
+                on_event=on_event,
+                task_id=task_id,
             )
         except CancelledError as exc:
             return TaskResult(target=target, status=TaskStatus.CANCELLED, error=exc.to_info())

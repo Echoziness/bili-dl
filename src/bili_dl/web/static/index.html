@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>bili-dl · 保存 B 站视频、音频与文字</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <button type="button" class="brand" id="brand-reset" title="回到初始页">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span class="brand-name">bili-dl</span>
+      </button>
+
+      <div class="topbar-actions">
+        <button type="button" class="nav-pill" id="open-batch-btn">批量与清单</button>
+        <button type="button" class="nav-pill" id="open-account-btn">
+          <span class="dot" id="auth-dot"></span>
+          <span id="auth-label">检查账号</span>
+        </button>
+        <button type="button" class="icon-pill" id="open-settings-btn" title="偏好与设置" aria-label="偏好与设置">⚙</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="stage" id="stage">
+    <!-- ── Hero 输入区（初始态居中聚焦，识别后轻盈上收） ───────────── -->
+    <section class="hero" id="hero">
+      <div class="hero-copy">
+        <h1 class="hero-title">保存 B 站视频、音频与文字</h1>
+        <p class="hero-sub">粘贴视频链接、分享文案、BV 号或合集列表，自动识别并一键获取</p>
+      </div>
+
+      <div class="omni-wrap">
+        <div class="omni-box">
+          <input
+            type="text"
+            id="omni-input"
+            class="omni-input"
+            placeholder="粘贴 B 站链接、分享文本或 BV 号…"
+            autocomplete="off"
+            spellcheck="false"
+          >
+          <button type="button" class="omni-sub-btn hidden" id="clear-input-btn" title="清空">×</button>
+          <button type="button" class="omni-sub-btn" id="paste-btn">粘贴</button>
+          <button type="button" class="omni-go" id="go-btn" title="识别或直接执行" aria-label="开始">→</button>
+        </div>
+
+        <div class="smart-banner hidden" id="smart-banner">
+          <span id="smart-banner-text"></span>
+          <button type="button" class="text-link" id="smart-banner-action"></button>
+        </div>
+      </div>
+
+      <!-- 首屏快速默认模式与当前偏好提示 -->
+      <div class="hero-foot">
+        <div class="quick-pills" id="quick-mode-pills" role="radiogroup" aria-label="回车快捷动作">
+          <button type="button" class="q-pill is-active" data-quick="video">视频 MP4</button>
+          <button type="button" class="q-pill" data-quick="audio">音频 M4A</button>
+          <button type="button" class="q-pill" data-quick="all">视 + 音</button>
+          <button type="button" class="q-pill" data-quick="digest">AI 摘要</button>
+        </div>
+        <div class="pref-line">
+          <span id="pref-summary">最高可用 · 跳过已有</span>
+          <button type="button" class="text-link" id="pref-edit-link">修改偏好</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── Stage 1：内容主舞台（识别单视频后渐进展开） ─────────────── -->
+    <section class="content-stage hidden" id="content-stage">
+      <article class="card video-card" id="video-card"></article>
+
+      <div class="tri-grid">
+        <!-- 视 -->
+        <article class="card action-card">
+          <div class="card-kicker">视 · VIDEO</div>
+          <div class="card-desc" id="video-action-hint">最高画质 MP4，内嵌标题与封面</div>
+          <button type="button" class="btn btn-primary btn-block" id="btn-dl-video">下载视频 MP4</button>
+          <div class="card-links">
+            <button type="button" class="text-link" id="btn-dl-all">视 + 音全套</button>
+            <span class="sep">·</span>
+            <button type="button" class="text-link" id="btn-dl-cover">仅存高清封面</button>
+          </div>
+        </article>
+
+        <!-- 音 -->
+        <article class="card action-card">
+          <div class="card-kicker">音 · AUDIO</div>
+          <div class="card-desc">提取独立原流 M4A，不做二次转码</div>
+          <button type="button" class="btn btn-secondary btn-block" id="btn-dl-audio">提取音频 M4A</button>
+          <div class="card-links">
+            <span class="muted-sm">自动写入封面与曲目信息</span>
+          </div>
+        </article>
+
+        <!-- 文 -->
+        <article class="card action-card">
+          <div class="card-kicker">文 · TEXT &amp; AI</div>
+          <div class="card-desc" id="text-action-hint">字幕与高赞热评整理为干净文档</div>
+          <button type="button" class="btn btn-secondary btn-block" id="btn-digest-preview">生成 AI 摘要</button>
+          <div class="card-links">
+            <button type="button" class="text-link" id="btn-dl-sub">下载字幕 SRT</button>
+            <span class="sep">·</span>
+            <button type="button" class="text-link" id="btn-open-comments">导出评论 JSON</button>
+          </div>
+        </article>
+      </div>
+
+      <!-- AI 摘要内联阅读区（仅点击「生成 AI 摘要」后就地展开） -->
+      <article class="card digest-drawer hidden" id="digest-drawer">
+        <div class="drawer-head">
+          <div>
+            <strong class="drawer-title">AI 摘要文档</strong>
+            <span class="muted-sm" id="digest-stats"></span>
+          </div>
+          <div class="drawer-controls">
+            <select id="digest-depth" class="mini-select" aria-label="评论采样深度">
+              <option value="none">不含评论</option>
+              <option value="brief">精简热评</option>
+              <option value="standard" selected>标准热评</option>
+              <option value="deep">深度热评</option>
+            </select>
+            <select id="digest-format" class="mini-select" aria-label="摘要格式">
+              <option value="md" selected>Markdown</option>
+              <option value="json">JSON</option>
+            </select>
+            <button type="button" class="btn btn-ghost btn-sm" id="digest-regen-btn">重新生成</button>
+            <button type="button" class="btn btn-primary btn-sm" id="digest-copy-btn">一键复制给 AI</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="digest-save-btn">保存文件</button>
+          </div>
+        </div>
+        <pre class="code-viewer" id="digest-content"></pre>
+      </article>
+    </section>
+  </main>
+
+  <!-- ── 底部灵动悬浮进度胶囊 ──────────────────────────────────── -->
+  <aside class="task-dock hidden" id="task-dock" aria-live="polite"></aside>
+  <div class="toast-region" id="toast-region" aria-live="polite"></div>
+
+  <!-- ── 浮层 1：批量与清单 ────────────────────────────────────── -->
+  <dialog class="sheet sheet-lg" id="batch-dialog">
+    <div class="sheet-head">
+      <h2>批量与清单</h2>
+      <button type="button" class="icon-close" data-close="batch-dialog" aria-label="关闭">×</button>
+    </div>
+    <div class="sheet-body">
+      <div class="sheet-section">
+        <div class="field-label">从合集 / 系列 / 收藏夹 / UP 主空间提取清单</div>
+        <div class="inline-row">
+          <input type="text" id="list-input" class="input" placeholder="粘贴列表链接或稍后再看链接">
+          <select id="list-max" class="select select-auto" aria-label="提取上限">
+            <option value="30">30 条</option>
+            <option value="100" selected>100 条</option>
+            <option value="300">300 条</option>
+          </select>
+          <button type="button" class="btn btn-secondary" id="list-fetch-btn">提取清单</button>
+        </div>
+        <div class="list-preview hidden" id="list-result">
+          <div class="drawer-head">
+            <span class="muted-sm" id="list-stats"></span>
+            <div class="drawer-controls">
+              <button type="button" class="btn btn-primary btn-sm" id="list-fill-btn">填入下方队列</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="list-save-btn">保存 .txt</button>
+            </div>
+          </div>
+          <pre class="code-viewer code-viewer-sm" id="list-content"></pre>
+        </div>
+      </div>
+
+      <div class="sheet-section">
+        <div class="field-label">批量执行队列（每行一条 BV / 链接，# 开头自动忽略）</div>
+        <textarea id="batch-text" class="textarea" rows="6" placeholder="BV1ra411d7xU"></textarea>
+        <div class="inline-row sheet-foot-row">
+          <select id="batch-action" class="select" aria-label="批量动作">
+            <option value="media:video">批量下载视频 (MP4)</option>
+            <option value="media:audio">批量提取音频 (M4A)</option>
+            <option value="media:all">批量下载视 + 音</option>
+            <option value="digest">批量导出 AI 摘要 (.md)</option>
+            <option value="subtitle">批量下载字幕 (SRT)</option>
+            <option value="cover">批量下载封面</option>
+            <option value="comments">批量导出评论 JSON</option>
+          </select>
+          <button type="button" class="btn btn-ghost" id="batch-clear-btn">清空</button>
+          <button type="button" class="btn btn-primary" id="batch-run-btn">开始批量执行</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- ── 浮层 2：账号与扫码 ────────────────────────────────────── -->
+  <dialog class="sheet" id="account-dialog">
+    <div class="sheet-head">
+      <h2>B 站账号</h2>
+      <button type="button" class="icon-close" data-close="account-dialog" aria-label="关闭">×</button>
+    </div>
+    <div class="sheet-body">
+      <dl class="kv-list" id="auth-detail"></dl>
+      <div class="qr-stage hidden" id="qr-box"></div>
+      <div class="sheet-actions">
+        <button type="button" class="btn btn-primary" id="qr-start-btn">扫码登录 / 切换账号</button>
+        <button type="button" class="btn btn-secondary" id="auth-refresh-btn">刷新</button>
+        <button type="button" class="btn btn-ghost" id="auth-logout-btn">退出登录</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- ── 浮层 3：偏好与设置 ────────────────────────────────────── -->
+  <dialog class="sheet" id="settings-dialog">
+    <div class="sheet-head">
+      <h2>偏好与环境</h2>
+      <button type="button" class="icon-close" data-close="settings-dialog" aria-label="关闭">×</button>
+    </div>
+    <div class="sheet-body">
+      <div class="sheet-section">
+        <div class="field-grid">
+          <label class="field">
+            <span class="field-label">画质偏好</span>
+            <select id="pref-quality" class="select">
+              <option value="best">最高可用</option>
+              <option value="4k">4K 及以下</option>
+              <option value="1080p">1080P 及以下</option>
+              <option value="720p">720P 及以下</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">文件冲突策略</span>
+            <select id="pref-conflict" class="select">
+              <option value="skip">跳过已有</option>
+              <option value="overwrite">覆盖已有</option>
+              <option value="rename">自动重命名</option>
+            </select>
+          </label>
+        </div>
+        <label class="field" id="pref-dir-wrap">
+          <span class="field-label">自定义输出目录（留空使用默认）</span>
+          <input type="text" id="pref-output-dir" class="input" placeholder="例如 D:\Downloads\bili">
+        </label>
+        <div class="field">
+          <span class="field-label">界面外观</span>
+          <div class="seg-group" id="theme-seg">
+            <button type="button" class="seg-btn" data-theme-choice="system">跟随系统</button>
+            <button type="button" class="seg-btn" data-theme-choice="light">浅色</button>
+            <button type="button" class="seg-btn" data-theme-choice="dark">深色</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="sheet-section">
+        <div class="field-label">运行环境（只读）</div>
+        <dl class="kv-list" id="config-detail"></dl>
+      </div>
+
+      <div class="sheet-actions" id="shutdown-section">
+        <button type="button" class="btn btn-danger" id="shutdown-btn">停止本地 Web 服务</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- ── 浮层 4：导出评论参数 ──────────────────────────────────── -->
+  <dialog class="sheet sheet-sm" id="comments-dialog">
+    <div class="sheet-head">
+      <h2>导出评论 JSON</h2>
+      <button type="button" class="icon-close" data-close="comments-dialog" aria-label="关闭">×</button>
+    </div>
+    <div class="sheet-body">
+      <div class="field-grid">
+        <label class="field">
+          <span class="field-label">排序方式</span>
+          <select id="comment-sort" class="select">
+            <option value="hot">按热度</option>
+            <option value="newest">按最新</option>
+          </select>
+        </label>
+        <label class="field">
+          <span class="field-label">主评论上限（留空不限）</span>
+          <input type="number" id="comment-limit" class="input" min="1" max="5000" placeholder="如 200">
+        </label>
+      </div>
+      <label class="check-row">
+        <input type="checkbox" id="comment-replies">
+        <span>同时抓取完整楼中楼回复</span>
+      </label>
+      <div class="sheet-actions">
+        <button type="button" class="btn btn-primary" id="btn-run-comments">开始导出</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- ── 浮层 5：口令解锁 ──────────────────────────────────────── -->
+  <dialog class="sheet sheet-sm" id="unlock-dialog">
+    <div class="sheet-head">
+      <h2>需要访问认证</h2>
+    </div>
+    <div class="sheet-body">
+      <p class="muted-sm" id="unlock-desc">请输入启动服务时设置的访问口令。</p>
+      <form id="unlock-form" class="unlock-form">
+        <input type="password" id="unlock-password" class="input" placeholder="访问口令" autocomplete="current-password" required>
+        <div class="err-text hidden" id="unlock-error"></div>
+        <button type="submit" class="btn btn-primary btn-block">解锁进入</button>
+      </form>
+    </div>
+  </dialog>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

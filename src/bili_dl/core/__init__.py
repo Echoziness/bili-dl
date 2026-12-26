@@ -46,6 +46,7 @@ from .errors import (
     WbiError,
 )
 from .events import (
+    STAGE_LABELS,
     ArtifactEvent,
     CancelToken,
     Event,
@@ -131,6 +132,7 @@ __all__ = [
     "REFERER",
     "SESSION_FILENAME",
     "SESSION_LOCK_FILENAME",
+    "STAGE_LABELS",
     "USER_AGENT",
     "AppConfig",
     "Artifact",

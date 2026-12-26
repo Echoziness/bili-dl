@@ -12,7 +12,7 @@
 
 <p>
   <strong>A cross-platform Bilibili toolkit built for both humans and AI agents</strong><br>
-  Video, audio, subtitles, covers, comments &amp; AI-ready digests · Full-screen TUI + CLI + Python SDK · Bundled FFmpeg
+  Video, audio, subtitles, covers, comments &amp; AI-ready digests · Local Web UI + Full-screen TUI + CLI + Python SDK · Bundled FFmpeg
 </p>
 
 [![PyPI](https://img.shields.io/pypi/v/bili-dl?style=flat-square&logo=pypi&logoColor=white&color=00a1d6)](https://pypi.org/project/bili-dl/)
@@ -58,6 +58,7 @@ Pass any Bilibili URL, BV/AV ID, `b23.tv` short link, or mobile share text:
 
 ```bash
 bili-dl                                           # Launch the full-screen interactive TUI
+bili-dl web                                       # Launch the minimal local Web UI (paste link for video / audio / text)
 bili-dl BV1ra411d7xU                              # Download video + audio with embedded metadata & cover art
 bili-dl -a BV1ra411d7xU                           # Extract audio only (original stream copy, no re-encoding)
 bili-dl -s --all-subs BV1ra411d7xU                # Export all available subtitle tracks as SRT
@@ -70,7 +71,8 @@ bili-dl comments BV1ra411d7xU --with-replies      # Export main comments and nes
 `bili-dl` puts the exact same capabilities in the hands of **everyday users**, **AI agents / automation scripts**, and **Python developers**:
 
 ### For Humans: Clean, Visual, Ready to Play
-- **Full-Screen Interactive TUI**: Run `bili-dl` to preview multi-part videos, inspect subtitles, download media, run batches with failed-only retry, save covers, export digests, and scan QR codes — with 4 themes (Dark, Gray, Light, Transparent).
+- **Minimal Local Web UI (`bili-dl web`)**: Open directly in your browser — paste a link to auto-detect HD cover art, multi-part videos, and subtitle availability, then grab **Video / Audio / Text & AI Digest** in one click, with crisp vector QR login, collection/favorite batch extraction, light/dark themes, and password-protected LAN access for phones.
+- **Full-Screen Interactive TUI (`bili-dl`)**: Run `bili-dl` to preview multi-part videos, inspect subtitles, download media, run batches with failed-only retry, save covers, export digests, and scan QR codes — with 4 themes (Dark, Gray, Light, Transparent).
 - **Organized Media Out of the Box**: Downloaded videos and audio keep original streams without re-encoding and automatically embed title, creator, description, and **HD cover art** so files look right in your media library (`--no-metadata` to opt out).
 - **Zero-Friction & Safe**: QR login renews automatically without touching browser cookies; existing files are skipped by default so nothing gets overwritten by accident.
 
@@ -165,7 +167,7 @@ with BiliClient(credential=cred, proxy="socks5://127.0.0.1:1080") as client:
 
 | Task | Command |
 | --- | --- |
-| Launch full-screen TUI | `bili-dl` (or `bili-dl tui`) |
+| Launch full-screen TUI / local Web UI | `bili-dl` (or `bili-dl tui`) / `bili-dl web` |
 | Quick download (video + audio) | `bili-dl URL` (alias for `bili-dl download URL`) |
 | Video / Audio / Subtitles only | `bili-dl -v URL` / `bili-dl -a URL` / `bili-dl -s URL` |
 | Multi-part & quality / codec selection | `bili-dl download URL -p 1-3 --quality 1080p --vcodec hevc` |
