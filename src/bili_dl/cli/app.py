@@ -78,11 +78,11 @@ class DefaultDownloadGroup(click.Group):
     invoke_without_command=True,
     context_settings={"help_option_names": ["-h", "--help"]},
     help=(
-        "B 站视频、音频、字幕与评论工具箱（Python SDK / 脚本化 CLI / 全屏 TUI）。\n\n"
+        "面向人与 AI Agent 的 B 站内容工具箱（本地 Web / 全屏 TUI / 脚本化 CLI / Python SDK）。\n\n"
         "\b\n"
         "常用示例：\n"
-        "  bili-dl                       打开全屏交互工作台 (TUI)\n"
         "  bili-dl web                   启动本地图形 Web 界面\n"
+        "  bili-dl                       打开全屏交互工作台 (TUI)\n"
         "  bili-dl auth login            扫码登录\n"
         "  bili-dl BV1ra411d7xU          快捷下载（等同 download）\n"
         "  bili-dl -a BV1ra411d7xU       仅提取音频（原流封装不二次转码）\n"

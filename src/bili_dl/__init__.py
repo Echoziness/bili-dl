@@ -1,4 +1,4 @@
-"""bili-dl — Cross-platform Bilibili SDK, CLI, and interactive downloader.
+"""bili-dl — Cross-platform Bilibili toolkit for humans and AI agents (Web UI, TUI, CLI, Python SDK).
 
 Public Python SDK entry point: :class:`bili_dl.BiliClient`.
 Command-line entry point: :func:`bili_dl.cli.main`.
@@ -115,7 +115,7 @@ from .targets import (
     parse_list_reference,
 )
 
-__version__ = "1.4.7"
+__version__ = "1.4.8"
 
 __all__ = [
     "COMMENT_DEPTH_PRESETS",

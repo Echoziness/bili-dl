@@ -7,53 +7,62 @@
 | 层 | 包路径 | 职责 |
 | --- | --- | --- |
 | 独立前端层 | `cli/`、`tui/`、`web/` | Click + Rich 命令行（含 `--json`）、全屏 Textual 交互工作台与 Starlette + Uvicorn 本地轻量 Web 界面；彼此平级解耦，只消费公开 SDK |
-| Public SDK 门面 | `__init__.py`、`client.py` | `BiliClient` 统一编排、连接池生命周期与批量调度 |
-| 领域层 | `auth/`、`targets/`、`media/`、`content/` | 认证与续期事务、目标/列表与多 P 解析、进程内媒体引擎、字幕/封面/评论/摘要/批量清单 |
+| Public SDK 门面 | `__init__.py`、`client.py` | `BiliClient` 统一编排、任务派发（`run` / `run_batch` / `inspect_video`）、连接池生命周期与批量调度 |
+| 领域层 | `auth/`、`targets/`、`media/`、`content/` | 认证与续期事务、目标/列表与多 P 解析、原生 DASH 媒体引擎与兼容层、字幕/封面/评论/摘要/批量清单 |
 | 核心基础设施 | `core/` | 类型化异常/事件/模型、`httpx[socks]` 传输、WBI 签名、安全命名与原子 staging、`platformdirs` 路径与分组配置 |
 
-`tests/test_architecture_guard.py` 通过 AST 强制约束：
+代码质量与架构边界由两套自动化门禁强制守卫：
 
-- `core/`、`auth/`、`targets/`、`media/`、`content/`、`client.py`、`__init__.py` 严禁导入 `click`、`rich`、`textual`、`prompt_toolkit`、`questionary`、`qrcode`、`starlette`、`uvicorn`、`bili_dl.cli`、`bili_dl.tui`、`bili_dl.web`。
-- `yt_dlp` 与 `imageio_ffmpeg` 仅允许在 `media/` 中惰性导入，保证纯字幕/评论/认证 SDK 调用无媒体启动开销。
-- `tui/`、`web/` 严禁导入 `cli/` 或彼此内部模块；`cli/` 仅在入口惰性导入 `tui/` 与 `web/`；`core/` 严禁反向依赖上层领域包。
+- `pyproject.toml` 启用 Ruff `C901`（`max-complexity = 18`），限制单函数圈复杂度膨胀。
+- `tests/test_architecture_guard.py` 通过 14 项 AST / 静态守卫强制校验：
+  - `core/`、`auth/`、`targets/`、`media/`、`content/`、`client.py`、`__init__.py` 严禁导入 `click`、`rich`、`textual`、`prompt_toolkit`、`questionary`、`qrcode`、`starlette`、`uvicorn`、`bili_dl.cli`、`bili_dl.tui`、`bili_dl.web`。
+  - `yt_dlp` 与 `imageio_ffmpeg` 仅允许在 `media/` 中惰性导入，保证纯字幕/评论/认证/摘要 SDK 调用无媒体启动开销。
+  - `tui/`、`web/` 严禁导入 `cli/` 或彼此内部模块；`cli/` 仅在入口惰性导入 `tui/` 与 `web/`；`core/` 严禁反向依赖上层领域包。
+  - 前端严禁直连底层 `*Service` 或手写 `"b23.tv"` 字符串判断，跨前端共享校验与派发统一收敛在 Core/SDK。
+  - 单函数直接嵌套定义不超过 4 个；`web/` 严禁使用 `BaseHTTPMiddleware`（改用纯 ASGI 中间件 + Starlette 原生 `exception_handlers`）；`tui/styles.tcss` 严禁通过 `*` 通配符覆写 `scrollbar-size`；`media/` 严禁导入 `yt_dlp.extractor` 或 Hook `add_info_extractor`。
 
 ## 执行模型与事件契约
 
-Core 全部为同步阻塞接口且无全局可变状态，通过 `CancelToken`（`threading.Event`）支持即时协作取消，通过 `EventSink` 发出不可变事件（`StageEvent`、`ProgressEvent`、`WarningEvent`、`ArtifactEvent`），所有错误收口为 display-safe 的 `BiliError` 异常树（`ErrorCode`）。异步 TUI / GUI 可直接在工作线程中运行 `BiliClient` 并将回调转发回 UI 线程。
+Core 全部为同步阻塞接口且无全局可变状态，通过 `CancelToken`（`threading.Event`）支持即时协作取消，通过 `EventSink` 发出不可变事件（`StageEvent`、`ProgressEvent`、`WarningEvent`、`ArtifactEvent`），所有错误收口为 display-safe 的 `BiliError` 异常树（`ErrorCode`）。异步 TUI / Web / 未来桌面端可直接在工作线程中运行 `BiliClient` 并将回调转发回 UI 线程；`web/app.py::prepare_web_server()` 提供可复用的无 CLI 副作用服务装配入口。
 
 ## 认证与会话事务（`auth/`）
 
-- 行业标准 `Credential` + `SessionStore` Protocol：磁盘默认使用 `FileSessionStore`，存放于独立本机状态目录（与 `config.toml` 分离），把凭证与续期元数据原子保存在单一 `session.json`（Windows 使用当前用户原生 DPAPI 加密封装、POSIX 强制目录 `0700` 与文件 `0600`，由同目录 `.session.lock` 串行化）；退出登录先尽力吊销服务端会话再清除本地文件；SDK 调用方可直接传入内存 `Credential`（`MemorySessionStore`）或自定义 Store。
+- 行业标准 `Credential` + `SessionStore` Protocol：磁盘默认使用 `FileSessionStore`，存放于与 `config.toml` 分离的本机非漫游状态目录（`core/paths.py::default_session_dir()`），把凭证与续期元数据原子保存在单一 `session.json`（schema v2：Windows 经零依赖 `auth/_dpapi.py` 调用系统原生当前用户 DPAPI `CryptProtectData` / `CryptUnprotectData` 加密封装、POSIX 强制目录 `0o700` 与会话/锁文件 `0o600`，由同目录 `.session.lock` 串行化）；SDK 调用方可直接传入内存 `Credential`（`MemorySessionStore`）或自定义 Store。
+- 退出登录（`AuthService.logout()`）在锁内先尽力调用 B 站 `POST https://passport.bilibili.com/login/exit/v2`（`auth/refresh.py::revoke_session()`）吊销远端会话，再清除本地文件（断网或文件损坏均不阻塞本地清理），返回结构化 `LogoutResult`。
 - `is_bili_domain()` 是全项目唯一 B 站域名判定函数，严格匹配 `bilibili.com` 及其子域；`Credential.__repr__` 与 `RenewalState.__repr__` 绝不打印凭证值。
-- 每日续期采用四步事务：优先重试 `pending_confirm_token` → UTC 日限频查询 `cookie/info` → RSA-OAEP `correspond` + `cookie/refresh` → `nav` 强校验（不降级）→ 原子写入新会话与待确认旧 token → `confirm` → 清除待确认标记。锁竞争与暂态错误发出 `WarningInfo` 并继续使用现有有效会话。
-- 面向 `yt-dlp` 的 Cookie 兼容通过 `Credential.to_cookie_jar(ydl.cookiejar)` 在内存中完成，磁盘不写 Netscape `.txt` 文件。
+- 每日续期采用四步事务：优先重试 `pending_confirm_token` → UTC 日限频查询 `cookie/info` → RSA-OAEP `correspond` + `cookie/refresh` → `nav` 强校验（不降级）→ 原子写入新会话与待确认旧 token → `confirm` → 清除待确认标记。锁竞争与暂态错误发出 `WarningInfo` 并继续使用现有有效会话。`auth status` 严格只读。
+- 面向 `yt-dlp` 兼容层的 Cookie 桥接通过 `Credential.to_cookie_jar(ydl.cookiejar)` 在内存中完成，磁盘不写 Netscape `.txt` 文件。
 
 ## 网络传输与 WBI（`core/http.py`、`core/wbi.py`）
 
-- 所有 B 站认证与内容 API 统一经 `BiliHttpClient`（基于 `httpx[socks]` + `ssl.create_default_context()`），自动复用连接池与标准压缩解码，统一支持 `http` / `https` / `socks4` / `socks5` / `socks5h`。
-- `proxy=""` 明确设 `trust_env=False` 屏蔽环境变量；`http.public()` 返回无 Cookie 的同代理客户端，专用于 `b23.tv` 重定向（`HEAD` + `405` 回退流式 `GET`）与字幕 CDN。
-- `WbiSigner` 缓存任务期密钥并在 `-403` 时至多刷新一次，同时服务评论主接口与字幕 `/x/player/wbi/v2`。
+- 所有 B 站认证、内容 API、原生 CDN 媒体流与 `yt-dlp` 兼容层均始终强制启用系统 TLS 校验（全栈无跳过证书校验开关），统一经 `BiliHttpClient`（基于 `httpx[socks]` + `ssl.create_default_context()`），自动复用连接池与标准压缩解码，统一支持 `http` / `https` / `socks4` / `socks5` / `socks5h`。
+- `proxy=""` 明确设 `trust_env=False` 屏蔽环境变量；`http.public()` 返回无 Cookie 的同代理客户端，专用于原生 DASH 媒体流下载、封面原图、字幕 CDN 与 `b23.tv` 重定向（`HEAD` + `405` 回退流式 `GET`）。
+- `WbiSigner` 缓存任务期密钥并在 `-403` 时至多刷新一次，同时服务评论主接口、字幕 `/x/player/wbi/v2` 与播放流 `/x/player/wbi/playurl`。
 
-## 媒体引擎与无损容器处理（`media/`）
+## 媒体引擎与原流封装（`media/`）
 
-- `media/ytdlp_adapter.py` 在进程内通过 `yt_dlp.YoutubeDL` 执行单阶段下载（废除旧版 `--print filename` 预查询与终端抢占）：下载落入同卷隔离 `staging_dir` 的固定安全文件名 `download.%(ext)s`，通过 `progress_hooks` 产出字节流 `ProgressEvent` 并响应 `CancelToken`，从 `requested_downloads` 校验唯一路径后交给后处理与 `atomic_publish`；配合纯函数策略模块 `media/cdn.py` 在 `YoutubeDL` 实例上注册局部 B 站提取器（仅覆写 `extract_formats`，不修改全局类），在 `baseUrl` 命中 PCDN/MCDN 节点时优先提升 B 站下发的商业 UPOS（或非 PCDN）备用签名地址，失败自动清理临时目录并回退原始节点一次，同时设置 `buffersize=65536` 与 `socket_timeout` 并对诊断信息中的签名查询串脱敏。
-- `media/isobmff.py` 提供有边界的纯 Python ISO BMFF box 解析（不依赖 `ffprobe`），检查 `stsd` 中的 `fLaC` sample entry。
-- `media/ffmpeg.py`：
+- **原生 UGC DASH 直线主链路**：
+  - `media/playurl.py` 通过 `WbiSigner` 请求 `/x/player/wbi/playurl`，依据 `QualityPreference`、`VideoCodecPreference`、`AudioCodecPreference` 选出目标 DASH 视频流与音频流（支持普通音轨、Hi-Res FLAC 与杜比音轨），并交给纯函数策略模块 `media/cdn.py::rank_stream_urls()` 按「商业 UPOS → 其他非 PCDN → PCDN/MCDN」排序候选签名地址。
+  - `media/stream.py` 经无 Cookie `http.public()` 流式拉取各候选节点，支持单流级 CDN 节点故障转移、HTTP `Range` 断点续传、协作取消与实时字节进度上报，并对诊断信息中的签名查询串脱敏。
+  - `media/ffmpeg.py::mux_dash_streams()` 将落入同卷隔离 `staging_dir` 的原始流与封面、元数据做单遍无重编码封装（FLAC 源头设 `-use_editlist 0` 避免尾包被编辑列表裁切；`mode=all` 直接复用 staging 原始音频流封装 `.m4a`），全部校验通过后由 `atomic_publish` 原子发布。
+- **纯公开 API 兼容层（`media/ytdlp_adapter.py`）**：
+  - 严禁 Hook `yt-dlp` 内部提取器，仅用于番剧、显式 `--format` 自定义选择器、本地测试直链，以及原生 DASH 遇非标准/未知结构时的自动告警回退（发出 `native_dash_fallback` 警告）。
+- **ISO BMFF 与 FFmpeg 工具层（`media/isobmff.py`、`media/ffmpeg.py`）**：
+  - `media/isobmff.py` 提供有边界的纯 Python ISO BMFF box 解析（不依赖 `ffprobe`），检查 `stsd` 中的 `fLaC` sample entry。
   - `find_ffmpeg()` 优先严格验证 `IMAGEIO_FFMPEG_EXE`（`-version`，5s 超时，无效不静默回退），其次由 `imageio-ffmpeg` 解析包内/Conda/PATH，并在无预编译二进制的平台（如 Termux / Alpine）自动回退 `shutil.which("ffmpeg")`，同一路径传入 `yt-dlp` 的 `ffmpeg_location`。捕获 stderr 固定 UTF-8 + `errors="replace"`。
-  - `repair_audio_container()`、单遍 `extract_audio_single_pass()`、`repair_flac_video_container()` 与非 FLAC 场景的 `embed_media_metadata()` 均通过临时 `-f ffmetadata` 文件 + `-c copy -movflags +faststart` 写入公开容器元数据，并支持同步内嵌 `attached_pic` 高清封面（JPEG/PNG 零重编码直通，WebP 自动转单帧 JPEG；单次任务经 cookie-less `http.public()` 惰性缓存复用，失败软降级告警，可通过 `--no-metadata` / `embed_metadata=False` 统一关闭），仅为 `fLaC` 设 `-use_editlist 0`（保留 AAC 编码延迟处理）。
-  - `repair_flac_video_container()` 仅对含 `fLaC` 的合并视频执行 `-ignore_editlist 1 -c copy -use_editlist 0 -movflags +faststart+negative_cts_offsets`，恢复隐藏尾包并保持视频帧哈希与 PTS。
+  - `mux_dash_streams()`、`repair_audio_container()`、单遍 `extract_audio_single_pass()`、`repair_flac_video_container()` 与 `embed_media_metadata()` 均通过临时 `-f ffmetadata` 文件 + `-c copy -movflags +faststart` 写入公开容器元数据，并支持同步内嵌 `attached_pic` 高清封面（JPEG/PNG 零重编码直通，WebP 自动转单帧 JPEG；单次任务经 cookie-less `http.public()` 惰性缓存复用，失败软降级告警，可通过 `--no-metadata` / `embed_metadata=False` 统一关闭），仅为 `fLaC` 设 `-use_editlist 0`（保留 AAC 编码延迟处理）。
   - `all` 模式搭配 `ConflictPolicy.SKIP` 时，若本地目标视频已存在且非空而音频缺失，直接复用本地视频执行单遍音频提取，不重复触发下载。
   - 后处理失败保留已落盘视频并返回 `TaskStatus.PARTIAL`（退出码 `1`），不再伪装为成功。
 
 ## 命名、冲突与配置（`core/fs.py`、`core/paths.py`、`core/config.py`）
 
 - 命名模板经 `render_output_path()` 校验允许占位符、逐段清洗跨平台非法字符与 Windows 保留设备名、截断 UTF-8 字节并校验路径不越出 `root_dir`。
-- `ConflictPolicy` 默认 `skip`（仅跳过非空文件），支持 `overwrite` 与 `rename`。
-- `core/paths.py` 基于 `platformdirs` 遵循 Windows Known Folders、macOS 标准目录与 Linux XDG / `user-dirs.dirs`；`config.toml`（`version = 1`）与所有路径参数统一展开 `~` 与环境变量。
+- `ConflictPolicy` 默认 `skip`（仅跳过非空文件），支持 `overwrite` 与 `rename`；评论默认上限 `DEFAULT_COMMENT_LIMIT = 200`（`0` / `None` 为不限），单条楼中楼默认 `DEFAULT_REPLY_LIMIT = 20`，批量清单默认 `DEFAULT_LIST_MAX_ITEMS = 100`（上限 `1000`）。
+- `core/paths.py` 基于 `platformdirs` 遵循 Windows Known Folders、macOS 标准目录与 Linux XDG（含 `XDG_STATE_HOME` / `user_state_dir` 状态隔离）；`config.toml`（`version = 1`）与所有路径参数统一展开 `~` 与环境变量。
 
 ## 测试策略
 
-- `tests/conftest.py` 全局隔离宿主 `APPDATA` / `XDG_*` / `platformdirs` 与代理环境变量。
-- HTTP 与协议单测通过 `httpx.MockTransport` 注入确定响应，避免 monkeypatch 内部实现。
-- `tests/media/test_integration.py`（`uv run pytest -m media`）用内置 FFmpeg 生成 H.264/AAC/FLAC/ALAC/E-AC-3 样本，经本机 loopback 验证真实进程内 `yt-dlp`、单遍无损提取、FLAC 尾包与 AAC 延迟 PCM SHA-256、`proxy=""` 屏蔽环境代理、冲突策略、取消清理与内存 Cookie 作用域隔离。
+- `tests/conftest.py` 全局隔离宿主 `APPDATA` / `LOCALAPPDATA` / `XDG_*`（含 `XDG_STATE_HOME`）/`platformdirs` 与代理环境变量，确保单测绝不触碰宿主真实会话与配置。
+- HTTP、原生 DASH 与协议单测通过 `httpx.MockTransport` 注入确定响应，避免 monkeypatch 内部实现。
+- `tests/media/test_integration.py`（`uv run pytest -m media`）用内置 FFmpeg 生成 H.264/AAC/FLAC/ALAC/E-AC-3 样本，经本机 loopback 验证真实进程内媒体链路、单遍提取、FLAC 尾包与 AAC 延迟 PCM SHA-256、`proxy=""` 屏蔽环境代理、冲突策略、取消清理与内存 Cookie 作用域隔离。
 - 本地全量门禁与三平台 CI（`.github/workflows/ci.yml`）覆盖 `ruff check`、`ruff format --check`、`mypy --strict`、`scripts/release.py check`、`pytest`（Windows / macOS / Linux × Python 3.11 / 3.13 / 3.14）与覆盖率下限（`--fail-under=70`）。

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.8] - 2026-12-26
+
 ### Security
 
 - **Session credential hardening & strict TLS everywhere** (`auth/_dpapi.py`, `auth/store.py`, `auth/refresh.py`, `auth/service.py`, `core/paths.py`, `core/http.py`, `core/config.py`, `media/`, `cli/`, `tui/`, `web/`):
@@ -24,6 +26,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Web ASGI flattening, shared Core SDK helpers, and automated architecture guardrails** (`web/app.py`, `web/runtime.py`, `web/security.py`, `core/models.py`, `client.py`, `targets/`, `tests/test_architecture_guard.py`, `pyproject.toml`):
   - Flattened `create_app()` into top-level handlers backed by Starlette native `exception_handlers` and a pure ASGI security middleware (replacing `BaseHTTPMiddleware`), extracted reusable `prepare_web_server()`, structured `PasswordCheckResult`, and lifted `is_short_link` / `validate_*_target`, `VideoInspection.to_dict()`, and `BatchResult.status` into Core SDK.
   - Enabled Ruff `C901` (`max-complexity = 18`) and expanded `tests/test_architecture_guard.py` to 14 static/AST guards.
+
+### Documentation
+
+- **Refreshed README, adaptive Web & TUI showcase visuals, and technical docs** (`README.md`, `README.en.md`, `docs/assets/`, `docs/usage.md`, `docs/development.md`, `docs/troubleshooting.md`, `docs/third-party.md`, `skills/bili-dl/SKILL.md`):
+  - Updated SVG banners (`Web · TUI · CLI · SDK`), promoted pixel-matched Light/Dark Local Web UI screenshots to the hero showcase, replaced legacy `v1.2.1` TUI screenshots with crisp new single-column TUI previews, and removed obsolete screenshot assets.
+  - Synced Chinese/English READMEs (highlighting Web UI for everyday users and scriptable CLI for automation & AI agents), updated `development.md` / `troubleshooting.md` for the native DASH pipeline and DPAPI v2 sessions, added `starlette`/`uvicorn` to `third-party.md`, and refreshed `SKILL.md` and root CLI help.
 
 ## [1.4.7] - 2026-12-26
 
@@ -1050,7 +1058,8 @@ the system *larger* without making it *simpler*.
 - `--version` is now exposed as `-V` (capital), since `-v` is taken by
   `--video`. Matches yt-dlp / curl / pip convention.
 
-[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.4.7...HEAD
+[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.4.8...HEAD
+[1.4.8]: https://github.com/Echoziness/bili-dl/compare/v1.4.7...v1.4.8
 [1.4.7]: https://github.com/Echoziness/bili-dl/compare/v1.4.6...v1.4.7
 [1.4.6]: https://github.com/Echoziness/bili-dl/compare/v1.4.0...v1.4.6
 [1.4.0]: https://github.com/Echoziness/bili-dl/compare/v1.3.5...v1.4.0

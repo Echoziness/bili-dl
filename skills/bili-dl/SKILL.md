@@ -17,8 +17,8 @@ bili-dl auth status
 ```
 
 - If `bili-dl` is missing, suggest installing it with `uv tool install bili-dl` (or `pip install bili-dl`).
-- `bili-dl auth status` is strictly read-only. If it exits with code `3` (not logged in / session expired), **do not** run `bili-dl auth login` unattended—ask the user to run `bili-dl auth login` in their terminal and scan the QR code, then retry.
-- Never inspect, print, or copy `session.json`, cookies, or proxy credentials.
+- `bili-dl auth status` is strictly read-only. If it exits with code `3` (not logged in / session expired), **do not** run `bili-dl auth login` unattended—ask the user to run `bili-dl auth login` in their terminal (or sign in via `bili-dl web`) and scan the QR code, then retry.
+- `bili-dl auth logout` revokes the remote session best-effort and removes the local encrypted/isolated `session.json`. Never inspect, print, or copy `session.json`, cookies, or proxy credentials.
 
 ## 2. Core AI Workflows
 
@@ -65,11 +65,16 @@ bili-dl --json info <URL_OR_BVID>
 
 ### Deep comment mining
 
-When bounded `digest` comments are not enough, export comments explicitly with a bounded `--limit`:
+When bounded `digest` comments are not enough, export comments explicitly (`--limit` defaults to `200` to avoid rate limits; pass `--limit 0` only when the user explicitly wants an unbounded export):
 
 ```bash
 bili-dl comments <URL_OR_BVID> --sort hot --limit 100 --with-replies --reply-limit 20
 ```
+
+### Visual interfaces (when a human asks for a UI)
+
+- `bili-dl web` — starts the minimal local Web UI in the user's browser (paste link for HD cover, Video / Audio / Text & AI Digest, QR login, and batch lists).
+- `bili-dl` — starts the full-screen terminal UI (TUI). Do **not** launch `bili-dl` or `bili-dl web` unattended inside non-interactive agent shells unless the user specifically asks to start the local web server.
 
 ### Save video, audio, subtitles, or cover
 

@@ -1,6 +1,6 @@
 # 开发排障记录
 
-更新于 2026-12-25（对齐 v1.0 架构）。本文分为两部分：第一部分记录当前 v1 架构下仍需守卫的排障经验与外部边界；第二部分归档 `0.5.x` 历史故障及其在 v1.0 中的根因消除方式。未注明实测日期的案例仅保留历史背景，不视为当前环境结论。
+更新于 2026-12-26（对齐当前 v1.4+ 架构）。本文分为两部分：第一部分记录当前架构下仍需守卫的排障经验与外部边界；第二部分归档 `0.5.x` 历史故障及其在 v1 重构中的根因消除方式。未注明实测日期的案例仅保留历史背景，不视为当前环境结论。
 
 [开发说明](development.md) · [面向使用者的常见问题](usage.md#常见问题)
 
@@ -10,7 +10,7 @@
 
 - **范围与现象**：2026-11-17，bili-dl 0.5.1、包内 FFmpeg 7.1，BV1Rc1gBaERq 下载的 M4A 实际为 48 kHz / 24-bit / 双声道 FLAC。整理时提示 `Could not write header ... Invalid argument`，原文件仍保留。同一 FLAC 样本含 2689 包且包时长为零，直接 MP4 重封装时自动编辑列表会隐藏末尾 18 字节的 FLAC 包；视频合并路径同样隐藏该尾包。
 - **已确认原因**：仅根据 `.m4a` 后缀推断封装器会命中不支持 FLAC / E-AC-3 的 iPod 封装器；而默认编辑列表会裁掉零时长 FLAC 尾包，全局禁用编辑列表又会破坏 AAC 的编码延迟处理。
-- **修复与现状**：`media/ffmpeg.py` 的单遍提取（`extract_audio_single_pass`）与音频修复（`repair_audio_container`）均显式 `-f mp4 -movflags +faststart`，并通过 `media/isobmff.py` 的有边界盒解析仅对含 `fLaC` 的文件设 `-use_editlist 0`；含 `fLaC` 的合并视频经 `repair_flac_video_container()` 以 `-ignore_editlist 1 -c copy -use_editlist 0 -movflags +faststart+negative_cts_offsets` 恢复尾包并保留视频帧与 PTS。
+- **修复与现状**：原生 UGC 主链路（`media/ffmpeg.py::mux_dash_streams`）在检测到 FLAC 音频流时从源头设 `-use_editlist 0` 一次性封装；兼容层与复用提取路径（`extract_audio_single_pass` / `repair_audio_container`）均显式 `-f mp4 -movflags +faststart`，并通过 `media/isobmff.py` 的有边界盒解析仅对含 `fLaC` 的文件设 `-use_editlist 0`；含 `fLaC` 的兼容层合并视频经 `repair_flac_video_container()` 以 `-ignore_editlist 1 -c copy -use_editlist 0 -movflags +faststart+negative_cts_offsets` 恢复尾包并保留视频帧与 PTS。
 - **验证入口**：`tests/media/test_integration.py::test_inprocess_ytdlp_and_single_pass_ffmpeg_pipeline`（96 kHz / 24-bit FLAC、ALAC 与 48 kHz 5.1 E-AC-3 压缩包及解码 PCM SHA-256 + 视频 PTS 回归）、`tests/media/test_integration.py::test_repair_preserves_aac_encoder_delay`、`tests/media/test_ffmpeg_and_isobmff.py::test_isobmff_nonexistent_and_non_mp4`。E-AC-3 合成样本不等于真实 Atmos/JOC 轨道实测。
 - **使用边界**：v1.0 提供 `--acodec flac|aac` 等偏好选项，但实际可用音轨仍受账号权限与视频源限制；标题含“杜比”或“Hi-Res”不代表当前账号可获取对应音轨。
 
@@ -24,7 +24,7 @@
 ### 配置显式直连仍使用环境代理
 
 - **范围与现象**：v0.2.9 起修正，v1.0 迁移至 `httpx[socks]` 与进程内 `yt-dlp` 后继续固化；`proxy = ""` 若被 `or None` 归一，或未同步传给 `yt-dlp`，会导致环境变量 `HTTP_PROXY` / `HTTPS_PROXY` 再次生效。
-- **有效修复**：`core/config.py::resolve_proxy()` 严格区分 `None`（未配置，回退环境代理）与 `""`（显式直连）；`core/http.py::BiliHttpClient` 在直连时显式 `trust_env=False`，`media/ytdlp_adapter.py` 显式透传 `proxy=""` 给 `yt_dlp.YoutubeDL`。
+- **有效修复**：`core/config.py::resolve_proxy()` 严格区分 `None`（未配置，回退环境代理）与 `""`（显式直连）；`core/http.py::BiliHttpClient`（同时服务 API 与原生 `media/stream.py` 下载）在直连时显式 `trust_env=False`，`media/ytdlp_adapter.py` 兼容层同样显式透传 `proxy=""` 给 `yt_dlp.YoutubeDL`。
 - **验证入口**：`tests/core/test_config.py::test_resolve_proxy_precedence_and_validation`、`tests/core/test_http_and_wbi.py::test_http_client_supports_socks5_and_direct_config`、`tests/media/test_integration.py::test_direct_proxy_blocks_env_proxy_and_conflict_and_cancel_policies`。
 
 ### FFmpeg 写文件失败但目录看起来可写（Windows CFA）
@@ -44,6 +44,18 @@
 - **范围与现象**：v0.4.0 修正；本地构建曾包含 `output/` / `tmp/` 中的未跟踪文件（含 `.env*`）。Git 未跟踪不能保证打包排除。
 - **有效修复**：Hatch sdist 使用显式 `include` 白名单；`.github/workflows/publish.yml` 在发布前扫描 `.tar.gz`，阻断 `tmp`、`output`、`session.json`、`.session.lock`、旧版凭证文件名及 `.env*` 进入归档。
 - **复测条件**：执行 `uv build` 后同时检查当前版本的 wheel 与 sdist 成员列表，不复用真实凭证测试泄露防护。
+
+### `session.json` 跨用户/旧版明文文件无法读取
+
+- **范围与现象**：将 Windows 本机 DPAPI 加密封装的 `session.json`（schema v2）复制到其他用户/机器，或手动向会话目录放回旧版明文 v1 `session.json` 时，登录检查会安全拒绝并提示重新扫码。
+- **设计原因**：Windows DPAPI 密钥绑定当前系统用户，跨用户/跨机器无法解密属于预期保护；同时 v2 不再静默接受明文会话文件。遇到该提示直接执行 `bili-dl auth login` 重新扫码即可（执行 `bili-dl auth logout` 也可在不阻塞的情况下清理损坏文件）。
+- **验证入口**：`tests/auth/test_credential_and_store.py`。
+
+### 原生下载出现 `native_dash_fallback` 告警
+
+- **范围与现象**：少数非标准 DASH 编码、试看流或旧版分段流在原生主链路无法直接匹配时，任务会发出 `native_dash_fallback` 告警并自动切换到 `yt-dlp` 公开 API 兼容层继续完成下载。
+- **处理方式**：属于正常的可靠回退行为；仅当常规 UGC 视频频繁触发该告警时，再核对 B 站 `/x/player/wbi/playurl` 返回字段变化。
+- **验证入口**：`tests/media/test_playurl_and_stream.py`。
 
 ### Git 状态显示修改而内容 diff 为空
 
