@@ -1,39 +1,43 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/banner-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/banner-light.svg">
-  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/banner-light.svg" alt="bili-dl — Cross-platform Bilibili toolkit for humans and AI agents" width="760">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/banner-dark.svg?v=1.4.8">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/banner-light.svg?v=1.4.8">
+  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/banner-light.svg?v=1.4.8" alt="bili-dl — Cross-platform Bilibili toolkit for humans and AI agents" width="760">
 </picture>
+
+<h3>面向人与 AI Agent 的跨平台 B 站内容工具箱</h3>
+
+<p>
+  视频 · 音频 · 字幕 · 封面 · 评论 · AI 摘要<br>
+  本地网页端 · 全屏终端界面 · 脚本化 CLI · Python SDK · 内置 FFmpeg 免配置
+</p>
+
+<p>
+  <a href="https://pypi.org/project/bili-dl/"><img src="https://img.shields.io/pypi/v/bili-dl?style=flat-square&logo=pypi&logoColor=white&color=00a1d6" alt="PyPI"></a>
+  <a href="https://pypi.org/project/bili-dl/"><img src="https://img.shields.io/pypi/dm/bili-dl?style=flat-square&color=fb7299&label=downloads" alt="Downloads"></a>
+  <a href="https://github.com/Echoziness/bili-dl/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Echoziness/bili-dl/ci.yml?branch=main&style=flat-square&logo=github&label=CI" alt="CI"></a>
+  <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.11%2B-3776ab?style=flat-square&logo=python&logoColor=white" alt="Python 3.11+"></a>
+  <a href="https://github.com/Echoziness/bili-dl/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-2ea44f?style=flat-square" alt="License: MIT"></a>
+</p>
+
+<p>
+  <strong>简体中文</strong> · <a href="https://github.com/Echoziness/bili-dl/blob/main/README.en.md">English</a>
+  &nbsp;&nbsp;|&nbsp;&nbsp;
+  <a href="#快速上手">快速上手</a> ·
+  <a href="#给人用也给-ai-用">核心能力</a> ·
+  <a href="#为-ai-与-agent-准备的摘要模式">AI 摘要</a> ·
+  <a href="#python-sdk">SDK</a> ·
+  <a href="#常用命令">命令</a> ·
+  <a href="https://github.com/Echoziness/bili-dl/blob/main/docs/usage.md">文档</a>
+</p>
 
 <br>
 
-**简体中文** · [English](https://github.com/Echoziness/bili-dl/blob/main/README.en.md)
-
-<p>
-  <strong>面向人与 AI Agent 的跨平台 B 站内容工具箱</strong><br>
-  视频、音频、字幕、封面、评论与 AI 摘要 · 本地网页端 · 全屏终端界面 · 脚本化 CLI · Python SDK · 内置 FFmpeg 免配置
-</p>
-
-[![PyPI](https://img.shields.io/pypi/v/bili-dl?style=flat-square&logo=pypi&logoColor=white&color=00a1d6)](https://pypi.org/project/bili-dl/)
-[![Downloads](https://img.shields.io/pypi/dm/bili-dl?style=flat-square&color=fb7299&label=downloads)](https://pypi.org/project/bili-dl/)
-[![CI](https://img.shields.io/github/actions/workflow/status/Echoziness/bili-dl/ci.yml?branch=main&style=flat-square&logo=github&label=CI)](https://github.com/Echoziness/bili-dl/actions/workflows/ci.yml)
-[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776ab?style=flat-square&logo=python&logoColor=white)](https://www.python.org/downloads/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f?style=flat-square)](https://github.com/Echoziness/bili-dl/blob/main/LICENSE)
-
-<p>
-  <a href="#快速上手">快速上手</a> ·
-  <a href="#给人用也给-ai-用">核心能力</a> ·
-  <a href="#为-ai-与-agent-准备的摘要模式">AI 摘要模式</a> ·
-  <a href="#python-sdk">Python SDK</a> ·
-  <a href="#常用命令">常用命令</a> ·
-  <a href="https://github.com/Echoziness/bili-dl/blob/main/docs/usage.md">完整文档</a>
-</p>
-
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/web-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/web-light.png">
-  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/web-light.png" alt="bili-dl 本地网页界面：贴链接自动识别封面、字幕与视/音/文一键操作" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/web-dark.png?v=2">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/web-light.png?v=2">
+  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/web-light.png?v=2" alt="bili-dl 本地网页界面：贴链接自动识别封面、字幕与视/音/文一键操作" width="100%">
 </picture>
 
 </div>
@@ -104,16 +108,18 @@ bili-dl digest BV1ra411d7xU --comment-depth deep      # 前 50 条热评 + 前 1
 - **字幕正文**：`[00:00]` 时间戳逐行排列（无官方字幕时诚实标注 `unavailable`，不会报错中断）。
 - **精选评论**：去噪后的高赞主评论与热门楼中楼，标注 `[置顶]`、`[UP]`、`[UP赞]` 与截断状态。
 
-<details>
-<summary><strong>查看更多界面与快捷键</strong>：全屏终端交互界面（TUI）明/暗预览与快捷键</summary>
+## 全屏终端界面（TUI）
 
-<br>
+习惯纯键盘操作或在 SSH / 终端里工作时，直接运行 `bili-dl` 即可进入无框全屏交互界面，与网页端共用同一套「视 · 音 · 文」单列直达流程：
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-light.png">
-  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-dark.png" alt="bili-dl 全屏终端交互界面：单列聚焦舞台与视/音/文单键直达" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-dark.png?v=2">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-light.png?v=2">
+  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-dark.png?v=2" alt="bili-dl 全屏终端交互界面：单列聚焦舞台与视/音/文单键直达" width="100%">
 </picture>
+
+<details>
+<summary><strong>查看终端界面快捷键</strong></summary>
 
 <br>
 

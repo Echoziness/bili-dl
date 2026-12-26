@@ -1,39 +1,43 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/banner-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/banner-light.svg">
-  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/banner-light.svg" alt="bili-dl — Cross-platform Bilibili toolkit for humans and AI agents" width="760">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/banner-dark.svg?v=1.4.8">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/banner-light.svg?v=1.4.8">
+  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/banner-light.svg?v=1.4.8" alt="bili-dl — Cross-platform Bilibili toolkit for humans and AI agents" width="760">
 </picture>
 
-<br>
-
-[简体中文](https://github.com/Echoziness/bili-dl/blob/main/README.md) · **English**
+<h3>Cross-platform Bilibili toolkit for humans and AI agents</h3>
 
 <p>
-  <strong>A cross-platform Bilibili toolkit built for both humans and AI agents</strong><br>
-  Video, audio, subtitles, covers, comments &amp; AI digests · Local Web UI · Full-screen TUI · Scriptable CLI · Python SDK · Bundled FFmpeg
+  Video · Audio · Subtitles · Covers · Comments · AI Digests<br>
+  Local Web UI · Full-screen TUI · Scriptable CLI · Python SDK · Bundled FFmpeg
 </p>
 
-[![PyPI](https://img.shields.io/pypi/v/bili-dl?style=flat-square&logo=pypi&logoColor=white&color=00a1d6)](https://pypi.org/project/bili-dl/)
-[![Downloads](https://img.shields.io/pypi/dm/bili-dl?style=flat-square&color=fb7299&label=downloads)](https://pypi.org/project/bili-dl/)
-[![CI](https://img.shields.io/github/actions/workflow/status/Echoziness/bili-dl/ci.yml?branch=main&style=flat-square&logo=github&label=CI)](https://github.com/Echoziness/bili-dl/actions/workflows/ci.yml)
-[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776ab?style=flat-square&logo=python&logoColor=white)](https://www.python.org/downloads/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f?style=flat-square)](https://github.com/Echoziness/bili-dl/blob/main/LICENSE)
+<p>
+  <a href="https://pypi.org/project/bili-dl/"><img src="https://img.shields.io/pypi/v/bili-dl?style=flat-square&logo=pypi&logoColor=white&color=00a1d6" alt="PyPI"></a>
+  <a href="https://pypi.org/project/bili-dl/"><img src="https://img.shields.io/pypi/dm/bili-dl?style=flat-square&color=fb7299&label=downloads" alt="Downloads"></a>
+  <a href="https://github.com/Echoziness/bili-dl/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Echoziness/bili-dl/ci.yml?branch=main&style=flat-square&logo=github&label=CI" alt="CI"></a>
+  <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.11%2B-3776ab?style=flat-square&logo=python&logoColor=white" alt="Python 3.11+"></a>
+  <a href="https://github.com/Echoziness/bili-dl/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-2ea44f?style=flat-square" alt="License: MIT"></a>
+</p>
 
 <p>
+  <a href="https://github.com/Echoziness/bili-dl/blob/main/README.md">简体中文</a> · <strong>English</strong>
+  &nbsp;&nbsp;|&nbsp;&nbsp;
   <a href="#quick-start">Quick Start</a> ·
   <a href="#built-for-humans-and-ai-agents">Why bili-dl</a> ·
-  <a href="#ai--agent-digest-mode">AI Digest Mode</a> ·
-  <a href="#python-sdk">Python SDK</a> ·
+  <a href="#ai--agent-digest-mode">AI Digest</a> ·
+  <a href="#python-sdk">SDK</a> ·
   <a href="#command-reference">Commands</a> ·
   <a href="https://github.com/Echoziness/bili-dl/blob/main/docs/usage.md">Docs</a>
 </p>
 
+<br>
+
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/web-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/web-light.png">
-  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/web-light.png" alt="bili-dl local Web UI showing auto-detected cover art, subtitles, and one-click Video / Audio / Text actions" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/web-dark.png?v=2">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/web-light.png?v=2">
+  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/web-light.png?v=2" alt="bili-dl local Web UI showing auto-detected cover art, subtitles, and one-click Video / Audio / Text actions" width="100%">
 </picture>
 
 </div>
@@ -104,16 +108,18 @@ The single file organizes everything into three clean sections (ready to drop in
 - **Subtitles**: `[00:00]` timestamped lines (reports `unavailable` cleanly when a video has no official subtitles).
 - **Comments**: noise-stripped hot comments and key replies, flagging pinned items, the video creator (`[UP]`), creator likes, and truncation status.
 
-<details>
-<summary><strong>More Screenshots &amp; Keybindings</strong>: Full-Screen TUI (Dark / Light) &amp; Shortcuts</summary>
+## Full-Screen Terminal UI (TUI)
 
-<br>
+Prefer keyboard-first control or working over SSH? Run `bili-dl` to open the borderless full-screen TUI built around the same Video · Audio · Text workflow:
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-light.png">
-  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-dark.png" alt="bili-dl full-screen terminal UI with single-column stage and one-key Video / Audio / Text actions" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-dark.png?v=2">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-light.png?v=2">
+  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-dark.png?v=2" alt="bili-dl full-screen terminal UI with single-column stage and one-key Video / Audio / Text actions" width="100%">
 </picture>
+
+<details>
+<summary><strong>View TUI Keybindings</strong></summary>
 
 <br>
 
