@@ -1,14 +1,7 @@
 /* bili-dl Textual TUI — Product-first single-column stage & progressive-disclosure modals */
 
-* {
-    scrollbar-size: 1 1;
-    scrollbar-color: $panel-lighten-1;
-    scrollbar-color-hover: $primary;
-    scrollbar-color-active: $primary;
-    scrollbar-background: $background;
-    scrollbar-background-hover: $background;
-    scrollbar-background-active: $background;
-}
+/* Only narrow Textual's 2-col vertical scrollbar; preserve widget horizontal defaults (e.g. Input: 0). */
+Widget { scrollbar-size-vertical: 1; }
 
 Screen { background: $background; color: $foreground; }
 
@@ -65,14 +58,16 @@ Input:focus, TextArea:focus { background: $panel-lighten-1; border-left: thick $
 Input > .input--placeholder { color: $text-muted; }
 
 .row-inline { layout: horizontal; height: auto; align: left middle; }
-.row-inline Input { width: 1fr; margin-right: 1; }
+.row-inline Input { width: 1fr; }
 .row-inline Button { margin-left: 1; }
-.option-row, .option-row-last { layout: horizontal; height: auto; align: left middle; margin-bottom: 1; }
-.option-row-last { margin-bottom: 0; }
-.option-key { width: 10; color: $text-muted; content-align: left middle; }
-.sheet-label { color: $text-muted; }
-.field-gap, .subtle-note { margin-top: 1; }
-.subtle-note { color: $text-muted; }
+.option-row { layout: horizontal; height: auto; align: left middle; margin: 0 0 1 0; }
+.option-row-last { layout: horizontal; height: auto; align: left middle; margin: 0; }
+.option-row.field-gap { margin: 1 0; }
+.option-row-last.field-gap { margin: 1 0 0 0; }
+.option-key { width: 11; color: $text-muted; content-align: left middle; }
+.sheet-label { color: $text-muted; margin: 0 0 1 0; }
+.sheet-label.field-gap { margin: 1 0; }
+.subtle-note { color: $text-muted; margin: 1 0 0 0; }
 .kv-line { height: auto; }
 
 .pill-group { width: 1fr; height: auto; align: left middle; }
@@ -131,14 +126,15 @@ Collapsible > Contents { background: $surface; padding: 1 2; margin-top: 1; }
 
 /* ── Floating Modals & Full-Screen QR Overlay ───────────────────────── */
 ModalScreen { align: center middle; background: $background 82%; }
-#modal-box { width: 74; max-width: 94%; max-height: 92%; background: $surface; border: none; border-left: thick $primary; padding: 1 2; overflow-y: auto; }
-#sheet-modal { width: 84; max-width: 96%; max-height: 92%; background: $background; border: none; border-left: thick $primary; padding: 1 2; }
+#modal-box { width: 76; max-width: 94%; max-height: 92%; background: $surface; border: none; border-left: thick $primary; padding: 1 3; overflow-y: auto; }
+#sheet-modal { width: 92; max-width: 94%; max-height: 92%; background: $background; border: none; border-left: thick $primary; padding: 1 3; }
+#sheet-modal .surface-sheet { padding: 1 3; }
 .sheet-modal-header { layout: horizontal; height: auto; align: left middle; }
 .modal-title { width: 1fr; color: $foreground; text-style: bold; }
-.sheet-subtitle { color: $text-muted; margin-bottom: 1; }
+.sheet-subtitle { color: $text-muted; margin: 0 0 1 0; }
 .modal-actions { layout: horizontal; height: auto; align: right middle; margin-top: 2; }
 
-#batch-targets { height: 6; margin-top: 1; }
+#batch-targets { height: 6; margin: 1 0 0 0; }
 #batch-table { height: 8; margin-top: 1; background: $surface; border: none; }
 #batch-live-row { layout: horizontal; height: auto; align: left middle; background: $surface; border-left: thick $primary; padding: 0 2; margin-bottom: 1; }
 #batch-live-status { width: 1fr; color: $primary; }
@@ -170,4 +166,3 @@ Button:ansi.-error { border: none !important; background: ansi_default !importan
 Button:ansi.-warning { border: none !important; background: ansi_default !important; color: $warning !important; text-style: bold; }
 
 .hidden { display: none; }
-Footer { background: $background; border: none; }

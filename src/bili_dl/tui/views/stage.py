@@ -190,7 +190,7 @@ class MainStage(VerticalScroll):
             with Vertical(id="empty-hints"):
                 yield Static(Text(""), id="stage-pref-summary", classes="hint-line")
                 yield Static(
-                    Text("Ctrl+B 批量与清单 · Ctrl+A 账号扫码 · Ctrl+S 偏好 · Ctrl+T 主题"),
+                    Text("Ctrl+U 清空输入 · Ctrl+B 批量 · Ctrl+A 账号 · Ctrl+S 偏好 · Ctrl+T 主题"),
                     classes="hint-line",
                 )
 

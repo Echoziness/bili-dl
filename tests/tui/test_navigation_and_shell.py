@@ -6,7 +6,7 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
-from textual.widgets import Button, Input
+from textual.widgets import Button, Footer, Input
 
 from bili_dl.core import AppConfig
 from bili_dl.tui import BiliTuiApp
@@ -73,5 +73,47 @@ def test_tui_zero_network_startup_modals_themes_logs_and_compact_topbar(tmp_path
             await pilot.pause()
             assert str(narrow_app.query_one("#btn-top-batch", Button).label) == "批量"
             assert str(narrow_app.query_one("#btn-top-settings", Button).label) == "偏好"
+
+    asyncio.run(scenario())
+
+
+def test_long_input_does_not_render_horizontal_scrollbar(tmp_path: Path) -> None:
+    """Long URLs pasted into single-line Inputs must scroll text without a horizontal scrollbar."""
+    from textual.events import Paste
+
+    long_url = (
+        "https://space.bilibili.com/14710405/lists/123456789"
+        "?type=season&spm_id_from=333.999.0.0&extra=abcdefghijklm"
+    )
+
+    async def scenario() -> None:
+        app = BiliTuiApp(config=AppConfig(), session_dir=tmp_path)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            stage_input = app.query_one("#stage-input", Input)
+            stage_input.post_message(Paste(long_url))
+            await pilot.pause()
+            assert stage_input.value == long_url
+            assert stage_input.styles.scrollbar_size_horizontal == 0
+            assert stage_input.scrollbar_gutter.bottom == 0
+            assert stage_input.content_size.height == 1
+            stage_svg = app.export_screenshot()
+            assert "space.bilibili.com" in stage_svg or "extra=abcdefghijklm" in stage_svg
+
+            footer = app.query_one(Footer)
+            assert footer.styles.scrollbar_size_horizontal == 0
+            assert footer.scrollbar_gutter.bottom == 0
+
+            await pilot.press("ctrl+b")
+            await pilot.pause()
+            batch_input = app.screen.query_one("#batch-list-url", Input)
+            batch_input.post_message(Paste(long_url))
+            await pilot.pause()
+            assert batch_input.value == long_url
+            assert batch_input.styles.scrollbar_size_horizontal == 0
+            assert batch_input.scrollbar_gutter.bottom == 0
+            assert batch_input.content_size.height == 1
+            batch_svg = app.export_screenshot()
+            assert "space.bilibili.com" in batch_svg or "extra=abcdefghijklm" in batch_svg
 
     asyncio.run(scenario())

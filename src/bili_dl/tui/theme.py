@@ -4,6 +4,42 @@ from __future__ import annotations
 
 from textual.theme import Theme
 
+
+def _theme_variables(
+    *,
+    primary: str,
+    border_blurred: str,
+    button_fg: str,
+    background: str,
+    footer_desc_fg: str,
+    cursor_fg: str,
+    selection_bg: str,
+    extra: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Build consistent Textual theme variables (including native scrollbar tokens)."""
+    variables = {
+        "border": primary,
+        "border-blurred": border_blurred,
+        "button-color-foreground": button_fg,
+        "footer-background": background,
+        "footer-key-foreground": primary,
+        "footer-description-foreground": footer_desc_fg,
+        "input-cursor-background": primary,
+        "input-cursor-foreground": cursor_fg,
+        "input-selection-background": selection_bg,
+        "scrollbar": border_blurred,
+        "scrollbar-hover": primary,
+        "scrollbar-active": primary,
+        "scrollbar-background": background,
+        "scrollbar-background-hover": background,
+        "scrollbar-background-active": background,
+        "scrollbar-corner-color": background,
+    }
+    if extra:
+        variables.update(extra)
+    return variables
+
+
 BILI_DARK_THEME = Theme(
     name="bili-dark",
     primary="#56B6E8",
@@ -18,17 +54,15 @@ BILI_DARK_THEME = Theme(
     warning="#E5B567",
     error="#E06C75",
     dark=True,
-    variables={
-        "border": "#56B6E8",
-        "border-blurred": "#2C313E",
-        "button-color-foreground": "#0E1116",
-        "footer-background": "#111215",
-        "footer-key-foreground": "#56B6E8",
-        "footer-description-foreground": "#7F8696",
-        "input-cursor-background": "#56B6E8",
-        "input-cursor-foreground": "#111215",
-        "input-selection-background": "#56B6E8 28%",
-    },
+    variables=_theme_variables(
+        primary="#56B6E8",
+        border_blurred="#2C313E",
+        button_fg="#0E1116",
+        background="#111215",
+        footer_desc_fg="#7F8696",
+        cursor_fg="#111215",
+        selection_bg="#56B6E8 28%",
+    ),
 )
 
 BILI_GRAY_THEME = Theme(
@@ -45,17 +79,15 @@ BILI_GRAY_THEME = Theme(
     warning="#E8BD70",
     error="#E57880",
     dark=True,
-    variables={
-        "border": "#68BCEB",
-        "border-blurred": "#454C5C",
-        "button-color-foreground": "#151820",
-        "footer-background": "#23262E",
-        "footer-key-foreground": "#68BCEB",
-        "footer-description-foreground": "#98A0B2",
-        "input-cursor-background": "#68BCEB",
-        "input-cursor-foreground": "#23262E",
-        "input-selection-background": "#68BCEB 28%",
-    },
+    variables=_theme_variables(
+        primary="#68BCEB",
+        border_blurred="#454C5C",
+        button_fg="#151820",
+        background="#23262E",
+        footer_desc_fg="#98A0B2",
+        cursor_fg="#23262E",
+        selection_bg="#68BCEB 28%",
+    ),
 )
 
 BILI_LIGHT_THEME = Theme(
@@ -72,17 +104,15 @@ BILI_LIGHT_THEME = Theme(
     warning="#A86B00",
     error="#C83E4D",
     dark=False,
-    variables={
-        "border": "#0E7AA8",
-        "border-blurred": "#D5D9D2",
-        "button-color-foreground": "#FFFFFF",
-        "footer-background": "#F4F4F2",
-        "footer-key-foreground": "#0E7AA8",
-        "footer-description-foreground": "#636B7A",
-        "input-cursor-background": "#0E7AA8",
-        "input-cursor-foreground": "#FFFFFF",
-        "input-selection-background": "#0E7AA8 22%",
-    },
+    variables=_theme_variables(
+        primary="#0E7AA8",
+        border_blurred="#D5D9D2",
+        button_fg="#FFFFFF",
+        background="#F4F4F2",
+        footer_desc_fg="#636B7A",
+        cursor_fg="#FFFFFF",
+        selection_bg="#0E7AA8 22%",
+    ),
 )
 
 BILI_TRANSPARENT_THEME = Theme(
@@ -100,19 +130,16 @@ BILI_TRANSPARENT_THEME = Theme(
     error="#E06C75",
     dark=True,
     ansi=True,
-    variables={
-        "ansi-background": "ansi_black",
-        "ansi-foreground": "ansi_white",
-        "border": "#56B6E8",
-        "border-blurred": "ansi_bright_black",
-        "button-color-foreground": "#0E1116",
-        "footer-background": "ansi_default",
-        "footer-key-foreground": "#56B6E8",
-        "footer-description-foreground": "ansi_default",
-        "input-cursor-background": "#56B6E8",
-        "input-cursor-foreground": "#0E1116",
-        "input-selection-background": "#56B6E8 30%",
-    },
+    variables=_theme_variables(
+        primary="#56B6E8",
+        border_blurred="ansi_bright_black",
+        button_fg="#0E1116",
+        background="ansi_default",
+        footer_desc_fg="ansi_default",
+        cursor_fg="#0E1116",
+        selection_bg="#56B6E8 30%",
+        extra={"ansi-background": "ansi_black", "ansi-foreground": "ansi_white"},
+    ),
 )
 
 CUSTOM_THEMES: tuple[Theme, ...] = (

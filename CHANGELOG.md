@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.7] - 2026-12-26
+
+### Fixed
+
+- **TUI single-line `Input` horizontal scrollbar overlay** (`tui/styles.tcss`, `tui/theme.py`): Moved scrollbar color tokens into Textual's native `Theme.variables` (`$scrollbar*`) and replaced `* { scrollbar-size: 1 1; }` with `Widget { scrollbar-size-vertical: 1; }`, preserving Textual's default `scrollbar-size-horizontal: 0` on `Input` and `Footer` so long pasted URLs scroll cleanly without being covered by a horizontal scrollbar.
+- **TUI modal vertical rhythm & width breathing room** (`tui/styles.tcss`): Replaced split `margin-top`/`margin-bottom` utility classes with atomic `margin` rules (fixing Textual CSS resetting `margin-bottom: 1` when `.option-row` combined with `.field-gap`, which glued `执行动作` and `冲突策略` together), gave `.sheet-label` clean bottom breathing space above inputs, unified inline input/button gaps, and widened `#sheet-modal` (`width: 92; padding: 1 3`) so list URL placeholders render completely without truncation.
+- **TUI input-clear shortcut discoverability** (`tui/views/stage.py`, `tui/widgets/dialogs.py`): Surfaced Textual's native `Ctrl+U` clear-input hint on the Stage 0 footer strip and in the `F1` Help modal (alongside `Ctrl+Shift+A` select-all).
+
 ## [1.4.6] - 2026-12-26
 
 ### Changed
@@ -1024,7 +1032,8 @@ the system *larger* without making it *simpler*.
 - `--version` is now exposed as `-V` (capital), since `-v` is taken by
   `--video`. Matches yt-dlp / curl / pip convention.
 
-[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.4.6...HEAD
+[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.4.7...HEAD
+[1.4.7]: https://github.com/Echoziness/bili-dl/compare/v1.4.6...v1.4.7
 [1.4.6]: https://github.com/Echoziness/bili-dl/compare/v1.4.0...v1.4.6
 [1.4.0]: https://github.com/Echoziness/bili-dl/compare/v1.3.5...v1.4.0
 [1.3.5]: https://github.com/Echoziness/bili-dl/compare/v1.3.0...v1.3.5
