@@ -36,6 +36,7 @@ from ..core.config import AppConfig, proxy_display_label
 from ..core.errors import BiliError, ConfigError, ErrorCode
 from ..core.events import STAGE_LABELS, CancelToken, EventSink
 from ..core.models import (
+    DEFAULT_COMMENT_LIMIT,
     DEFAULT_LIST_MAX_ITEMS,
     MAX_LIST_LIMIT,
     CommentDepth,
@@ -50,6 +51,7 @@ from ..core.models import (
     MediaRequest,
     QualityPreference,
     SubtitleRequest,
+    TaskRequest,
 )
 from ..core.paths import default_config_file
 from ..targets.lists import parse_list_reference
@@ -121,7 +123,7 @@ async def _read_json(request: Request) -> dict[str, Any]:
 
 def _build_request(
     cfg: AppConfig, security: SecurityManager, action: str, body: dict[str, Any]
-) -> tuple[str, Any]:
+) -> TaskRequest:
     """Translate flat Web JSON options into a typed Core SDK request object."""
     conflict = _opt_enum(body, "conflict", ConflictPolicy, cfg.download.conflict)
     out_dir = security.resolve_output_dir(_opt_str(body, "output_dir"), cfg.resolved_output_dir())
@@ -130,68 +132,54 @@ def _build_request(
         PartSelector.parse(parts)
 
     if action == "media":
-        return (
-            "media_request",
-            MediaRequest(
-                mode=_opt_enum(body, "mode", MediaMode, cfg.download.mode),
-                output_dir=out_dir,
-                audio_dir=security.resolve_output_dir(
-                    _opt_str(body, "audio_dir"), cfg.resolved_audio_dir()
-                ),
-                conflict=conflict,
-                quality=_opt_enum(body, "quality", QualityPreference, cfg.download.quality),
-                vcodec=cfg.download.vcodec,
-                acodec=cfg.download.acodec,
-                filename_template=cfg.download.filename_template,
-                parts=parts,
+        return MediaRequest(
+            mode=_opt_enum(body, "mode", MediaMode, cfg.download.mode),
+            output_dir=out_dir,
+            audio_dir=security.resolve_output_dir(
+                _opt_str(body, "audio_dir"), cfg.resolved_audio_dir()
             ),
+            conflict=conflict,
+            quality=_opt_enum(body, "quality", QualityPreference, cfg.download.quality),
+            vcodec=cfg.download.vcodec,
+            acodec=cfg.download.acodec,
+            filename_template=cfg.download.filename_template,
+            parts=parts,
         )
     if action == "subtitle":
-        return (
-            "subtitle_request",
-            SubtitleRequest(
-                output_dir=out_dir,
-                languages=cfg.subtitles.languages,
-                conflict=conflict,
-                filename_template=cfg.download.filename_template,
-                parts=parts,
-            ),
+        return SubtitleRequest(
+            output_dir=out_dir,
+            languages=cfg.subtitles.languages,
+            conflict=conflict,
+            filename_template=cfg.download.filename_template,
+            parts=parts,
         )
     if action == "cover":
-        return (
-            "cover_request",
-            CoverRequest(
-                output_dir=out_dir,
-                conflict=conflict,
-                filename_template=cfg.download.filename_template,
-            ),
+        return CoverRequest(
+            output_dir=out_dir,
+            conflict=conflict,
+            filename_template=cfg.download.filename_template,
         )
     if action == "comments":
-        return (
-            "comment_request",
-            CommentRequest(
-                output_dir=out_dir,
-                sort=_opt_enum(body, "sort", CommentSort, cfg.comments.sort),
-                limit=_opt_int(body, "limit"),
-                fields=cfg.comments.fields,
-                conflict=conflict,
-                filename_template=cfg.download.filename_template,
-                with_replies=bool(body.get("with_replies", False)),
-            ),
+        raw_limit = _opt_int(body, "limit", default=DEFAULT_COMMENT_LIMIT, lo=0, hi=5000)
+        return CommentRequest(
+            output_dir=out_dir,
+            sort=_opt_enum(body, "sort", CommentSort, cfg.comments.sort),
+            limit=(None if raw_limit == 0 else raw_limit),
+            fields=cfg.comments.fields,
+            conflict=conflict,
+            filename_template=cfg.download.filename_template,
+            with_replies=bool(body.get("with_replies", False)),
         )
     if action == "digest":
-        return (
-            "digest_request",
-            DigestRequest(
-                output_dir=out_dir,
-                output_format=_opt_enum(body, "format", DigestFormat, DigestFormat.MD),
-                comment_depth=_opt_enum(body, "comment_depth", CommentDepth, CommentDepth.STANDARD),
-                comment_sort=_opt_enum(body, "comment_sort", CommentSort, CommentSort.HOT),
-                languages=cfg.subtitles.languages,
-                parts=parts,
-                conflict=conflict,
-                filename_template=cfg.download.filename_template,
-            ),
+        return DigestRequest(
+            output_dir=out_dir,
+            output_format=_opt_enum(body, "format", DigestFormat, DigestFormat.MD),
+            comment_depth=_opt_enum(body, "comment_depth", CommentDepth, CommentDepth.STANDARD),
+            comment_sort=_opt_enum(body, "comment_sort", CommentSort, CommentSort.HOT),
+            languages=cfg.subtitles.languages,
+            parts=parts,
+            conflict=conflict,
+            filename_template=cfg.download.filename_template,
         )
     raise ConfigError(ErrorCode.CONFIG_INVALID, "不支持的任务类型。")
 
@@ -347,25 +335,21 @@ def create_app(
 
         def _do() -> dict[str, Any]:
             with runtime.open_client() as client:
-                meta = client.resolve_video(target)
-                subs: list[dict[str, Any]] = []
-                warn: Optional[str] = None
-                try:
-                    for page, tracks in client.list_subtitles(
-                        meta.canonical_url, parts=str(meta.selected_parts[0].part)
-                    ):
-                        subs.append(
-                            {
-                                "part": page.part,
-                                "tracks": [
-                                    {"lan": t.lan, "lan_doc": t.lan_doc, "is_ai": t.is_ai}
-                                    for t in tracks
-                                ],
-                            }
-                        )
-                except BiliError as exc:
-                    warn = exc.message
-                return {"video": meta.to_dict(), "subtitles": subs, "subtitle_warning": warn}
+                info = client.inspect_video(target)
+                subs = [
+                    {
+                        "part": page.part,
+                        "tracks": [
+                            {"lan": t.lan, "lan_doc": t.lan_doc, "is_ai": t.is_ai} for t in tracks
+                        ],
+                    }
+                    for page, tracks in info.subtitles
+                ]
+                return {
+                    "video": info.meta.to_dict(),
+                    "subtitles": subs,
+                    "subtitle_warning": info.subtitle_warning,
+                }
 
         return JSONResponse(await asyncio.to_thread(_do))
 
@@ -376,7 +360,8 @@ def create_app(
             raise ConfigError(ErrorCode.CONFIG_INVALID, "视频链接不能为空。")
         if "b23.tv" not in target:
             parse_reference(target)
-        _kw, req = _build_request(config, security, "digest", body)
+        req = _build_request(config, security, "digest", body)
+        assert isinstance(req, DigestRequest)
 
         def runner(client: BiliClient, on_event: EventSink, cancel: CancelToken) -> dict[str, Any]:
             payload = client.build_digest(target, req, on_event=on_event, cancel=cancel)
@@ -434,34 +419,15 @@ def create_app(
         if len(targets) == 1 and "b23.tv" not in targets[0]:
             parse_reference(targets[0])
 
-        kw_name, req_obj = _build_request(config, security, action, body)
+        req_obj = _build_request(config, security, action, body)
         is_batch = raw_text is not None or len(targets) > 1
 
         def runner(client: BiliClient, on_event: EventSink, cancel: CancelToken) -> dict[str, Any]:
             if is_batch:
-                br = client.download_batch(
-                    targets, on_event=on_event, cancel=cancel, **{kw_name: req_obj}
-                )
+                br = client.run_batch(targets, req_obj, on_event=on_event, cancel=cancel)
                 return {"batch_result": br.to_dict()}
-            t = targets[0]
-            dispatch: dict[str, Callable[[], Any]] = {
-                "media": lambda: client.download_media(
-                    t, req_obj, on_event=on_event, cancel=cancel
-                ),
-                "subtitle": lambda: client.download_subtitles(
-                    t, req_obj, on_event=on_event, cancel=cancel
-                ),
-                "cover": lambda: client.download_cover(
-                    t, req_obj, on_event=on_event, cancel=cancel
-                ),
-                "comments": lambda: client.download_comments(
-                    t, req_obj, on_event=on_event, cancel=cancel
-                ),
-                "digest": lambda: client.download_digest(
-                    t, req_obj, on_event=on_event, cancel=cancel
-                ),
-            }
-            return {"task_result": dispatch[action]().to_dict()}
+            res = client.run(targets[0], req_obj, on_event=on_event, cancel=cancel)
+            return {"task_result": res.to_dict()}
 
         label = f"批量 ({action} · {len(targets)} 项)" if is_batch else f"{action} · {targets[0]}"
         return JSONResponse(

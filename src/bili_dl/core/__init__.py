@@ -76,6 +76,7 @@ from .http import (
     unwrap_api_data,
 )
 from .models import (
+    DEFAULT_COMMENT_LIMIT,
     DEFAULT_LIST_MAX_ITEMS,
     DEFAULT_REPLY_LIMIT,
     MAX_LIST_LIMIT,
@@ -97,6 +98,7 @@ from .models import (
     MediaRequest,
     QualityPreference,
     SubtitleRequest,
+    TaskRequest,
     TaskResult,
     TaskStatus,
     VideoCodecPreference,
@@ -123,6 +125,7 @@ __all__ = [
     "AUTH_TIMEOUT",
     "CONFIG_FILENAME",
     "CONFIG_SCHEMA_VERSION",
+    "DEFAULT_COMMENT_LIMIT",
     "DEFAULT_LIST_MAX_ITEMS",
     "DEFAULT_MULTI_TEMPLATE",
     "DEFAULT_REPLY_LIMIT",
@@ -188,6 +191,7 @@ __all__ = [
     "SubtitleNotFoundError",
     "SubtitleRequest",
     "TargetError",
+    "TaskRequest",
     "TaskResult",
     "TaskStatus",
     "UnsupportedTargetError",

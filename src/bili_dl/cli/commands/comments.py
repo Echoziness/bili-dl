@@ -10,6 +10,7 @@ import click
 from ...core.errors import BiliError
 from ...core.events import CancelToken
 from ...core.models import (
+    DEFAULT_COMMENT_LIMIT,
     DEFAULT_REPLY_LIMIT,
     CommentFields,
     CommentRequest,
@@ -66,10 +67,11 @@ from ..presenter import (
 )
 @click.option(
     "--limit",
-    type=click.IntRange(min=1),
-    default=None,
+    type=click.IntRange(min=0),
+    default=DEFAULT_COMMENT_LIMIT,
+    show_default=True,
     metavar="N",
-    help="最多保存 N 条（主评论含置顶；楼中楼含主评论本身）",
+    help="最多保存 N 条（0 表示不限；主评论含置顶，楼中楼含主评论本身）",
 )
 @click.option("--full", is_flag=True, default=False, help="保留原始字段（默认仅保留阅读所需字段）")
 @click.option(
@@ -98,7 +100,7 @@ def comments_cmd(
     with_replies: bool,
     reply_limit: int,
     sort: Optional[str],
-    limit: Optional[int],
+    limit: int,
     full: bool,
     output_dir: Optional[Path],
     conflict: Optional[str],
@@ -159,7 +161,7 @@ def comments_cmd(
         output_dir=output_dir,
         root_id=root_id,
         sort=CommentSort(sort) if sort else cfg.comments.sort,
-        limit=limit,
+        limit=(None if limit == 0 else limit),
         fields=CommentFields.FULL if full else cfg.comments.fields,
         conflict=eff_conflict,
         filename_template=template or cfg.download.filename_template,

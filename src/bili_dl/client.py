@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Optional
@@ -31,6 +32,7 @@ from .core.models import (
     MediaMode,
     MediaRequest,
     SubtitleRequest,
+    TaskRequest,
     TaskResult,
     TaskStatus,
 )
@@ -38,6 +40,16 @@ from .core.paths import default_config_file
 from .core.wbi import WbiSigner
 from .media.service import MediaService
 from .targets.resolver import PageMeta, VideoMeta, resolve_video_meta
+
+
+@dataclass(frozen=True)
+class VideoInspection:
+    """Resolved video metadata paired with optional best-effort subtitle tracks."""
+
+    meta: VideoMeta
+    subtitles: tuple[tuple[PageMeta, tuple[SubtitleTrack, ...]], ...] = ()
+    subtitle_probed: bool = False
+    subtitle_warning: Optional[str] = None
 
 
 class BiliClient:
@@ -187,6 +199,29 @@ class BiliClient:
     ) -> list[tuple[PageMeta, tuple[SubtitleTrack, ...]]]:
         _cred, http, wbi = self._ensure_http()
         return self.subtitles.list_tracks(http, wbi, target, parts=parts)
+
+    def inspect_video(
+        self,
+        target: str,
+        *,
+        parts: Optional[str] = None,
+        probe_subtitles: bool = True,
+    ) -> VideoInspection:
+        """Resolve video metadata and optionally probe subtitles (soft-failing on subtitle errors)."""
+        _cred, http, wbi = self._ensure_http()
+        meta = resolve_video_meta(http, target, parts=parts)
+        if not probe_subtitles:
+            return VideoInspection(meta=meta)
+        probe_parts = parts
+        if probe_parts is None and meta.selected_parts:
+            probe_parts = str(meta.selected_parts[0].part)
+        try:
+            tracks = tuple(
+                self.subtitles.list_tracks(http, wbi, meta.canonical_url, parts=probe_parts)
+            )
+            return VideoInspection(meta=meta, subtitles=tracks, subtitle_probed=True)
+        except BiliError as exc:
+            return VideoInspection(meta=meta, subtitle_probed=False, subtitle_warning=exc.message)
 
     # ── Downloads ─────────────────────────────────────────────────────────
 
@@ -389,6 +424,45 @@ class BiliClient:
         except BiliError as exc:
             return TaskResult(target=target, status=TaskStatus.FAILED, error=exc.to_info())
         return self.lists.export(http, wbi, target, req, on_event=on_event, cancel=cancel)
+
+    def run(
+        self,
+        target: str,
+        request: TaskRequest,
+        *,
+        on_event: Optional[EventSink] = None,
+        cancel: Optional[CancelToken] = None,
+    ) -> TaskResult:
+        """Execute any typed single-target request through one unified SDK entry point."""
+        if isinstance(request, MediaRequest):
+            return self.download_media(target, request, on_event=on_event, cancel=cancel)
+        if isinstance(request, SubtitleRequest):
+            return self.download_subtitles(target, request, on_event=on_event, cancel=cancel)
+        if isinstance(request, CoverRequest):
+            return self.download_cover(target, request, on_event=on_event, cancel=cancel)
+        if isinstance(request, DigestRequest):
+            return self.download_digest(target, request, on_event=on_event, cancel=cancel)
+        return self.download_comments(target, request, on_event=on_event, cancel=cancel)
+
+    def run_batch(
+        self,
+        targets: Sequence[str],
+        request: TaskRequest,
+        *,
+        on_event: Optional[EventSink] = None,
+        cancel: Optional[CancelToken] = None,
+    ) -> BatchResult:
+        """Execute any typed request sequentially across multiple targets."""
+        return self.download_batch(
+            targets,
+            media_request=request if isinstance(request, MediaRequest) else None,
+            subtitle_request=request if isinstance(request, SubtitleRequest) else None,
+            cover_request=request if isinstance(request, CoverRequest) else None,
+            digest_request=request if isinstance(request, DigestRequest) else None,
+            comment_request=request if isinstance(request, CommentRequest) else None,
+            on_event=on_event,
+            cancel=cancel,
+        )
 
     def download_batch(
         self,

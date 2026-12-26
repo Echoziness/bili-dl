@@ -19,7 +19,7 @@ from .auth import (
     SessionSnapshot,
     SessionStore,
 )
-from .client import BiliClient
+from .client import BiliClient, VideoInspection
 from .content import (
     COMMENT_DEPTH_PRESETS,
     DIGEST_SCHEMA_VERSION,
@@ -32,6 +32,7 @@ from .content import (
     render_digest_markdown,
 )
 from .core import (
+    DEFAULT_COMMENT_LIMIT,
     DEFAULT_LIST_MAX_ITEMS,
     DEFAULT_REPLY_LIMIT,
     MAX_LIST_LIMIT,
@@ -89,6 +90,7 @@ from .core import (
     SubtitleNotFoundError,
     SubtitleRequest,
     TargetError,
+    TaskRequest,
     TaskResult,
     TaskStatus,
     UnsupportedTargetError,
@@ -107,14 +109,16 @@ from .targets import (
     TargetKind,
     VideoMeta,
     VideoStats,
+    classify_input,
     parse_batch_text,
     parse_list_reference,
 )
 
-__version__ = "1.4.0"
+__version__ = "1.4.6"
 
 __all__ = [
     "COMMENT_DEPTH_PRESETS",
+    "DEFAULT_COMMENT_LIMIT",
     "DEFAULT_LIST_MAX_ITEMS",
     "DEFAULT_REPLY_LIMIT",
     "DIGEST_SCHEMA_VERSION",
@@ -193,10 +197,12 @@ __all__ = [
     "SubtitleTrack",
     "TargetError",
     "TargetKind",
+    "TaskRequest",
     "TaskResult",
     "TaskStatus",
     "UnsupportedTargetError",
     "VideoCodecPreference",
+    "VideoInspection",
     "VideoList",
     "VideoMeta",
     "VideoStats",
@@ -204,6 +210,7 @@ __all__ = [
     "WarningInfo",
     "WbiError",
     "__version__",
+    "classify_input",
     "format_digest",
     "load_config",
     "parse_batch_text",

@@ -116,10 +116,12 @@ The single file organizes everything into three clean sections (ready to drop in
 
 | Shortcut | Action |
 | --- | --- |
-| `1` – `6` | Switch views (Download / Comments / Batch / Tools / Account / Settings) |
+| `Enter` / `/` | Auto-detect video or list URL / refocus input bar |
+| `v` `m` `c` / `a` / `d` `s` `r` | One-key actions after resolve: Video, All, Cover / Audio / AI Digest, Subtitles, Comments |
+| `Ctrl+B` / `Ctrl+A` / `Ctrl+S` | Open Batch & List / Account & QR / Preferences modal |
 | `Ctrl+T` | Cycle 4 themes (Dark / Gray / Light / Transparent) |
 | `Ctrl+L` | Toggle activity log drawer |
-| `Esc` | Cancel active task or dismiss modal |
+| `Esc` | Cancel task, unfocus input, return to home stage, or dismiss modal |
 | `F1` / `?` | Open keybindings & help |
 | `Ctrl+Q` | Quit application |
 

@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.6] - 2026-12-26
+
+### Changed
+
+- **Product-first Textual TUI redesign (`bili-dl` / `bili-dl tui`)** (`tui/app.py`, `tui/views/stage.py`, `tui/modals/`, `tui/styles.tcss`):
+  - Replaced the 20-column left rail and 6 fragmented form pages with a centered single-column stage (`max-width: 88`, fits cleanly inside `80×24` terminals) and 1-line minimal top bar (`● bili-dl` + `Ctrl+B` Batch / `Ctrl+A` Account / `Ctrl+S` Preferences).
+  - Stage 0 focuses the input immediately on startup with zero network probing and auto-routes inputs via shared `classify_input()` (single video / `b23.tv` → Stage 1 content view; collection/series/favorite/watchlater/UP URL → Batch & List modal with auto-extraction; multi-line paste → Batch queue).
+  - Stage 1 presents video metadata, subtitle availability badge (auto-disabling subtitle export when no online subtitles exist), conditional multi-part info, three horizontal **Video / Audio / Text (`视 · 音 · 文`)** action rows with single-key shortcuts (`v/m/c/a/d/s/r`, `/` to refocus input, `Esc` to cancel/back), and on-demand collapsible fine-tuning options.
+  - Unified Batch & List extraction modal (`Ctrl+B`) reuses Core `render_batch_manifest()` and cached `save_list()`, supports all 7 batch actions (video, audio, all, subtitle, AI digest, cover, comments), and preserves per-item status table and failed-only retry.
+  - Preserved all 4 calibrated terminal themes (Dark / Gray / Light / Transparent via `Ctrl+T`), full-screen half-block QR login modal, idle-hidden `TaskDock` + `Ctrl+L` log drawer, `NO_COLOR`, and `TERM=dumb` handling, while cutting TUI code from 4,588 lines to 3,333 lines (-27%, `styles.tcss` -80%).
+- **Safe default comment limit across SDK, CLI, Web, and TUI** (`core/models.py`, `cli/commands/comments.py`, `web/app.py`, `web/static/index.html`, `tui/views/stage.py`):
+  - Added `DEFAULT_COMMENT_LIMIT = 200` as the default for `CommentRequest.limit` (matching `DEFAULT_REPLY_LIMIT = 20` and `DEFAULT_LIST_MAX_ITEMS = 100`) to prevent accidental unbounded scraping and Bilibili rate-limit failures on high-traffic videos; explicit `0` (CLI `--limit 0`, Web, TUI) or `limit=None` (SDK) remains available for unbounded export.
+
+### Added
+
+- **Unified cross-frontend Core SDK helpers** (`core/models.py`, `client.py`, `targets/lists.py`):
+  - Exported `TaskRequest`, `VideoInspection`, `classify_input()`, `DEFAULT_COMMENT_LIMIT`, `BiliClient.run()`, `BiliClient.run_batch()`, and `BiliClient.inspect_video()`, eliminating duplicate request-dispatch and subtitle-probing logic across Web and TUI frontends.
+
 ## [1.4.0] - 2026-12-26
 
 ### Added
@@ -1006,7 +1024,8 @@ the system *larger* without making it *simpler*.
 - `--version` is now exposed as `-V` (capital), since `-v` is taken by
   `--video`. Matches yt-dlp / curl / pip convention.
 
-[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.4.6...HEAD
+[1.4.6]: https://github.com/Echoziness/bili-dl/compare/v1.4.0...v1.4.6
 [1.4.0]: https://github.com/Echoziness/bili-dl/compare/v1.3.5...v1.4.0
 [1.3.5]: https://github.com/Echoziness/bili-dl/compare/v1.3.0...v1.3.5
 [1.3.0]: https://github.com/Echoziness/bili-dl/compare/v1.2.1...v1.3.0

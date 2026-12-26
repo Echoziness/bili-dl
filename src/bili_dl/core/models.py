@@ -79,6 +79,7 @@ class ListKind(StrEnum):
     WATCHLATER = "watchlater"
 
 
+DEFAULT_COMMENT_LIMIT = 200
 DEFAULT_REPLY_LIMIT = 20
 DEFAULT_LIST_MAX_ITEMS = 100
 MAX_LIST_LIMIT = 1000
@@ -208,12 +209,15 @@ class CommentRequest:
     output_dir: Optional[Path] = None
     root_id: Optional[str] = None
     sort: CommentSort = CommentSort.NEWEST
-    limit: Optional[int] = None
+    limit: Optional[int] = DEFAULT_COMMENT_LIMIT
     fields: CommentFields = CommentFields.LEAN
     conflict: ConflictPolicy = ConflictPolicy.SKIP
     filename_template: Optional[str] = None
     with_replies: bool = False
     reply_limit: Optional[int] = DEFAULT_REPLY_LIMIT
+
+
+TaskRequest = MediaRequest | SubtitleRequest | CoverRequest | DigestRequest | CommentRequest
 
 
 @dataclass(frozen=True)

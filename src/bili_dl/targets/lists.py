@@ -5,12 +5,19 @@ from __future__ import annotations
 import re
 import urllib.parse
 from dataclasses import dataclass
-from typing import Optional
+from typing import Literal, Optional
 
-from ..core.errors import InvalidReferenceError, UnsupportedTargetError
+from ..core.errors import BiliError, InvalidReferenceError, UnsupportedTargetError
 from ..core.http import DEFAULT_TIMEOUT, BiliHttpClient
 from ..core.models import ListKind
-from .resolver import _BILI_HOSTS, _is_short_link, _split_url, extract_reference_text
+from .resolver import (
+    _BILI_HOSTS,
+    _is_short_link,
+    _split_url,
+    extract_reference_text,
+    parse_batch_text,
+    parse_reference,
+)
 
 _ML_RE = re.compile(r"ml([0-9]{1,20})", flags=re.IGNORECASE)
 _SPACE_ROOT_RE = re.compile(r"/([0-9]{1,20})(?:/(?:upload/)?video)?/?$")
@@ -143,3 +150,24 @@ def resolve_list_reference(http: BiliHttpClient, raw: str) -> ParsedListReferenc
             http.public().resolve_redirect(short_url, timeout=DEFAULT_TIMEOUT)
         )
     return parse_list_reference(extracted)
+
+
+def classify_input(raw: str) -> Literal["video", "list", "batch", "invalid"]:
+    """Classify arbitrary user input into single video, list URL, multi-line batch, or invalid."""
+    trimmed = raw.strip()
+    if not trimmed:
+        return "invalid"
+    if "\n" in trimmed and len(parse_batch_text(trimmed)) > 1:
+        return "batch"
+    try:
+        parse_list_reference(trimmed)
+        return "list"
+    except BiliError:
+        pass
+    if "b23.tv" in trimmed:
+        return "video"
+    try:
+        parse_reference(trimmed)
+        return "video"
+    except BiliError:
+        return "invalid"

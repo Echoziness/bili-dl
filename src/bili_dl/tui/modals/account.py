@@ -1,22 +1,28 @@
-"""Borderless editorial account view with zero-network startup and on-demand verification."""
+"""Account & QR login modal (Stage 2 progressive disclosure)."""
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
+from typing import ClassVar, Optional
 
 from rich.text import Text
 from textual.app import ComposeResult
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.binding import Binding, BindingType
+from textual.containers import Horizontal, Vertical
 from textual.message import Message
+from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
 from ...auth.service import AuthStatus
 from ..runner import compact_path, sanitize_text
 
 
-class AccountView(VerticalScroll):
-    """Account management stage backed strictly by public BiliClient auth APIs."""
+class AccountModal(ModalScreen[None]):
+    """Read-only account status sheet with QR login trigger and logout confirmation."""
+
+    BINDINGS: ClassVar[list[BindingType]] = [
+        Binding("escape", "close", "关闭", priority=True),
+    ]
 
     class LoginRequested(Message):
         """User clicked QR login / switch account."""
@@ -25,29 +31,36 @@ class AccountView(VerticalScroll):
         """User explicitly requested read-only online auth_status() verification."""
 
     class LogoutRequested(Message):
-        """User clicked logout (app shows ConfirmModal before clearing session)."""
+        """User clicked logout (app confirms via ConfirmModal before clearing)."""
 
-    def __init__(self, *, id: Optional[str] = "account-view") -> None:
-        super().__init__(id=id, classes="stage-scroll")
+    def __init__(
+        self,
+        *,
+        session_file: Path,
+        has_local_session: bool,
+        auth_status: Optional[AuthStatus] = None,
+        busy: bool = False,
+    ) -> None:
+        super().__init__()
+        self._session_file = session_file
+        self._has_local_session = has_local_session
+        self._auth_status = auth_status
+        self._busy = busy
 
     def compose(self) -> ComposeResult:
-        with Vertical(classes="stage-column"):
-            yield Static(Text("账号与会话"), classes="page-title")
+        with Vertical(id="modal-box"):
+            with Horizontal(classes="sheet-modal-header"):
+                yield Static(Text("账号与扫码"), classes="modal-title")
+                yield Button("×", id="btn-acc-close", compact=True, flat=True)
             yield Static(
                 Text("独立扫码登录 · 单一 0o600 session.json · 每日自动续期事务"),
-                classes="page-subtitle",
+                classes="sheet-subtitle",
             )
 
-            with Vertical(id="acc-status-sheet", classes="hero-sheet"):
-                yield Static(Text("本地会话  检查中..."), id="acc-local-line", classes="kv-line")
-                yield Static(
-                    Text("在线状态  未检查（启动不主动联网，按需只读查询）", style="dim"),
-                    id="acc-online-line",
-                    classes="kv-line",
-                )
-                yield Static(
-                    Text("自动续期  —", style="dim"), id="acc-renewal-line", classes="kv-line"
-                )
+            with Vertical(classes="surface-sheet"):
+                yield Static(Text(""), id="acc-local-line", classes="kv-line")
+                yield Static(Text(""), id="acc-online-line", classes="kv-line")
+                yield Static(Text(""), id="acc-renewal-line", classes="kv-line")
 
             with Horizontal(classes="action-bar"):
                 yield Button("扫码登录 / 切换", id="btn-acc-login", variant="primary", flat=True)
@@ -56,21 +69,27 @@ class AccountView(VerticalScroll):
 
             yield Static(
                 Text(
-                    "说明\n"
-                    "  · 登录凭证仅存于受限权限的 session.json，磁盘绝不写入明文 Cookie 文件。\n"
-                    "  ·「检查状态」严格只读，不会修改或刷新本地会话。\n"
-                    "  · 执行下载或评论任务时若尚未登录，将自动弹出扫码窗口并在完成后续跑。",
+                    "· 登录凭证仅保存在受限权限的 session.json，磁盘绝不写明文 Cookie。\n"
+                    "·「检查状态」严格只读，不会改动或刷新本地会话。\n"
+                    "· 执行任务若未登录，将自动弹出全屏高清二维码并在登录后继续。",
                     style="dim",
                 ),
                 classes="subtle-note",
             )
 
+    def on_mount(self) -> None:
+        self.update_local_session(self._session_file, self._has_local_session)
+        self.update_auth_status(self._auth_status)
+        self.set_busy(self._busy)
+
     def set_busy(self, busy: bool) -> None:
-        self.query_one("#btn-acc-login", Button).disabled = busy
-        self.query_one("#btn-acc-check", Button).disabled = busy
-        self.query_one("#btn-acc-logout", Button).disabled = busy
+        self._busy = busy
+        for bid in ("btn-acc-login", "btn-acc-check", "btn-acc-logout"):
+            self.query_one(f"#{bid}", Button).disabled = busy
 
     def update_local_session(self, session_file: Path, exists: bool) -> None:
+        self._session_file = session_file
+        self._has_local_session = exists
         path_label = compact_path(session_file)
         if exists:
             line = Text.assemble(
@@ -93,59 +112,60 @@ class AccountView(VerticalScroll):
         *,
         error: Optional[str] = None,
     ) -> None:
-        online_widget = self.query_one("#acc-online-line", Static)
-        renewal_widget = self.query_one("#acc-renewal-line", Static)
+        self._auth_status = status
+        online_w = self.query_one("#acc-online-line", Static)
+        renewal_w = self.query_one("#acc-renewal-line", Static)
 
         if error is not None:
-            online_widget.update(
+            online_w.update(
                 Text.assemble(("在线状态  ", "dim"), (f"检查失败：{sanitize_text(error)}", "red"))
             )
             return
 
         if status is None:
-            online_widget.update(
-                Text("在线状态  未检查（点击「检查状态」按需只读查询）", style="dim")
-            )
-            renewal_widget.update(Text("自动续期  —", style="dim"))
+            online_w.update(Text("在线状态  未检查（启动不主动联网，按需只读查询）", style="dim"))
+            renewal_w.update(Text("自动续期  —", style="dim"))
             return
 
         if status.logged_in:
-            uname = sanitize_text(status.uname or "未知账号")
-            online_widget.update(
+            uname = sanitize_text(status.uname or "已登录")
+            online_w.update(
                 Text.assemble(("在线状态  ", "dim"), ("● ", "green"), (f"已登录：{uname}", "bold"))
             )
         else:
-            online_widget.update(
+            online_w.update(
                 Text.assemble(("在线状态  ", "dim"), ("○ 未登录或会话已失效", "yellow"))
             )
 
         if status.pending_confirmation:
-            renewal_text = "已启用（待完成上次续期确认）"
-            renewal_style = "yellow"
+            renewal_text, renewal_style = "已启用（待完成上次续期确认）", "yellow"
         elif status.auto_renewal_enabled:
-            renewal_text = "已启用"
-            renewal_style = "green"
+            renewal_text, renewal_style = "已启用", "green"
         else:
-            renewal_text = "未启用"
-            renewal_style = "dim"
+            renewal_text, renewal_style = "未启用", "dim"
 
         extra = ""
         if status.renewal_required is True:
             extra = " · 服务端建议续期（下次任务自动执行）"
         elif status.renewal_required is False:
             extra = " · 当前无需续期"
-        renewal_widget.update(
+        renewal_w.update(
             Text.assemble(("自动续期  ", "dim"), (renewal_text + extra, renewal_style))
         )
 
+    def action_close(self) -> None:
+        self.dismiss(None)
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        bid = event.button.id
+        bid = event.button.id or ""
         if bid == "btn-acc-login":
             self.post_message(self.LoginRequested())
         elif bid == "btn-acc-check":
             self.post_message(self.StatusCheckRequested())
         elif bid == "btn-acc-logout":
             self.post_message(self.LogoutRequested())
+        elif bid == "btn-acc-close":
+            self.dismiss(None)
         else:
             return
         event.stop()

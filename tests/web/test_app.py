@@ -13,6 +13,7 @@ from starlette.testclient import TestClient
 from bili_dl.auth.qr import QrSession
 from bili_dl.auth.service import AuthStatus, LoginResult
 from bili_dl.cli.app import cli
+from bili_dl.client import VideoInspection
 from bili_dl.content.lists import ListItem, VideoList
 from bili_dl.content.subtitles import SubtitleTrack
 from bili_dl.core.config import AppConfig, PathsConfig
@@ -103,6 +104,15 @@ class _FakeClient:
     ) -> list[tuple[PageMeta, tuple[SubtitleTrack, ...]]]:
         p1 = PageMeta(part=1, cid=101, title="P1", duration_seconds=241)
         return [(p1, (SubtitleTrack(lan="ai-zh", lan_doc="中文", url="https://sub", is_ai=True),))]
+
+    def inspect_video(
+        self, target: str, *, parts: Optional[str] = None, probe_subtitles: bool = True
+    ) -> VideoInspection:
+        meta = self.resolve_video(target, parts=parts)
+        subs = (
+            tuple(self.list_subtitles(meta.canonical_url, parts=parts)) if probe_subtitles else ()
+        )
+        return VideoInspection(meta=meta, subtitles=subs, subtitle_probed=probe_subtitles)
 
     def build_digest(
         self,
@@ -222,6 +232,26 @@ class _FakeClient:
         return BatchResult(
             items=tuple(TaskResult(target=t, status=TaskStatus.SUCCEEDED) for t in targets)
         )
+
+    def run(
+        self,
+        target: str,
+        request: Any,
+        *,
+        on_event: Optional[EventSink] = None,
+        cancel: Optional[CancelToken] = None,
+    ) -> TaskResult:
+        return self.download_media(target, request, on_event=on_event, cancel=cancel)
+
+    def run_batch(
+        self,
+        targets: list[str],
+        request: Any,
+        *,
+        on_event: Optional[EventSink] = None,
+        cancel: Optional[CancelToken] = None,
+    ) -> BatchResult:
+        return self.download_batch(targets, on_event=on_event, cancel=cancel)
 
 
 def _make_client(

@@ -171,7 +171,14 @@ def test_comments_cli_options_batch_and_mutual_exclusions(
     assert (
         runner.invoke(cli, ["comments", BV, "--with-replies", "--reply-limit", "0"]).exit_code == 0
     )
-    assert captured[-1]["with_replies"] is True and captured[-1]["reply_limit"] is None
+    assert (
+        captured[-1]["with_replies"] is True
+        and captured[-1]["reply_limit"] is None
+        and captured[-1]["limit"] == 200
+    )
+
+    assert runner.invoke(cli, ["comments", BV, "--limit", "0"]).exit_code == 0
+    assert captured[-1]["limit"] is None
 
     # Mutual exclusions -> exit 2
     assert runner.invoke(cli, ["comments", BV, BV2, "--root", "123"]).exit_code == 2

@@ -125,28 +125,40 @@ class HelpModal(ModalScreen[None]):
 
     def compose(self) -> ComposeResult:
         body = Text()
-        body.append("TUI 快捷键\n", style="bold cyan")
+        body.append("主舞台快捷键\n", style="bold cyan")
         shortcuts = [
-            ("1 ~ 6", "在非输入焦点下快速切换：下载 / 评论 / 批量 / 工具 / 账号 / 设置"),
-            ("Tab / ← →", "切换控件焦点，方向键/回车/点击快速切换选项胶囊"),
-            ("Ctrl+L / L", "随时展开或收起底部活动日志抽屉"),
-            ("Esc", "取消当前运行中的任务，或关闭当前弹窗"),
-            ("Ctrl+T / T", "随时循环切换主题（暗色 / 灰调 / 亮色 / 透明）"),
-            ("F1 / ?", "打开或关闭本帮助弹窗"),
-            ("Ctrl+Q / Q", "随时退出交互界面"),
+            ("Enter", "自动识别单视频（展开视·音·文舞台）或合集/收藏夹（打开批量清单）"),
+            ("/", "随时聚焦顶部输入框，直接粘贴下一条链接"),
+            ("v / m / c", "内容识别后单键直达：下载视频 MP4 / 视+音全套 / 保存封面"),
+            ("a", "内容识别后单键直达：提取音频 M4A"),
+            ("d / s / r", "内容识别后单键直达：导出 AI 摘要 / 下载字幕 / 导出评论"),
+            ("Esc", "取消运行中任务、退出输入焦点、返回首屏或关闭弹窗"),
         ]
         for key, desc in shortcuts:
-            body.append(f"  {key:<16s}", style="bold")
+            body.append(f"  {key:<14s}", style="bold")
             body.append(f"{desc}\n")
 
-        body.append("\n常用 CLI 快捷方式\n", style="bold cyan")
+        body.append("\n全局浮层与视图\n", style="bold cyan")
+        globals_list = [
+            ("Ctrl+B", "打开「批量与清单」浮层（支持合集/收藏夹/UP 空间一键提取与全能力批量）"),
+            ("Ctrl+A", "打开「账号与扫码」浮层（只读状态、全屏二维码扫码登录、退出）"),
+            ("Ctrl+S", "打开「偏好与设置」浮层（画质、编码、目录、代理、主题与导出 config.toml）"),
+            ("Ctrl+T", "循环切换 4 套终端主题（暗色 / 灰调 / 亮色 / 透明）"),
+            ("Ctrl+L", "展开或收起底部活动日志抽屉"),
+            ("F1 / ?", "打开或关闭本帮助弹窗"),
+            ("Ctrl+Q", "随时退出交互界面"),
+        ]
+        for key, desc in globals_list:
+            body.append(f"  {key:<14s}", style="bold")
+            body.append(f"{desc}\n")
+
+        body.append("\n常用命令行快捷方式\n", style="bold cyan")
         cmds = [
-            ("bili-dl <URL>", "快捷下载（默认自动写入视频/音频容器元数据）"),
-            ("bili-dl -a/-v/-s <URL>", "仅音频（无损整理）/ 仅视频 / 仅字幕"),
-            ("bili-dl info / cover", "解析视频元信息 / 独立下载高清封面图"),
-            ("bili-dl comments <URL>", "导出主评论、--with-replies 完整回复树或 --root 楼中楼"),
-            ("bili-dl --json ...", "向 stdout 输出 NDJSON 结构化事件流，便于脚本与 Agent 集成"),
-            ("bili-dl config show", "查看当前生效配置与路径"),
+            ("bili-dl <URL>", "默认下载视频（自动写入容器元数据与封面）"),
+            ("bili-dl -a/-v/-s <URL>", "仅音频 / 仅视频 / 仅字幕"),
+            ("bili-dl digest <URL>", "导出单文件结构化 AI 摘要（Markdown / JSON）"),
+            ("bili-dl list <URL>", "提取合集 / 收藏夹 / UP 空间为批量清单"),
+            ("bili-dl web", "启动本地图形化 Web 界面"),
         ]
         for cmd, desc in cmds:
             body.append(f"  {cmd:<24s}", style="green")
@@ -154,7 +166,7 @@ class HelpModal(ModalScreen[None]):
 
         body.append("\n说明\n", style="bold cyan")
         body.append("  • 默认冲突策略为 skip，不覆盖已有文件；失败或取消自动回滚临时文件。\n")
-        body.append("  • 进入 TUI 时不主动探测网络或登录，保持零阻塞秒开。\n")
+        body.append("  • 进入界面时不主动联网，保持零阻塞秒开；需要时再按需扫码登录。\n")
         body.append("  • 问题反馈：https://github.com/Echoziness/bili-dl/issues\n", style="dim")
 
         with Vertical(id="modal-box"):

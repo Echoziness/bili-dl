@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from .lists import (
     ParsedListReference,
+    classify_input,
     parse_list_reference,
     resolve_list_reference,
 )
@@ -33,6 +34,7 @@ __all__ = [
     "TargetKind",
     "VideoMeta",
     "VideoStats",
+    "classify_input",
     "extract_reference_text",
     "is_valid_bvid",
     "parse_batch_text",
