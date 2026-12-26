@@ -76,7 +76,8 @@ bili-dl comments BV1ra411d7xU --with-replies      # 导出主评论与完整楼�
 
 ### 给 AI 与自动化用：直接调用、结构干净
 - **一条命令拿到完整上下文（`digest`）**：把视频元信息、带时间戳的字幕与高赞评论/楼中楼去噪后合并为单份极简结构化 `.md` 摘要（比缩进 JSON 省一半 Token，直接用编辑器也能一眼看清；脚本需要时可加 `--format json`），按档位控制评论拉取深度，避免全量拉取撑爆上下文或触发限流。
-- **天然适配 Agent 与脚本**：所有命令无交互阻塞，支持 `--json` 结构化输出和清晰退出码（`0` 成功 / `1` 失败 / `2` 参数错误 / `3` 未登录 / `130` 取消）；需要更细粒度地分析整区评论时，AI 也可以直接调用 `comments` 子命令。
+- **先看目录再精准挑选（`list`）**：支持把合集、系列、收藏夹或 UP 主投稿导出为带 `#` 标题/时长/日期注释的 `.txt` 批量清单（或 `--stdout` 直出），人工删改后可直接喂给 `--batch`，AI 也能先扫目录再只挑相关视频做摘要。
+- **即插即用的 Agent Skill 与脚本契约**：仓库内置标准 [Agent Skill (`skills/bili-dl/SKILL.md`)](https://github.com/Echoziness/bili-dl/blob/main/skills/bili-dl/SKILL.md)，可一键交给 Claude Code、Cursor、Codex 等 AI Agent 使用；所有命令无交互阻塞，支持 `--json` 结构化输出和清晰退出码（`0` 成功 / `1` 失败 / `2` 参数错误 / `3` 未登录 / `130` 取消）。
 - **开箱可用的 Python SDK**：通过 `BiliClient` 直接在代码、工作流或自定义 Agent 工具中调用全部能力，支持内存传入凭证，不污染本地配置。
 
 ## 为 AI 与 Agent 准备的摘要模式
@@ -170,6 +171,7 @@ with BiliClient(credential=cred, proxy="socks5://127.0.0.1:1080") as client:
 | 多 P 与画质 / 编码偏好 | `bili-dl download URL -p 1-3 --quality 1080p --vcodec hevc` |
 | 指定语言或全部字幕轨 | `bili-dl -s URL --sub-lang zh-CN --sub-lang en-US` / `--all-subs` |
 | 导出 AI 摘要文档 / 管道直出 | `bili-dl digest URL` / `bili-dl digest URL --stdout` |
+| 提取合集 / 收藏夹 / UP 投稿批量清单 | `bili-dl list LIST_URL --max 100` / `--stdout` |
 | 查看视频元信息 / 下载高清封面 | `bili-dl info URL` / `bili-dl cover URL` |
 | 导出主评论 / 完整回复树 / 指定楼中楼 | `bili-dl comments URL --limit 100` / `--with-replies` / `--root ROOT_ID` |
 | 批量下载 / 批量导摘要 / 批量导评论 | `bili-dl download --batch urls.txt` / `digest --batch` / `comments --batch` |

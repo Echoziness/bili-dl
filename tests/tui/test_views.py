@@ -333,8 +333,22 @@ def test_tools_view_info_and_cover(tmp_path: Path) -> None:
                 artifacts=(
                     Artifact(
                         ArtifactKind.DIGEST,
-                        tmp_path / "demo.digest.json",
+                        tmp_path / "demo.md",
                         metadata={"subtitle_tracks": 1, "comments_fetched": 20},
+                    ),
+                ),
+            )
+
+        def export_list(self, target: str, req: Any, **_kw: Any) -> TaskResult:
+            calls.append(f"list:{target}:{req.max_items}:{req.conflict.value}")
+            return TaskResult(
+                target,
+                TaskStatus.SUCCEEDED,
+                artifacts=(
+                    Artifact(
+                        ArtifactKind.LIST,
+                        tmp_path / "fav.txt",
+                        metadata={"valid_count": 12, "invalid_count": 1},
                     ),
                 ),
             )
@@ -362,6 +376,12 @@ def test_tools_view_info_and_cover(tmp_path: Path) -> None:
             await pilot.pause()
             app.query_one("#btn-tools-digest", Button).press()
             await _wait_until(pilot, lambda: f"digest:{BV}:brief:skip" in calls and not app._busy)
+
+            app.query_one("#tools-target", Input).value = "ml123456"
+            app.query_one("#tools-list-limit", PillGroup).value = "30"
+            await pilot.pause()
+            app.query_one("#btn-tools-list", Button).press()
+            await _wait_until(pilot, lambda: "list:ml123456:30:skip" in calls and not app._busy)
 
     asyncio.run(scenario())
 

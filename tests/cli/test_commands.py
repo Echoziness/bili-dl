@@ -338,6 +338,75 @@ def test_digest_cli_stdout_depths_batch_and_exclusions(
     capsys.readouterr()
 
 
+def test_list_cli_stdout_file_and_exclusions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from bili_dl import ListItem, ListKind, VideoList
+
+    recorded: list[tuple[Any, ...]] = []
+
+    class FakeClient:
+        def __init__(self, **_kw: Any) -> None:
+            pass
+
+        def __enter__(self) -> FakeClient:
+            return self
+
+        def __exit__(self, *_a: Any) -> None:
+            return None
+
+        def fetch_list(self, target: str, req: Any, **_kw: Any) -> VideoList:
+            recorded.append(("fetch", target, req.max_items))
+            return VideoList(
+                kind=ListKind.FAVORITE,
+                source_url="https://www.bilibili.com/list/ml123",
+                title="测试收藏夹",
+                list_id=123,
+                total_count=1,
+                items=(ListItem(bvid=BV, title="示例视频", duration_seconds=241),),
+            )
+
+        def export_list(self, target: str, req: Any, **_kw: Any) -> TaskResult:
+            recorded.append(
+                (
+                    "export",
+                    target,
+                    req.max_items,
+                    req.output_dir,
+                    req.output_file,
+                    req.conflict.value,
+                )
+            )
+            return TaskResult(
+                target,
+                TaskStatus.SUCCEEDED,
+                artifacts=(Artifact(ArtifactKind.LIST, tmp_path / "list.txt"),),
+            )
+
+    monkeypatch.setattr("bili_dl.cli.context.BiliClient", FakeClient)
+
+    assert main(["list", "ml123", "--max", "25", "--stdout"]) == 0
+    out_txt = capsys.readouterr().out
+    assert BV in out_txt and "测试收藏夹" in out_txt
+    assert ("fetch", "ml123", 25) in recorded
+
+    explicit_file = tmp_path / "my.txt"
+    assert main(["list", "ml123", "-o", str(explicit_file), "--overwrite"]) == 0
+    capsys.readouterr()
+    assert ("export", "ml123", 100, None, explicit_file, "overwrite") in recorded
+
+    assert main(["list", "ml123", "-o", str(tmp_path)]) == 0
+    capsys.readouterr()
+    assert ("export", "ml123", 100, tmp_path, None, "skip") in recorded
+
+    # Exclusions & invalid limits -> exit 2
+    assert main(["--json", "list", "ml123", "--stdout"]) == 2
+    assert main(["list", "ml123", "--stdout", "-o", str(explicit_file)]) == 2
+    assert main(["list", "ml123", "--max", "0"]) == 2
+    assert main(["list", "ml123", "--max", "1001"]) == 2
+    capsys.readouterr()
+
+
 def test_auth_cli_status_login_and_logout(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: list[dict[str, Any]] = []
 

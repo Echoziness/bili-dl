@@ -24,12 +24,17 @@ from .content import (
     COMMENT_DEPTH_PRESETS,
     DIGEST_SCHEMA_VERSION,
     CommentDepthBudget,
+    ListItem,
     SubtitleTrack,
+    VideoList,
     format_digest,
+    render_batch_manifest,
     render_digest_markdown,
 )
 from .core import (
+    DEFAULT_LIST_MAX_ITEMS,
     DEFAULT_REPLY_LIMIT,
+    MAX_LIST_LIMIT,
     AppConfig,
     Artifact,
     ArtifactEvent,
@@ -62,6 +67,8 @@ from .core import (
     FileConflictError,
     HttpStatusError,
     InvalidReferenceError,
+    ListKind,
+    ListRequest,
     MediaError,
     MediaMode,
     MediaRequest,
@@ -91,14 +98,25 @@ from .core import (
     load_config,
     write_config,
 )
-from .targets import PageMeta, ParsedReference, PartSelector, TargetKind, VideoMeta, VideoStats
+from .targets import (
+    PageMeta,
+    ParsedListReference,
+    ParsedReference,
+    PartSelector,
+    TargetKind,
+    VideoMeta,
+    VideoStats,
+    parse_list_reference,
+)
 
-__version__ = "1.3.0"
+__version__ = "1.3.5"
 
 __all__ = [
     "COMMENT_DEPTH_PRESETS",
+    "DEFAULT_LIST_MAX_ITEMS",
     "DEFAULT_REPLY_LIMIT",
     "DIGEST_SCHEMA_VERSION",
+    "MAX_LIST_LIMIT",
     "AppConfig",
     "Artifact",
     "ArtifactEvent",
@@ -138,6 +156,9 @@ __all__ = [
     "FileSessionStore",
     "HttpStatusError",
     "InvalidReferenceError",
+    "ListItem",
+    "ListKind",
+    "ListRequest",
     "LoginResult",
     "MediaError",
     "MediaMode",
@@ -147,6 +168,7 @@ __all__ = [
     "NetworkError",
     "NotLoggedInError",
     "PageMeta",
+    "ParsedListReference",
     "ParsedReference",
     "PartNotFoundError",
     "PartSelector",
@@ -172,6 +194,7 @@ __all__ = [
     "TaskStatus",
     "UnsupportedTargetError",
     "VideoCodecPreference",
+    "VideoList",
     "VideoMeta",
     "VideoStats",
     "WarningEvent",
@@ -180,6 +203,8 @@ __all__ = [
     "__version__",
     "format_digest",
     "load_config",
+    "parse_list_reference",
+    "render_batch_manifest",
     "render_digest_markdown",
     "write_config",
 ]

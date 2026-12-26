@@ -409,6 +409,18 @@ class BiliTuiApp(App[int]):
             ),
         )
 
+    def on_tools_view_export_list(self, event: ToolsView.ExportList) -> None:
+        if not self._guard_not_busy():
+            return
+        self._run_sdk_task(
+            task_kind="tools_list",
+            label=f"提取批量清单 · {event.target}",
+            auth_error="需要登录后才能提取批量清单。",
+            execute=lambda client, on_event, cancel: client.export_list(
+                event.target, event.request, on_event=on_event, cancel=cancel
+            ),
+        )
+
     def _start_cover_task(self, *, target: str, request: CoverRequest, task_kind: str) -> None:
         if not self._guard_not_busy():
             return
@@ -634,6 +646,10 @@ class BiliTuiApp(App[int]):
         elif message.task_kind == "tools_digest" and message.result is not None:
             self.query_one("#tools-view", ToolsView).show_task_result(
                 message.result, subject="摘要"
+            )
+        elif message.task_kind == "tools_list" and message.result is not None:
+            self.query_one("#tools-view", ToolsView).show_task_result(
+                message.result, subject="清单"
             )
         elif message.task_kind == "comments" and message.result is not None:
             self.query_one("#comments-view", CommentsView).show_result(message.result)

@@ -70,6 +70,7 @@ packages = ["src/bili_dl"]
 include = [
     "/src",
     "/scripts",
+    "/skills",
     "/tests",
     "/docs",
     "/README.md",

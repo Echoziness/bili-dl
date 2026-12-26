@@ -1,4 +1,4 @@
-"""Borderless editorial toolbox view: standalone cover extractor and video metadata inspector."""
+"""Borderless editorial toolbox view: cover, AI digest, batch list manifest & metadata."""
 
 from __future__ import annotations
 
@@ -17,11 +17,18 @@ from ...core.models import (
     ConflictPolicy,
     CoverRequest,
     DigestRequest,
+    ListRequest,
     TaskResult,
     TaskStatus,
 )
 from ...targets.resolver import VideoMeta
-from ..runner import compact_path, format_video_meta, sanitize_text, validate_target
+from ..runner import (
+    compact_path,
+    format_video_meta,
+    sanitize_text,
+    validate_list_target,
+    validate_target,
+)
 from ..widgets.pills import PillGroup
 
 _CONFLICT_OPTIONS: list[tuple[str, str]] = [
@@ -35,6 +42,12 @@ _DIGEST_DEPTH_OPTIONS: list[tuple[str, str]] = [
     ("简略 20条", CommentDepth.BRIEF.value),
     ("标准 20+热评楼中楼", CommentDepth.STANDARD.value),
     ("深入 50+热评楼中楼", CommentDepth.DEEP.value),
+]
+
+_LIST_LIMIT_OPTIONS: list[tuple[str, str]] = [
+    ("30 条", "30"),
+    ("100 条", "100"),
+    ("300 条", "300"),
 ]
 
 
@@ -58,6 +71,12 @@ class ToolsView(VerticalScroll):
             self.target = target
             self.request = request
 
+    class ExportList(Message):
+        def __init__(self, *, target: str, request: ListRequest) -> None:
+            super().__init__()
+            self.target = target
+            self.request = request
+
     def __init__(self, config: AppConfig, *, id: Optional[str] = "tools-view") -> None:
         super().__init__(id=id, classes="stage-scroll")
         self._config = config
@@ -69,7 +88,7 @@ class ToolsView(VerticalScroll):
 
             with Vertical(classes="hero-sheet"):
                 yield Input(
-                    placeholder="粘贴 B 站视频链接、分享文本或 BV / AV 号",
+                    placeholder="粘贴视频链接 / BV 号，或合集 / 收藏夹 / UP 主空间链接",
                     id="tools-target",
                 )
 
@@ -81,18 +100,26 @@ class ToolsView(VerticalScroll):
                         value=self._config.download.conflict.value,
                         id="tools-conflict",
                     )
-                with Horizontal(classes="option-row-last"):
+                with Horizontal(classes="option-row"):
                     yield Static(Text("摘要评论"), classes="option-key")
                     yield PillGroup(
                         _DIGEST_DEPTH_OPTIONS,
                         value=CommentDepth.STANDARD.value,
                         id="tools-digest-depth",
                     )
+                with Horizontal(classes="option-row-last"):
+                    yield Static(Text("清单上限"), classes="option-key")
+                    yield PillGroup(
+                        _LIST_LIMIT_OPTIONS,
+                        value="100",
+                        id="tools-list-limit",
+                    )
 
             with Horizontal(classes="action-bar"):
-                yield Button("保存高清封面", id="btn-tools-cover", variant="primary", flat=True)
-                yield Button("导出 AI 摘要", id="btn-tools-digest", flat=True)
-                yield Button("解析视频信息", id="btn-tools-info", flat=True)
+                yield Button("保存封面", id="btn-tools-cover", variant="primary", flat=True)
+                yield Button("AI 摘要", id="btn-tools-digest", flat=True)
+                yield Button("批量清单", id="btn-tools-list", flat=True)
+                yield Button("视频信息", id="btn-tools-info", flat=True)
                 yield Button("清空", id="btn-tools-clear", flat=True, classes="ghost")
 
             with Vertical(id="tools-result-sheet", classes="feedback-sheet hidden"):
@@ -108,7 +135,7 @@ class ToolsView(VerticalScroll):
         self._config = config
         out_dir = compact_path(config.resolved_output_dir())
         self.query_one("#tools-dir-hint", Static).update(
-            Text(f"封面图与 AI 摘要 (.md) 保存至 {out_dir}", style="dim")
+            Text(f"封面图、AI 摘要 (.md) 与批量清单 (.txt) 保存至 {out_dir}", style="dim")
         )
         if sync_controls:
             self.query_one("#tools-conflict", PillGroup).set_value_silent(
@@ -116,7 +143,12 @@ class ToolsView(VerticalScroll):
             )
 
     def set_busy(self, busy: bool) -> None:
-        for btn_id in ("#btn-tools-cover", "#btn-tools-digest", "#btn-tools-info"):
+        for btn_id in (
+            "#btn-tools-cover",
+            "#btn-tools-digest",
+            "#btn-tools-list",
+            "#btn-tools-info",
+        ):
             self.query_one(btn_id, Button).disabled = busy
 
     def _show_sheet(self, title: str, body: Text, *, tone: str = "") -> None:
@@ -138,6 +170,8 @@ class ToolsView(VerticalScroll):
     def show_task_result(self, result: TaskResult, *, subject: str = "封面") -> None:
         if any(art.kind == ArtifactKind.DIGEST for art in result.artifacts):
             subject = "摘要"
+        elif any(art.kind == ArtifactKind.LIST for art in result.artifacts):
+            subject = "清单"
         body = Text()
         for idx, art in enumerate(result.artifacts[:4]):
             if idx > 0:
@@ -149,6 +183,13 @@ class ToolsView(VerticalScroll):
                 tracks = art.metadata.get("subtitle_tracks", 0)
                 comments = art.metadata.get("comments_fetched", 0)
                 body.append(f"  （字幕 {tracks} 轨 · 评论 {comments} 条）", style="dim")
+            elif art.kind == ArtifactKind.LIST and art.metadata:
+                valid = art.metadata.get("valid_count", 0)
+                invalid = art.metadata.get("invalid_count", 0)
+                detail = f"有效 {valid} 条"
+                if invalid:
+                    detail += f" · 已注释失效 {invalid} 条"
+                body.append(f"  （{detail}，可直接导入批量页）", style="dim")
 
         if result.warnings:
             for warn in result.warnings[:3]:
@@ -200,9 +241,31 @@ class ToolsView(VerticalScroll):
         )
         self.post_message(self.ExportDigest(target=target, request=req))
 
+    def _validated_list_target(self) -> Optional[str]:
+        target = self.query_one("#tools-target", Input).value.strip()
+        err = validate_list_target(target)
+        if err:
+            self.app.notify(err, severity="warning")
+            self.query_one("#tools-target", Input).focus()
+            return None
+        return target
+
+    def _submit_list(self) -> None:
+        target = self._validated_list_target()
+        if target is None:
+            return
+        conflict = ConflictPolicy(self.query_one("#tools-conflict", PillGroup).value)
+        max_items = int(self.query_one("#tools-list-limit", PillGroup).value)
+        req = ListRequest(max_items=max_items, conflict=conflict)
+        self.post_message(self.ExportList(target=target, request=req))
+
     def on_input_submitted(self, event: Input.Submitted) -> None:
         if event.input.id == "tools-target":
-            self._submit_cover()
+            raw = event.input.value.strip()
+            if validate_list_target(raw) is None and validate_target(raw) is not None:
+                self._submit_list()
+            else:
+                self._submit_cover()
             event.stop()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -211,6 +274,8 @@ class ToolsView(VerticalScroll):
             self._submit_cover()
         elif bid == "btn-tools-digest":
             self._submit_digest()
+        elif bid == "btn-tools-list":
+            self._submit_list()
         elif bid == "btn-tools-info":
             target = self._validated_target()
             if target is not None:

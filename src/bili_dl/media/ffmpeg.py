@@ -127,8 +127,8 @@ def find_ffmpeg() -> Optional[str]:
 
         candidate: str = get_ffmpeg_exe()
     except (ImportError, RuntimeError):
-        return None
-    return shutil.which(candidate)
+        return shutil.which("ffmpeg")
+    return shutil.which(candidate) or shutil.which("ffmpeg")
 
 
 def _run_ffmpeg(args: list[str]) -> tuple[int, str]:

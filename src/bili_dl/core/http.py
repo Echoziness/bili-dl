@@ -260,8 +260,8 @@ def unwrap_api_data(payload: dict[str, Any], *, stage: str) -> dict[str, Any]:
     if type(code) is not int or code != 0:
         if code == -101:
             raise SessionExpiredError("登录已失效，请重新执行 bili-dl auth login")
-        if code == -352:
-            raise RateLimitedError("请求被 B 站风控拒绝，请稍后重试")
+        if code in {-352, -401}:
+            raise RateLimitedError(f"请求被 B 站风控拒绝（错误码 {code}），请稍后重试")
         detail = f"错误码 {code}" if type(code) is int else "异常响应"
         raise NetworkError(ErrorCode.BAD_RESPONSE, f"{stage}失败：{detail}")
     data = payload.get("data")

@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.5] - 2026-12-26
+
+### Added
+
+- **Bounded batch-manifest list extractor (`bili-dl list`)** (`targets/lists.py`, `content/lists.py`, `cli/commands/list_cmd.py`, `tui/views/tools.py`):
+  - Added `parse_list_reference()`, `resolve_list_reference()`, `ListService`, `ListKind` (`collection`, `series`, `favorite`, `space`, `watchlater`), `ListRequest`, `ListItem`, `VideoList`, `render_batch_manifest()`, `BiliClient.fetch_list()`, and `BiliClient.export_list()`.
+  - Exports Bilibili collections, series, favorite folders, watch-later queue, and UP space submissions into comment-annotated UTF-8 `.txt` batch manifests (with `#` title/duration/date headers, commented-out deleted/non-video entries, bounded pagination `--max` 1–1000, rate-limit `-352`/`-401` partial preservation on subsequent pages, and `--stdout` piping) directly consumable by existing `download / comments / digest --batch` and the TUI batch tab.
+  - Added the `提取批量清单` utility button and limit selector (`30 / 100 / 300`) to the TUI `4 工具` toolbox view.
+- **Official AI Agent Skill (`skills/bili-dl/SKILL.md`)**:
+  - Shipped a concise Agent Skills specification guide teaching coding agents how to combine `auth status`, `list --stdout`, `digest --stdout`, `info`, `comments`, and media downloads cleanly with exit-code and safety rules.
+
+### Improved
+
+- **System `ffmpeg` fallback for Termux & non-desktop platforms** (`media/ffmpeg.py`): `find_ffmpeg()` now gracefully falls back to `shutil.which("ffmpeg")` when `imageio-ffmpeg` cannot provide a bundled binary on the current platform (strict `IMAGEIO_FFMPEG_EXE` validation unchanged).
+
 ## [1.3.0] - 2026-12-26
 
 ### Added
@@ -979,7 +994,8 @@ the system *larger* without making it *simpler*.
 - `--version` is now exposed as `-V` (capital), since `-v` is taken by
   `--video`. Matches yt-dlp / curl / pip convention.
 
-[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.3.5...HEAD
+[1.3.5]: https://github.com/Echoziness/bili-dl/compare/v1.3.0...v1.3.5
 [1.3.0]: https://github.com/Echoziness/bili-dl/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/Echoziness/bili-dl/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/Echoziness/bili-dl/compare/v1.1.7...v1.2.0

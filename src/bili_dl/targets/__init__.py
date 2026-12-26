@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from .lists import (
+    ParsedListReference,
+    parse_list_reference,
+    resolve_list_reference,
+)
 from .resolver import (
     VIDEO_INFO_API,
     PageMeta,
@@ -11,6 +16,7 @@ from .resolver import (
     VideoMeta,
     VideoStats,
     extract_reference_text,
+    is_valid_bvid,
     parse_reference,
     read_batch_file,
     resolve_target,
@@ -20,14 +26,18 @@ from .resolver import (
 __all__ = [
     "VIDEO_INFO_API",
     "PageMeta",
+    "ParsedListReference",
     "ParsedReference",
     "PartSelector",
     "TargetKind",
     "VideoMeta",
     "VideoStats",
     "extract_reference_text",
+    "is_valid_bvid",
+    "parse_list_reference",
     "parse_reference",
     "read_batch_file",
+    "resolve_list_reference",
     "resolve_target",
     "resolve_video_meta",
 ]

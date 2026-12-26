@@ -76,7 +76,8 @@ bili-dl comments BV1ra411d7xU --with-replies      # Export main comments and nes
 
 ### For AI Agents & Automation: One Command, Clean Structure
 - **Single-File Context Package (`digest`)**: Combines video metadata, `[MM:SS]` subtitles, and bounded top comments/replies into one minimal structured `.md` document (~50% fewer tokens than indented JSON, directly readable in VS Code / Obsidian / NotebookLM, with optional `--format json`) — sized for LLM context windows without scraping an entire comment section.
-- **Script & Agent Friendly**: Every command runs non-interactively with `--json` structured output and predictable exit codes (`0` ok, `1` failed, `2` invalid arguments, `3` auth required, `130` cancelled). When deeper comment analysis is needed, an agent can call `bili-dl comments` directly.
+- **Inspect Before Batching (`list`)**: Export a Bilibili collection, series, favorite folder, or UP space into an annotated `.txt` batch manifest (with `#` title/duration/date comments, or `--stdout` for agents) so humans can prune lines before `--batch` and AI agents can pick only the relevant videos to digest.
+- **Ready-to-Use Agent Skill & Script Contract**: Ships with a standard [Agent Skill (`skills/bili-dl/SKILL.md`)](https://github.com/Echoziness/bili-dl/blob/main/skills/bili-dl/SKILL.md) for Claude Code, Cursor, Codex, and similar coding agents; every command runs non-interactively with `--json` structured output and predictable exit codes (`0` ok, `1` failed, `2` invalid arguments, `3` auth required, `130` cancelled).
 - **Embeddable Python SDK**: Use `BiliClient` directly inside Python workflows, services, or custom agent tools, with optional in-memory credentials and zero UI dependencies.
 
 ## AI & Agent Digest Mode
@@ -170,6 +171,7 @@ with BiliClient(credential=cred, proxy="socks5://127.0.0.1:1080") as client:
 | Multi-part & quality / codec selection | `bili-dl download URL -p 1-3 --quality 1080p --vcodec hevc` |
 | Language preference or all subtitle tracks | `bili-dl -s URL --sub-lang zh-CN --sub-lang en-US` / `--all-subs` |
 | Export AI digest / stream to stdout | `bili-dl digest URL` / `bili-dl digest URL --stdout` |
+| Extract collection / favorite / UP batch list | `bili-dl list LIST_URL --max 100` / `--stdout` |
 | Inspect video metadata / save HD cover | `bili-dl info URL` / `bili-dl cover URL` |
 | Main comments / full reply tree / single thread | `bili-dl comments URL --limit 100` / `--with-replies` / `--root ROOT_ID` |
 | Batch download / digest / comments | `bili-dl download --batch urls.txt` / `digest --batch` / `comments --batch` |

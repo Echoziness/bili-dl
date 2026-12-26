@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 独立前端层 | `cli/`、`tui/` | Click + Rich 命令行（含 `--json`）与全屏 Textual 交互工作台；彼此平级解耦，只消费公开 SDK |
 | Public SDK 门面 | `__init__.py`、`client.py` | `BiliClient` 统一编排、连接池生命周期与批量调度 |
-| 领域层 | `auth/`、`targets/`、`media/`、`content/` | 认证与续期事务、目标与多 P 解析、进程内媒体引擎、字幕/封面/评论/摘要 |
+| 领域层 | `auth/`、`targets/`、`media/`、`content/` | 认证与续期事务、目标/列表与多 P 解析、进程内媒体引擎、字幕/封面/评论/摘要/批量清单 |
 | 核心基础设施 | `core/` | 类型化异常/事件/模型、`httpx[socks]` 传输、WBI 签名、安全命名与原子 staging、`platformdirs` 路径与分组配置 |
 
 `tests/test_architecture_guard.py` 通过 AST 强制约束：
@@ -39,7 +39,7 @@ Core 全部为同步阻塞接口且无全局可变状态，通过 `CancelToken`�
 - `media/ytdlp_adapter.py` 在进程内通过 `yt_dlp.YoutubeDL` 执行单阶段下载（废除旧版 `--print filename` 预查询与终端抢占）：下载落入同卷隔离 `staging_dir` 的固定安全文件名 `download.%(ext)s`，通过 `progress_hooks` 产出字节流 `ProgressEvent` 并响应 `CancelToken`，从 `requested_downloads` 校验唯一路径后交给后处理与 `atomic_publish`；配合纯函数策略模块 `media/cdn.py` 在 `YoutubeDL` 实例上注册局部 B 站提取器（仅覆写 `extract_formats`，不修改全局类），在 `baseUrl` 命中 PCDN/MCDN 节点时优先提升 B 站下发的商业 UPOS（或非 PCDN）备用签名地址，失败自动清理临时目录并回退原始节点一次，同时设置 `buffersize=65536` 与 `socket_timeout` 并对诊断信息中的签名查询串脱敏。
 - `media/isobmff.py` 提供有边界的纯 Python ISO BMFF box 解析（不依赖 `ffprobe`），检查 `stsd` 中的 `fLaC` sample entry。
 - `media/ffmpeg.py`：
-  - `find_ffmpeg()` 优先严格验证 `IMAGEIO_FFMPEG_EXE`（`-version`，5s 超时，无效不静默回退），其次由 `imageio-ffmpeg` 解析包内/Conda/PATH，同一路径传入 `yt-dlp` 的 `ffmpeg_location`。捕获 stderr 固定 UTF-8 + `errors="replace"`。
+  - `find_ffmpeg()` 优先严格验证 `IMAGEIO_FFMPEG_EXE`（`-version`，5s 超时，无效不静默回退），其次由 `imageio-ffmpeg` 解析包内/Conda/PATH，并在无预编译二进制的平台（如 Termux / Alpine）自动回退 `shutil.which("ffmpeg")`，同一路径传入 `yt-dlp` 的 `ffmpeg_location`。捕获 stderr 固定 UTF-8 + `errors="replace"`。
   - `repair_audio_container()`、单遍 `extract_audio_single_pass()`、`repair_flac_video_container()` 与非 FLAC 场景的 `embed_media_metadata()` 均通过临时 `-f ffmetadata` 文件 + `-c copy -movflags +faststart` 写入公开容器元数据，并支持同步内嵌 `attached_pic` 高清封面（JPEG/PNG 零重编码直通，WebP 自动转单帧 JPEG；单次任务经 cookie-less `http.public()` 惰性缓存复用，失败软降级告警，可通过 `--no-metadata` / `embed_metadata=False` 统一关闭），仅为 `fLaC` 设 `-use_editlist 0`（保留 AAC 编码延迟处理）。
   - `repair_flac_video_container()` 仅对含 `fLaC` 的合并视频执行 `-ignore_editlist 1 -c copy -use_editlist 0 -movflags +faststart+negative_cts_offsets`，恢复隐藏尾包并保持视频帧哈希与 PTS。
   - `all` 模式搭配 `ConflictPolicy.SKIP` 时，若本地目标视频已存在且非空而音频缺失，直接复用本地视频执行单遍音频提取，不重复触发下载。

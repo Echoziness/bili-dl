@@ -69,7 +69,19 @@ class DigestFormat(StrEnum):
     JSON = "json"
 
 
+class ListKind(StrEnum):
+    """Supported Bilibili video-list source types for batch manifest extraction."""
+
+    COLLECTION = "collection"
+    SERIES = "series"
+    FAVORITE = "favorite"
+    SPACE = "space"
+    WATCHLATER = "watchlater"
+
+
 DEFAULT_REPLY_LIMIT = 20
+DEFAULT_LIST_MAX_ITEMS = 100
+MAX_LIST_LIMIT = 1000
 
 
 class ArtifactKind(StrEnum):
@@ -81,6 +93,7 @@ class ArtifactKind(StrEnum):
     DANMAKU = "danmaku"
     COVER = "cover"
     DIGEST = "digest"
+    LIST = "list"
     METADATA = "metadata"
 
 
@@ -176,6 +189,16 @@ class DigestRequest:
     parts: Optional[str] = None
     conflict: ConflictPolicy = ConflictPolicy.SKIP
     filename_template: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ListRequest:
+    """Parameters for extracting a collection/series/favorite/UP list into a batch manifest."""
+
+    output_dir: Optional[Path] = None
+    output_file: Optional[Path] = None
+    max_items: int = DEFAULT_LIST_MAX_ITEMS
+    conflict: ConflictPolicy = ConflictPolicy.SKIP
 
 
 @dataclass(frozen=True)

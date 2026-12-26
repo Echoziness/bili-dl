@@ -37,6 +37,8 @@ _STAGE_LABELS: dict[str, str] = {
     "publishing": "原子发布",
     "subtitles": "拉取字幕",
     "comments": "抓取评论",
+    "fetching_list": "提取列表",
+    "writing": "写入文件",
 }
 
 

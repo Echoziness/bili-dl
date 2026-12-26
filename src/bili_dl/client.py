@@ -16,6 +16,7 @@ from .auth.store import FileSessionStore, MemorySessionStore, SessionSnapshot, S
 from .content.comments import CommentService
 from .content.cover import CoverService
 from .content.digest import DigestService
+from .content.lists import ListService, VideoList
 from .content.subtitles import SubtitleService, SubtitleTrack
 from .core.config import AppConfig, load_config
 from .core.errors import BiliError, CancelledError
@@ -26,6 +27,7 @@ from .core.models import (
     CommentRequest,
     CoverRequest,
     DigestRequest,
+    ListRequest,
     MediaMode,
     MediaRequest,
     SubtitleRequest,
@@ -77,6 +79,11 @@ class BiliClient:
             DigestService(self.config)
             if page_delay is None
             else DigestService(self.config, page_delay=page_delay)
+        )
+        self.lists = (
+            ListService(self.config)
+            if page_delay is None
+            else ListService(self.config, page_delay=page_delay)
         )
 
         self._http: Optional[BiliHttpClient] = None
@@ -322,6 +329,38 @@ class BiliClient:
         except BiliError as exc:
             return TaskResult(target=target, status=TaskStatus.FAILED, error=exc.to_info())
         return self.digest.download(http, wbi, target, req, on_event=on_event, cancel=cancel)
+
+    def fetch_list(
+        self,
+        target: str,
+        request: Optional[ListRequest] = None,
+        *,
+        on_event: Optional[EventSink] = None,
+        cancel: Optional[CancelToken] = None,
+    ) -> VideoList:
+        """Fetch bounded video items from a collection, series, favorite folder, or UP space."""
+        req = request or ListRequest(conflict=self.config.download.conflict)
+        _cred, http, wbi = self._ensure_http(on_event=on_event)
+        vlist, _warnings = self.lists.fetch(
+            http, wbi, target, req, on_event=on_event, cancel=cancel
+        )
+        return vlist
+
+    def export_list(
+        self,
+        target: str,
+        request: Optional[ListRequest] = None,
+        *,
+        on_event: Optional[EventSink] = None,
+        cancel: Optional[CancelToken] = None,
+    ) -> TaskResult:
+        """Export a collection, series, favorite folder, or UP space into a ``--batch`` file."""
+        req = request or ListRequest(conflict=self.config.download.conflict)
+        try:
+            _cred, http, wbi = self._ensure_http(on_event=on_event)
+        except BiliError as exc:
+            return TaskResult(target=target, status=TaskStatus.FAILED, error=exc.to_info())
+        return self.lists.export(http, wbi, target, req, on_event=on_event, cancel=cancel)
 
     def download_batch(
         self,

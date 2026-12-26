@@ -195,6 +195,11 @@ class VideoMeta:
         return payload
 
 
+def is_valid_bvid(value: object) -> bool:
+    """Return True if *value* is a canonical Bilibili BV ID."""
+    return isinstance(value, str) and bool(_BV_RE.fullmatch(value.strip()))
+
+
 def extract_reference_text(raw: str) -> str:
     """Extract a URL from pasted Bilibili share text, or return the trimmed ID."""
     text = raw.strip()

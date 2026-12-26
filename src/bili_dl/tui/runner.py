@@ -15,6 +15,7 @@ from ..content.subtitles import SubtitleTrack
 from ..core.errors import BiliError
 from ..core.events import Event
 from ..core.models import BatchResult, TaskResult
+from ..targets.lists import parse_list_reference
 from ..targets.resolver import PageMeta, PartSelector, VideoMeta, parse_reference
 
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]")
@@ -151,6 +152,20 @@ def validate_target(value: str) -> Optional[str]:
         return None
     try:
         parse_reference(trimmed)
+    except BiliError as exc:
+        return exc.message
+    return None
+
+
+def validate_list_target(value: str) -> Optional[str]:
+    """Return a user-friendly error message if *value* is not a valid Bilibili list target."""
+    trimmed = value.strip()
+    if not trimmed:
+        return "请输入合集、系列、收藏夹或 UP 主空间链接。"
+    if "b23.tv" in trimmed:
+        return None
+    try:
+        parse_list_reference(trimmed)
     except BiliError as exc:
         return exc.message
     return None

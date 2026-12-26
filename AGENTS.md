@@ -15,19 +15,20 @@
 
 - Core 全同步、无全局可变状态，通过 `CancelToken`（协作取消）、`EventSink`（`StageEvent`/`ProgressEvent`/`WarningEvent`/`ArtifactEvent`）和类型化 `TaskResult`/`BatchResult`/`BiliError` 与前端解耦，可直接置于异步 TUI/GUI 的工作线程运行。
 - CLI 人类消息发到 stderr，帮助、版本、`config show/path` 和 `--json` NDJSON 事件流发到 stdout；遵循 `--no-color`、`NO_COLOR`、`TERM=dumb`。
-- 规范子命令树：`download` / `comments` / `info` / `cover` / `digest` / `auth (login|status|logout)` / `config (init|show|path)` / `tui`；同时通过 `DefaultDownloadGroup` 支持 `bili-dl <URL>` / `bili-dl -a/-v/-s <URL>` 快捷直达。无参数且 stdin 为 TTY 时打开全屏 Textual 交互工作台，不预先探测网络、登录或媒体工具；非 TTY 或 `TERM=dumb` 直接报用法错误（退出码 `2`）。
+- 规范子命令树：`download` / `comments` / `info` / `cover` / `digest` / `list` / `auth (login|status|logout)` / `config (init|show|path)` / `tui`；同时通过 `DefaultDownloadGroup` 支持 `bili-dl <URL>` / `bili-dl -a/-v/-s <URL>` 快捷直达。无参数且 stdin 为 TTY 时打开全屏 Textual 交互工作台，不预先探测网络、登录或媒体工具；非 TTY 或 `TERM=dumb` 直接报用法错误（退出码 `2`）。
 - 退出码契约：`0` 成功/跳过、`1` 失败或 `PARTIAL` 部分完成、`2` 参数/配置错误、`3` 未登录或会话失效、`130` 取消。
 
 ### 媒体与文件
 
 - 音视频下载通过 `media/ytdlp_adapter.py` 在进程内调用 `yt_dlp.YoutubeDL`，废除旧版双阶段子进程。登录凭证通过 `Credential.to_cookie_jar(ydl.cookiejar)` 纯内存桥接，磁盘不写 Netscape 文件；并在 `YoutubeDL` 实例上注册局部 B 站提取器优先规避 PCDN/MCDN 节点（提升 B 站自带的商业 UPOS 备用签名链接，失败清理临时目录并回退原始节点一次），配置 `buffersize=65536` 与 `socket_timeout`。
 - 所有写入（媒体、字幕、评论）先落同卷隔离 `staging_dir`，全部校验完成后经 `atomic_publish` 原子替换；默认冲突策略为 `skip`（支持 `overwrite`/`rename`），后处理失败返回 `TaskStatus.PARTIAL` 而非 `SUCCEEDED`。
-- FFmpeg 由 `media/ffmpeg.py::find_ffmpeg()` 惰性解析：`IMAGEIO_FFMPEG_EXE`（须通过 `-version` 校验）优先，其次 imageio-ffmpeg 包内/Conda/PATH；同一路径同时传给 `yt-dlp` 的 `ffmpeg_location` 和项目音频处理。捕获 FFmpeg 诊断固定 UTF-8 + `errors="replace"`。
+- FFmpeg 由 `media/ffmpeg.py::find_ffmpeg()` 惰性解析：`IMAGEIO_FFMPEG_EXE`（须通过 `-version` 校验）优先，其次 imageio-ffmpeg 包内/Conda/PATH，并在无内置二进制平台（如 Termux / Alpine）自动回退 `shutil.which("ffmpeg")`；同一路径同时传给 `yt-dlp` 的 `ffmpeg_location` 和项目音频处理。捕获 FFmpeg 诊断固定 UTF-8 + `errors="replace"`。
 - 音频提取（`extract_audio_single_pass`）与音频修复（`repair_audio_container`）均显式 `-f mp4 -movflags +faststart`，避免 `.m4a` 选中不支持 FLAC/E-AC-3 的 iPod 封装器；`media/isobmff.py` 通过有边界 ISO BMFF box 解析仅对 `fLaC` 设 `-use_editlist 0`，保留 AAC 编码延迟处理。
 - 含 FLAC 的合并视频经 `repair_flac_video_container()` 以 `-ignore_editlist 1` + `-movflags +faststart+negative_cts_offsets` 恢复被编辑列表隐藏的尾包，保留视频呈现时间线；失败保留视频，不提取不完整音轨。下载 MP4/M4A 时默认经无 Cookie `http.public()` 惰性缓存封面并以 `attached_pic` 与容器元数据一并写入（WebP 自动转单帧 JPEG；失败软降级告警，随 `--no-metadata` 统一关闭）。
 - 字幕经 `WbiSigner` 签名请求 `/x/player/wbi/v2`，支持默认首轨、按语言偏好选轨或全轨导出；CDN 与短链请求使用 cookie-less `http.public()`。SRT 固定 UTF-8 BOM + CRLF，测试验证原始字节。
 - 评论保留去重、上限、归属校验与完整性语义；`hot` 失败不重放；`lean` 与 `full` 均剥离内嵌回复预览；流式写入 staging 后原子发布，取消或失败保留旧文件。
 - 摘要服务（`content/digest.py`、`bili-dl digest`）将视频元数据、`MM:SS` 字幕与按 `CommentDepth`（`none`/`brief`/`standard`/`deep`）有界采样的高赞评论/楼中楼汇总为单文件极简结构化 `.md`（默认，单后缀）或标准缩进 JSON（`--format json`，`schema_version: 1`；支持 `--stdout` 管道输出，与 `--json` 事件流互斥），绝不做无上限全量拉取。
+- 批量清单服务（`targets/lists.py`、`content/lists.py`、`bili-dl list`）将合集、系列、收藏夹与 UP 主投稿按有界分页（默认 `100`，上限 `1000`）导出为带 `#` 注释元信息的 UTF-8 `.txt` 批量清单（失效或非视频条目自动注释跳过），直接兼容 `read_batch_file()` 与各命令 `--batch` 及 `--stdout` 管道，绝不隐式展开主链路单视频命令。
 
 ### 认证、传输与配置
 

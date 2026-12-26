@@ -75,6 +75,27 @@ def test_find_ffmpeg_honors_and_validates_override(monkeypatch: pytest.MonkeyPat
     assert ff.find_ffmpeg() == "/custom/ffmpeg"
 
 
+def test_find_ffmpeg_falls_back_to_path_when_imageio_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+    import types
+
+    monkeypatch.delenv("IMAGEIO_FFMPEG_EXE", raising=False)
+    fake_mod = types.ModuleType("imageio_ffmpeg")
+
+    def _boom() -> str:
+        raise RuntimeError("No bundled ffmpeg for android-aarch64")
+
+    fake_mod.get_ffmpeg_exe = _boom  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "imageio_ffmpeg", fake_mod)
+    monkeypatch.setattr(
+        ff.shutil, "which", lambda cmd: "/usr/bin/ffmpeg" if cmd == "ffmpeg" else None
+    )
+
+    assert ff.find_ffmpeg() == "/usr/bin/ffmpeg"
+
+
 def test_ffmpeg_diagnostics_decode_unicode_and_cfa_hint(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

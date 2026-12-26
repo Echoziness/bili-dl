@@ -6,14 +6,21 @@
 
 ## 安装与升级
 
-需要 Python 3.11+，推荐使用 pipx：
+需要 Python 3.11+，推荐使用 `uv tool` 或 `pipx`：
 
 ```bash
-pipx install bili-dl
-pipx upgrade bili-dl
+uv tool install bili-dl       # 或 pipx install bili-dl
+uv tool upgrade bili-dl       # 或 pipx upgrade bili-dl
 ```
 
-`yt-dlp` 与平台内置 FFmpeg（经 `imageio-ffmpeg`）随依赖自动安装；Windows 原生 ARM64、Alpine/musl 等未提供内置二进制的平台可安装系统 FFmpeg 或通过 `IMAGEIO_FFMPEG_EXE` 指定可执行文件路径。
+`yt-dlp` 与平台内置 FFmpeg（经 `imageio-ffmpeg`）随依赖自动安装；Windows 原生 ARM64、Alpine/musl、Android Termux 等未提供内置二进制的平台会自动回退查找系统 `PATH` 中的 `ffmpeg`，也可通过 `IMAGEIO_FFMPEG_EXE` 指定可执行文件路径。
+
+- **Android Termux 示例**：先安装系统 Python 与 FFmpeg，再安装 `bili-dl`：
+  ```bash
+  pkg update && pkg install python ffmpeg
+  pip install bili-dl
+  ```
+- **AI Agent Skill**：仓库内置 [skills/bili-dl/SKILL.md](../skills/bili-dl/SKILL.md)，可直接复制到或通过技能管理工具安装到 Claude Code、Cursor、Codex 等 AI Agent 的 skills 目录。
 
 ## 登录与会话
 
@@ -39,6 +46,8 @@ bili-dl info BV1ra411d7xU                           # 只读解析视频完整�
 bili-dl cover BV1ra411d7xU                          # 独立下载高清封面原图
 bili-dl digest BV1ra411d7xU                         # 导出单文件 AI 摘要 .md（元数据 + 字幕 + 高赞评论）
 bili-dl digest BV1ra411d7xU --stdout                # 直接将摘要输出到 stdout（便于管道传给 AI / Agent）
+bili-dl list "https://space.bilibili.com/14710405/video" --max 50   # 提取合集 / 系列 / 收藏夹 / 稍后再看 / UP 投稿为带注释的批量清单 .txt
+bili-dl list "https://www.bilibili.com/list/ml123456" --stdout      # 直接输出清单给管道或 AI 筛选
 bili-dl download --batch urls.txt --overwrite
 ```
 
@@ -82,7 +91,7 @@ bili-dl digest --batch urls.txt
 直接运行 `bili-dl`（或 `bili-dl tui`）打开基于 Textual 的全屏无框交互界面：
 
 - **无框极简左栏 + 居中留白舞台**：去掉传统边框堆叠与常驻空白监控区，以柔和灰阶分层承载 `1 下载`、`2 评论`、`3 批量`、`4 工具`、`5 账号`、`6 设置` 六个视图（窄屏自动折成顶部横栏），所有选项改用一键可点的横向胶囊。
-- **按需展开与实用工具箱**：下载页支持一键「解析预览」（展示完整元信息、互动数据与分 P，并可顺手保存封面）和字幕「探查轨道」；独立「工具」页集中提供高清封面提取、AI 摘要导出（可选评论采样深度）与视频信息解析；任务运行时底部轻盈浮起播放器式进度条（速率 + ETA + 取消），按 `Ctrl+L` / `L` 按需拉开活动日志抽屉，空闲时零噪点。
+- **按需展开与实用工具箱**：下载页支持一键「解析预览」（展示完整元信息、互动数据与分 P，并可顺手保存封面）和字幕「探查轨道」；独立「工具」页集中提供高清封面提取、AI 摘要导出（可选评论采样深度）、批量清单提取（将合集/收藏夹/UP 投稿转为带注释的 `.txt` 清单）与视频信息解析；任务运行时底部轻盈浮起播放器式进度条（速率 + ETA + 取消），按 `Ctrl+L` / `L` 按需拉开活动日志抽屉，空闲时零噪点。
 - **批量与账号闭环**：批量页支持直接多行粘贴或导入清单文件，结果表逐条展示状态并支持一键「仅重试失败项」；启动时绝不主动探测网络或登录，执行任务遇到未登录自动弹出居中扫码弹窗并在完成后续跑。
 - **主题与终端兼容**：内置 **暗色 / 灰调 / 亮色 / 透明背景** 四套配色方案（`Ctrl+T` / `T` 循环切换，`F1` / `?` 帮助）；二维码登录自动全屏铺开，最大化适配中小终端窗口；遵循 `--no-color` / `NO_COLOR`，`TERM=dumb` 下给出明确 CLI 提示。
 
