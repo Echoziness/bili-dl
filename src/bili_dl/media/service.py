@@ -93,7 +93,6 @@ class _EntryRunContext:
     credential: Optional[Credential]
     http: Optional[BiliHttpClient]
     wbi: Optional[WbiSigner]
-    insecure: bool
     ffmpeg_bin: Optional[str]
     task_id: str
     on_event: Optional[EventSink]
@@ -247,9 +246,6 @@ class MediaService:
 
             output_dir = self.config.resolved_output_dir(request.output_dir)
             audio_dir = self.config.resolved_audio_dir(request.audio_dir)
-            insecure = (
-                self.config.network.insecure if request.insecure is None else request.insecure
-            )
             format_selector = ytdlp_adapter.build_format_selector(request)
             ffmpeg_bin = self.ffmpeg_executable()
             if ffmpeg_bin is None:
@@ -286,7 +282,6 @@ class MediaService:
                     credential=credential,
                     http=active_http,
                     wbi=active_wbi,
-                    insecure=insecure,
                     ffmpeg_bin=ffmpeg_bin,
                     task_id=task_id,
                     on_event=on_event,
@@ -537,7 +532,6 @@ class MediaService:
             urls,
             dest,
             referer=referer,
-            insecure=ctx.insecure,
             timeout=self.config.network.timeout,
             label=label,
             task_id=ctx.task_id,
@@ -703,7 +697,6 @@ class MediaService:
                 format_selector=ctx.format_selector,
                 credential=ctx.credential,
                 proxy=self.proxy,
-                insecure=ctx.insecure,
                 timeout=self.config.network.timeout,
                 ffmpeg_bin=ctx.ffmpeg_bin,
                 task_id=ctx.task_id,

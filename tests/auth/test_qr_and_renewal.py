@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 from collections.abc import Iterator
+from pathlib import Path
 
 import httpx
 import pytest
@@ -272,5 +273,53 @@ def test_auth_service_not_logged_in_expired_degrade_and_logout() -> None:
     assert returned.sessdata == "dead_sess"
     assert any(w.code == "nav_degraded" for w in degrade_warnings)
 
-    svc_412.logout()
+    # Offline / 412 remote logout still clears local state and reports a warning.
+    logout_degraded = svc_412.logout()
+    assert logout_degraded.had_session is True
+    assert logout_degraded.remote_revoked is False
+    assert any(w.code == "remote_logout_failed" for w in logout_degraded.warnings)
     assert store.load() is None
+
+
+def test_auth_service_logout_revokes_remote_session_and_cleans_corrupt_store(
+    tmp_path: Path,
+) -> None:
+    from bili_dl.auth import FileSessionStore
+
+    revoked_requests: list[tuple[str, str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        revoked_requests.append(
+            (
+                request.url.path,
+                request.headers.get("cookie", ""),
+                request.content.decode("utf-8"),
+            )
+        )
+        return httpx.Response(200, json={"code": 0})
+
+    cred = Credential(sessdata="live_sess", bili_jct="live_csrf")
+    mem_store = MemorySessionStore(SessionSnapshot(credential=cred))
+    svc = AuthService(mem_store, transport=httpx.MockTransport(handler))
+    res = svc.logout()
+    assert res.had_session is True
+    assert res.remote_revoked is True
+    assert res.warnings == ()
+    assert mem_store.load() is None
+    assert len(revoked_requests) == 1
+    path, cookie_hdr, body = revoked_requests[0]
+    assert path == "/login/exit/v2"
+    assert "SESSDATA=live_sess" in cookie_hdr
+    assert "biliCSRF=live_csrf" in body
+
+    # Corrupt session file on disk is still removed cleanly by logout().
+    corrupt_dir = tmp_path / "corrupt_logout"
+    corrupt_dir.mkdir()
+    file_store = FileSessionStore(corrupt_dir)
+    file_store.session_path.write_text("{corrupt", encoding="utf-8")
+    file_svc = AuthService(file_store, transport=httpx.MockTransport(handler))
+    res_corrupt = file_svc.logout()
+    assert res_corrupt.had_session is True
+    assert res_corrupt.remote_revoked is False
+    assert any(w.code == "remote_logout_skipped" for w in res_corrupt.warnings)
+    assert not file_store.session_path.exists()

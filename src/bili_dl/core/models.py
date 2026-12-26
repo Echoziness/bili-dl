@@ -151,7 +151,6 @@ class MediaRequest:
     format_override: Optional[str] = None
     filename_template: Optional[str] = None
     parts: Optional[str] = None
-    insecure: Optional[bool] = None
     embed_metadata: bool = True
 
 

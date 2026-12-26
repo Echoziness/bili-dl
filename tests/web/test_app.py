@@ -11,7 +11,7 @@ from click.testing import CliRunner
 from starlette.testclient import TestClient
 
 from bili_dl.auth.qr import QrSession
-from bili_dl.auth.service import AuthStatus, LoginResult
+from bili_dl.auth.service import AuthStatus, LoginResult, LogoutResult
 from bili_dl.cli.app import cli
 from bili_dl.client import VideoInspection
 from bili_dl.content.lists import ListItem, VideoList
@@ -61,8 +61,8 @@ class _FakeClient:
             logged_in=True, online_verified=True, uname="tester", auto_renewal_enabled=True
         )
 
-    def logout(self) -> None:
-        return
+    def logout(self) -> LogoutResult:
+        return LogoutResult(had_session=True, remote_revoked=True)
 
     def login_qr(
         self, *, on_session: Any, on_scanned: Any = None, cancel: Optional[CancelToken] = None

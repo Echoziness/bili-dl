@@ -152,7 +152,6 @@ def download_stream(
     dest: Path,
     *,
     referer: str = REFERER,
-    insecure: bool = False,
     timeout: float = DEFAULT_TIMEOUT,
     label: str = "媒体",
     task_id: str = "media",
@@ -163,7 +162,7 @@ def download_stream(
     if not urls:
         raise MediaError(ErrorCode.DOWNLOAD_FAILED, f"{label}没有可用的 CDN 下载地址")
 
-    public_http = http.public(insecure=insecure)
+    public_http = http.public()
     last_error = "未知下载错误"
 
     for url_idx, url in enumerate(urls):

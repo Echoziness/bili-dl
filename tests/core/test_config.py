@@ -58,9 +58,7 @@ def test_load_and_write_config_roundtrip(tmp_path: Path) -> None:
 
     cfg = AppConfig(
         paths=PathsConfig(output_dir=tmp_path / "v", audio_dir=tmp_path / "a"),
-        network=NetworkConfig(
-            proxy="http://user:secret@127.0.0.1:7890", insecure=True, timeout=20.0
-        ),
+        network=NetworkConfig(proxy="http://user:secret@127.0.0.1:7890", timeout=20.0),
         download=DownloadDefaults(
             mode=MediaMode.AUDIO,
             conflict=ConflictPolicy.OVERWRITE,
@@ -77,7 +75,6 @@ def test_load_and_write_config_roundtrip(tmp_path: Path) -> None:
     reloaded = load_config(target)
     assert reloaded.paths.output_dir == tmp_path / "v"
     assert reloaded.network.proxy is None
-    assert reloaded.network.insecure is True
     assert reloaded.network.timeout == 20.0
     assert reloaded.download.mode == MediaMode.AUDIO
     assert reloaded.download.conflict == ConflictPolicy.OVERWRITE
@@ -114,7 +111,7 @@ def test_load_config_parse_and_io_errors(tmp_path: Path) -> None:
         "version = 99\n",
         "unknown_top = 1\n",
         "[network]\nproxy = 123\n",
-        '[network]\ninsecure = "yes"\n',
+        "[network]\ninsecure = true\n",
         "[network]\ntimeout = 0\n",
         '[download]\nmode = "bogus"\n',
         "[download]\nunknown_key = true\n",

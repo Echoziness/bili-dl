@@ -12,7 +12,7 @@ import httpx
 
 from .auth.credential import Credential
 from .auth.qr import QrSession
-from .auth.service import AuthService, AuthStatus, LoginResult
+from .auth.service import AuthService, AuthStatus, LoginResult, LogoutResult
 from .auth.store import FileSessionStore, MemorySessionStore, SessionSnapshot, SessionStore
 from .content.comments import CommentService
 from .content.cover import CoverService
@@ -201,9 +201,10 @@ class BiliClient:
         self.close()
         return result
 
-    def logout(self) -> None:
-        self.auth.logout()
+    def logout(self) -> LogoutResult:
+        result = self.auth.logout()
         self.close()
+        return result
 
     # ── Metadata & Discovery ──────────────────────────────────────────────
 
@@ -565,6 +566,7 @@ class BiliClient:
                         req,
                         credential=cred,
                         http=http,
+                        wbi=wbi,
                         on_event=on_event,
                         cancel=cancel,
                     )

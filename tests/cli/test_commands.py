@@ -9,7 +9,7 @@ from typing import Any, Optional
 import pytest
 from click.testing import CliRunner
 
-from bili_dl.auth import AuthStatus, LoginResult, QrSession
+from bili_dl.auth import AuthStatus, LoginResult, LogoutResult, QrSession
 from bili_dl.cli import cli, main
 from bili_dl.cli.presenter import CliPresenter, render_qr_matrix
 from bili_dl.core import (
@@ -449,8 +449,9 @@ def test_auth_cli_status_login_and_logout(monkeypatch: pytest.MonkeyPatch) -> No
             on_scanned()
             return LoginResult(uname="bob", auto_renewal_enabled=True)
 
-        def logout(self) -> None:
+        def logout(self) -> LogoutResult:
             captured.append({"op": "logout"})
+            return LogoutResult(had_session=True, remote_revoked=True)
 
     monkeypatch.setattr("bili_dl.cli.context.BiliClient", FakeClient)
     runner = CliRunner()

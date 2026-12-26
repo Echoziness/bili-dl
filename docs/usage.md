@@ -28,10 +28,16 @@ uv tool upgrade bili-dl       # 或 pipx upgrade bili-dl
 bili-dl auth login              # 终端扫码登录（空间不足时自动仅展示确认网址）
 bili-dl auth login --url-only   # 仅输出确认网址
 bili-dl auth status             # 只读查看账号与续期状态
-bili-dl auth logout             # 清除本地 session.json
+bili-dl auth logout             # 吊销远端会话并清除本地 session.json
 ```
 
-扫码登录建立独立的 B 站 Web 会话，不读取浏览器配置或 Cookie。会话凭据与自动续期状态统一保存在受限权限（POSIX `0600`）的单一 `session.json` 文件中，由同目录 `.session.lock` 跨进程锁保护。任务启动前按 UTC 日至多检查一次服务端是否要求续期，仅在需要时自动刷新、在线强校验并确认旧凭证。
+扫码登录建立独立的 B 站 Web 会话，不读取浏览器配置或 Cookie。会话与续期状态统一保存在独立于 `config.toml` 的本机状态目录（Windows `%LOCALAPPDATA%\bili-dl`、Linux `$XDG_STATE_HOME/bili-dl`、macOS `~/Library/Application Support/bili-dl`）下的单一 `session.json` 文件中，由同目录 `.session.lock` 跨进程锁保护：
+
+- **落盘保护**：Windows 使用系统原生当前用户 DPAPI（`CryptProtectData`，零弹窗、不落明文凭证，拷至其他用户或机器无法解密）；POSIX 强制目录 `0700`、会话与锁文件 `0600`。
+- **目录隔离与防泄露**：默认与配置目录分离，避免 Windows 域漫游同步或误随 `~/.config` dotfiles 推送到 Git 仓库；退出登录（`auth logout`）会先尽力调用 B 站服务端注销接口吊销当前会话，再删除本地文件（断网不阻塞本地清除）。
+- **传输与威胁边界**：全链路（B 站 API、CDN 媒体流、短链与 `yt-dlp` 兼容层）始终强制校验系统 TLS 证书；CDN/封面/字幕/短链请求绝不携带 Cookie。注：OS 用户级加密与权限模型防止跨用户、误同步与离线拷贝泄露，但同系统当前登录用户下的恶意进程原则上仍与用户同权，请勿在不受信任设备上保持登录。
+
+任务启动前按 UTC 日至多检查一次服务端是否要求续期，仅在需要时自动刷新、在线强校验并确认旧凭证。
 
 ## 下载与命名
 
@@ -99,7 +105,7 @@ bili-dl web --host 0.0.0.0 --password "your-pass"          # 局域网手机访�
 - **贴链接即识别，主线直达视 · 音 · 文**：首屏聚焦单一输入框，粘贴单视频自动展现高清封面、分 P 芯片与字幕状态，直接点击「下载视频 MP4」「提取音频 M4A」「生成 AI 摘要 / 下载字幕 / 导出评论」；粘贴合集、收藏夹、UP 主链接或多行 BV 号时自动提示进入「批量与清单」浮层。
 - **AI 摘要即读即复制**：摘要直接在当前页展开，支持实时切换评论采样深度（不含/精简/标准/深度）与格式（Markdown / JSON），一键复制给 AI 或复用内存结果直接落盘（不重复抓取 B 站）。
 - **大号矢量扫码与渐进浮层**：右上角分别收纳「批量与清单」、大号 SVG 二维码登录与 `⚙` 偏好面板（画质、冲突策略、目录、浅色/深色/跟随系统三态外观、环境信息与退出服务）。
-- **严格安全边界**：本机模式使用一次性启动令牌换取 `HttpOnly; SameSite=Strict` 会话并立即从地址栏清除令牌，且强制校验 Host（防 DNS Rebinding）与同源 CSRF；局域网模式强制要求 `--password` 或环境变量 `BILI_DL_WEB_PASSWORD`，自动锁定默认输出目录防路径穿越，并禁用远程关服。
+- **严格安全边界**：本机模式使用进程级随机启动令牌换取 `HttpOnly; SameSite=Strict` 会话并立即从地址栏清除令牌，且强制校验 Host（防 DNS Rebinding）与同源 CSRF；局域网模式强制要求 `--password` 或环境变量 `BILI_DL_WEB_PASSWORD`，自动锁定默认输出目录防路径穿越，并禁用远程关服（局域网默认明文 HTTP，仅建议在可信内网使用）。
 
 ## 全屏交互界面
 
@@ -120,11 +126,10 @@ version = 1
 [paths]
 output_dir = "~/Videos/bilibili_videos"
 audio_dir = "~/Music/bilibili_audio"
-# session_dir = "~/.config/bili-dl"
+# session_dir = "~/.local/state/bili-dl"
 
 [network]
 proxy = ""          # 空串显式直连；省略时读取环境代理；支持 http/https/socks4/socks5/socks5h
-insecure = false    # 仅影响 yt-dlp；认证与内容 API 始终校验 TLS
 timeout = 15
 
 [download]

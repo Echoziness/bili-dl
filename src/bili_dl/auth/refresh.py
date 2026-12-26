@@ -13,6 +13,7 @@ from .credential import Credential
 COOKIE_INFO_API = "https://passport.bilibili.com/x/passport-login/web/cookie/info"
 COOKIE_REFRESH_API = "https://passport.bilibili.com/x/passport-login/web/cookie/refresh"
 COOKIE_CONFIRM_REFRESH_API = "https://passport.bilibili.com/x/passport-login/web/confirm/refresh"
+LOGOUT_API = "https://passport.bilibili.com/login/exit/v2"
 CORRESPOND_URL_PREFIX = "https://www.bilibili.com/correspond/1/"
 
 _PUBLIC_KEY_PEM = b"""-----BEGIN PUBLIC KEY-----
@@ -181,3 +182,20 @@ def confirm_refresh(
     if payload.get("code") != 0:
         message = str(payload.get("message") or "B 站拒绝确认会话续期")
         raise AuthError(ErrorCode.AUTH_RENEWAL_FAILED, message)
+
+
+def revoke_session(http: BiliHttpClient, credential: Credential) -> None:
+    """Best-effort remote session revocation via Bilibili's Web logout endpoint."""
+    csrf = credential.bili_jct
+    if not csrf:
+        raise AuthError(ErrorCode.AUTH_INVALID_CREDENTIAL, "当前会话缺少 bili_jct")
+    payload = http.post_form_json(
+        LOGOUT_API,
+        data={"biliCSRF": csrf},
+        timeout=AUTH_TIMEOUT,
+    )
+    code = payload.get("code")
+    if code in {0, -101, 2202}:
+        return
+    message = str(payload.get("message") or "B 站拒绝注销会话")
+    raise AuthError(ErrorCode.AUTH_EXPIRED, message)

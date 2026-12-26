@@ -175,12 +175,6 @@ class SettingsModal(ModalScreen[None]):
                     yield Static(
                         Text("下载 MP4 / M4A 时自动写入封面与容器元数据"), classes="switch-label"
                     )
-                with Horizontal(classes="switch-row"):
-                    yield Switch(value=self._config.network.insecure, id="cfg-insecure")
-                    yield Static(
-                        Text("跳过 yt-dlp 的 TLS 证书校验（B 站 API 始终校验）"),
-                        classes="switch-label",
-                    )
 
             with Horizontal(classes="action-bar"):
                 yield Button("✓ 应用到本次会话", id="btn-cfg-apply", variant="primary", flat=True)
@@ -235,7 +229,6 @@ class SettingsModal(ModalScreen[None]):
             network=replace(
                 self._config.network,
                 proxy=proxy_val,
-                insecure=self.query_one("#cfg-insecure", Switch).value,
             ),
             download=DownloadDefaults(
                 mode=self._config.download.mode,

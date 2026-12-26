@@ -45,7 +45,6 @@ class PathsConfig:
 @dataclass(frozen=True)
 class NetworkConfig:
     proxy: Optional[str] = None
-    insecure: bool = False
     timeout: float = 15.0
 
 
@@ -196,15 +195,6 @@ def _expect_optional_path(table: Mapping[str, Any], key: str) -> Optional[Path]:
     return expand_path(raw)
 
 
-def _expect_bool(table: Mapping[str, Any], key: str, default: bool) -> bool:
-    raw = table.get(key)
-    if raw is None:
-        return default
-    if not isinstance(raw, bool):
-        raise ConfigError(ErrorCode.CONFIG_INVALID, f"配置项 {key} 必须是布尔值")
-    return raw
-
-
 def _expect_enum(table: Mapping[str, Any], key: str, enum_cls: Any, default: Any) -> Any:
     raw = table.get(key)
     if raw is None:
@@ -255,7 +245,7 @@ def load_config(path: Path) -> AppConfig:
         )
 
     paths_tbl = _expect_table(data, "paths", frozenset({"output_dir", "audio_dir", "session_dir"}))
-    net_tbl = _expect_table(data, "network", frozenset({"proxy", "insecure", "timeout"}))
+    net_tbl = _expect_table(data, "network", frozenset({"proxy", "timeout"}))
     dl_tbl = _expect_table(
         data,
         "download",
@@ -301,7 +291,6 @@ def load_config(path: Path) -> AppConfig:
         ),
         network=NetworkConfig(
             proxy=proxy_raw,
-            insecure=_expect_bool(net_tbl, "insecure", False),
             timeout=float(timeout_raw),
         ),
         download=DownloadDefaults(
@@ -343,7 +332,6 @@ def dump_config_toml(cfg: AppConfig, *, strip_proxy_auth: bool = True) -> str:
     proxy = strip_proxy_credentials(cfg.network.proxy) if strip_proxy_auth else cfg.network.proxy
     if proxy is not None:
         lines.append(f"proxy = {_toml_str(proxy)}")
-    lines.append(f"insecure = {'true' if cfg.network.insecure else 'false'}")
     lines.append(f"timeout = {cfg.network.timeout:g}")
 
     lines.extend(

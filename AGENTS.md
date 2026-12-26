@@ -41,9 +41,9 @@
 
 ### 认证、传输与配置
 
-- 用户侧以扫码登录 + 每日自动续期为唯一主路径；SDK 侧采用 `Credential` + `SessionStore` Protocol（默认 `FileSessionStore` 落盘单一 `0o600` 原子 `session.json` + `.session.lock` 跨进程锁；支持 `MemorySessionStore` 内存注入）。
+- 用户侧以扫码登录 + 每日自动续期为唯一主路径；SDK 侧采用 `Credential` + `SessionStore` Protocol（默认 `FileSessionStore` 存于与 `config.toml` 分离的本机状态目录 `default_session_dir()`，落盘单一原子 `session.json`（schema v2：Windows 当前用户原生 DPAPI 加密封装，POSIX 目录 `0o700` + 文件/锁 `0o600`）+ `.session.lock` 跨进程锁；支持 `MemorySessionStore` 内存注入）。退出登录（`logout`）先尽力调用 B 站 `passport.bilibili.com/login/exit/v2` 吊销远端会话再清除本地文件（断网或文件损坏均不阻塞清除）。
 - `is_bili_domain()` 严格匹配 `bilibili.com` 及其子域；`Credential.__repr__` 与异常消息永不暴露凭证、续期 token、签名 URL 或响应正文。
-- 全部 B 站认证与内容 API 统一经 `core/http.py::BiliHttpClient`（基于 `httpx[socks]` + `ssl.create_default_context()`）；支持 HTTP/HTTPS/SOCKS4/5，`proxy=""` 显式设 `trust_env=False` 直连且传给 `yt-dlp`。`-k/--insecure` 仅影响 `yt-dlp`。
+- 全部 B 站认证、内容 API、CDN 与 `yt-dlp` 均始终强制启用系统 TLS 校验（全栈无 `--insecure` / `nocheckcertificate` 绕过开关）；HTTP 请求统一经 `core/http.py::BiliHttpClient`（基于 `httpx[socks]` + `ssl.create_default_context()`），支持 HTTP/HTTPS/SOCKS4/5，`proxy=""` 显式设 `trust_env=False` 直连且传给 `yt-dlp`。
 - 续期事务沿用四步原子状态机（先补完 `pending_confirm_token` → UTC 日限频检查 → `correspond` RSA-OAEP + `refresh` → `nav` 强校验 → 落盘新会话+待确认旧凭证 → `confirm` → 清除待确认）；锁竞争或网络失败降级告警，不阻断已有有效会话。`auth status` 严格只读。
 - 配置采用带版本号（`version = 1`）的分组 `config.toml` 与 `platformdirs` 跨平台路径，统一展开 `~` 与环境变量；加载严格校验类型并捕获 `TOMLDecodeError`/`OSError`，导出默认不覆盖已有文件且剥离代理认证信息。
 

@@ -9,7 +9,7 @@ from typing import Any
 
 from textual.widgets import Button, DataTable, Input, Switch, TextArea
 
-from bili_dl.auth import AuthStatus, LoginResult, QrSession
+from bili_dl.auth import AuthStatus, LoginResult, LogoutResult, QrSession
 from bili_dl.client import VideoInspection
 from bili_dl.content.lists import ListItem, VideoList
 from bili_dl.content.subtitles import SubtitleTrack
@@ -407,8 +407,9 @@ def test_account_and_settings_modals_logout_theme_and_safe_export(tmp_path: Path
                 auto_renewal_enabled=True,
             )
 
-        def logout(self) -> None:
+        def logout(self) -> LogoutResult:
             calls.append("logout")
+            return LogoutResult(had_session=True, remote_revoked=True)
 
     async def scenario() -> None:
         app = BiliTuiApp(
@@ -454,14 +455,12 @@ def test_account_and_settings_modals_logout_theme_and_safe_export(tmp_path: Path
                 "#cfg-proxy-url", Input
             ).value = "http://user:topsecret@127.0.0.1:7890"
             app.screen.query_one("#cfg-embed-meta", Switch).value = False
-            app.screen.query_one("#cfg-insecure", Switch).value = True
 
             app.screen.query_one("#btn-cfg-apply", Button).press()
             await _wait_until(
                 pilot, lambda: app.config.download.quality == QualityPreference.FHD_1080
             )
             assert app.config.download.conflict == ConflictPolicy.OVERWRITE
-            assert app.config.network.insecure is True
             assert app._embed_metadata is False
 
             app.screen.query_one("#btn-cfg-export", Button).press()

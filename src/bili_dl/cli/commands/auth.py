@@ -102,7 +102,7 @@ def auth_status(
     raise SystemExit(EXIT_OK if status.logged_in else EXIT_AUTH)
 
 
-@auth_group.command("logout", help="清除本地存储的登录会话文件（session.json）。")
+@auth_group.command("logout", help="吊销远端登录会话并清除本地会话文件（session.json）。")
 @common_options
 @click.pass_obj
 def auth_logout(
@@ -126,12 +126,17 @@ def auth_logout(
     try:
         cfg = ctx.load_config()
         with ctx.build_client(cfg) as client:
-            client.logout()
+            result = client.logout()
     except BiliError as exc:
         presenter.present_error(exc)
         raise SystemExit(exit_code_for_error(exc)) from None
     if json_mode:
-        presenter.emit_json({"event": "logout", "ok": True})
+        presenter.emit_json({"event": "logout", "ok": True, **result.to_dict()})
     else:
-        presenter.ok("已清除本地登录会话。")
+        for warn in result.warnings:
+            presenter.warn(warn.message)
+        if result.remote_revoked:
+            presenter.ok("已吊销远端会话并清除本地登录文件。")
+        else:
+            presenter.ok("已清除本地登录会话。")
     raise SystemExit(EXIT_OK)

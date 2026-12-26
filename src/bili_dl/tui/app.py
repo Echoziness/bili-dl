@@ -16,7 +16,7 @@ from textual.screen import Screen
 from textual.widgets import Footer, Input, TextArea
 
 from .. import __version__
-from ..auth.service import AuthStatus, LoginResult
+from ..auth.service import AuthStatus, LoginResult, LogoutResult
 from ..client import BiliClient
 from ..core.config import AppConfig, proxy_display_label, write_config
 from ..core.errors import BiliError, ErrorCode
@@ -287,9 +287,9 @@ class BiliTuiApp(App[int]):
         with self._build_client() as client:
             return client.auth_status()
 
-    def _logout_sync(self) -> None:
+    def _logout_sync(self) -> LogoutResult:
         with self._build_client() as client:
-            client.logout()
+            return client.logout()
 
     async def _ensure_logged_in(self) -> bool:
         dock = self.query_one("#task-dock", TaskDock)
@@ -571,21 +571,27 @@ class BiliTuiApp(App[int]):
         confirmed = await self.push_screen_wait(
             ConfirmModal(
                 "退出登录",
-                "确认清除本地保存的 session.json 登录会话？后续任务需重新扫码登录。",
-                confirm_label="确认清除",
+                "确认注销当前 B 站会话并清除本地 session.json？后续任务需重新扫码登录。",
+                confirm_label="确认注销",
                 confirm_variant="error",
             )
         )
         if not confirmed:
             return
         try:
-            await asyncio.to_thread(self._logout_sync)
+            result = await asyncio.to_thread(self._logout_sync)
         except BiliError as exc:
             self.notify(exc.message, severity="error")
             return
         self._auth_status = AuthStatus(logged_in=False, online_verified=False)
         self._refresh_account_indicators()
-        self.query_one("#task-dock", TaskDock).log_line("已清除本地登录会话。", style="green")
+        dock = self.query_one("#task-dock", TaskDock)
+        for warn in result.warnings:
+            dock.log_line(warn.message, style="yellow")
+        if result.remote_revoked:
+            dock.log_line("已注销远端会话并清除本地登录文件。", style="green")
+        else:
+            dock.log_line("已清除本地登录会话。", style="green")
         self.notify("已清除本地登录会话。")
 
     def on_settings_modal_theme_selected(self, event: SettingsModal.ThemeSelected) -> None:

@@ -1,13 +1,19 @@
-"""Pluggable SessionStore protocol and atomic single-file session storage.
+"""Pluggable SessionStore protocol and OS-hardened single-file session storage.
 
 Default disk storage consolidates credentials and renewal metadata into one
-restricted ``session.json`` (POSIX ``0o600``) protected by a cross-process
-``filelock``. SDK callers may inject :class:`MemorySessionStore` or any custom
-implementation (e.g. OS keyring, encrypted database, multi-account manager).
+single ``session.json`` protected by a cross-process ``filelock``:
+- Windows: current-user DPAPI encrypted envelope (``CryptProtectData``), zero
+  plaintext secrets on disk.
+- POSIX: ``0o700`` directory + ``0o600`` session and lock files.
+
+SDK callers may inject :class:`MemorySessionStore` or any custom implementation
+(e.g. OS keyring, encrypted database, multi-account manager).
 """
 
 from __future__ import annotations
 
+import base64
+import binascii
 import contextlib
 import json
 import os
@@ -23,10 +29,13 @@ from filelock import Timeout as FileLockTimeout
 
 from ..core.errors import AuthError, AuthLockError, ErrorCode
 from ..core.paths import SESSION_FILENAME, SESSION_LOCK_FILENAME, default_session_dir
+from . import _dpapi
 from .credential import Credential
 
-SESSION_SCHEMA_VERSION = 1
+SESSION_SCHEMA_VERSION = 2
 DEFAULT_LOCK_TIMEOUT = 5.0
+_PROTECTION_DPAPI = "dpapi"
+_PROTECTION_POSIX = "posix_0600"
 
 
 @dataclass(frozen=True)
@@ -165,8 +174,18 @@ class MemorySessionStore:
             self._mutex.release()
 
 
+def _ensure_private_dir(directory: Path) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        os.chmod(directory, 0o700)
+
+
 class FileSessionStore:
-    """Atomic, 0600-restricted JSON session store with cross-process locking."""
+    """Atomic, OS-hardened JSON session store with cross-process locking.
+
+    Encrypts session payloads with Windows current-user DPAPI on Windows, and
+    enforces ``0o700`` directory / ``0o600`` file permissions on POSIX.
+    """
 
     def __init__(self, directory: Optional[Path] = None) -> None:
         self.directory = directory or default_session_dir()
@@ -179,6 +198,50 @@ class FileSessionStore:
     def lock_path(self) -> Path:
         return self.directory / SESSION_LOCK_FILENAME
 
+    def _encode_envelope(self, snapshot: SessionSnapshot) -> dict[str, Any]:
+        payload = snapshot.to_dict()
+        if _dpapi.is_available():
+            raw_bytes = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode(
+                "utf-8"
+            )
+            sealed = _dpapi.protect(raw_bytes)
+            return {
+                "schema_version": SESSION_SCHEMA_VERSION,
+                "protection": _PROTECTION_DPAPI,
+                "payload": base64.b64encode(sealed).decode("ascii"),
+            }
+        return {
+            **payload,
+            "protection": _PROTECTION_POSIX,
+        }
+
+    def _decode_envelope(self, raw: Mapping[str, Any]) -> SessionSnapshot:
+        version = raw.get("schema_version")
+        if isinstance(version, bool) or version != SESSION_SCHEMA_VERSION:
+            raise AuthError(ErrorCode.AUTH_STORE_IO, "会话文件版本不受支持，请重新登录")
+        protection = raw.get("protection")
+        if protection == _PROTECTION_DPAPI:
+            encoded = raw.get("payload")
+            if not isinstance(encoded, str) or not encoded:
+                raise AuthError(ErrorCode.AUTH_STORE_IO, "加密会话文件格式无效，请重新登录")
+            try:
+                sealed = base64.b64decode(encoded.encode("ascii"), validate=True)
+            except (UnicodeEncodeError, binascii.Error) as exc:
+                raise AuthError(ErrorCode.AUTH_STORE_IO, "加密会话文件已损坏，请重新登录") from exc
+            plaintext = _dpapi.unprotect(sealed)
+            try:
+                inner = json.loads(plaintext.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise AuthError(
+                    ErrorCode.AUTH_STORE_IO, "解密后的会话内容已损坏，请重新登录"
+                ) from exc
+            if not isinstance(inner, dict):
+                raise AuthError(ErrorCode.AUTH_STORE_IO, "会话文件格式无效")
+            return SessionSnapshot.from_dict(inner)
+        if protection == _PROTECTION_POSIX:
+            return SessionSnapshot.from_dict(raw)
+        raise AuthError(ErrorCode.AUTH_STORE_IO, "会话文件保护格式不受支持，请重新登录")
+
     def load(self) -> Optional[SessionSnapshot]:
         path = self.session_path
         try:
@@ -189,13 +252,14 @@ class FileSessionStore:
             raise AuthError(ErrorCode.AUTH_STORE_IO, "会话文件无法读取或已损坏") from exc
         if not isinstance(raw, dict):
             raise AuthError(ErrorCode.AUTH_STORE_IO, "会话文件格式无效")
-        return SessionSnapshot.from_dict(raw)
+        return self._decode_envelope(raw)
 
     def save(self, snapshot: SessionSnapshot) -> None:
         destination = self.session_path
+        envelope = self._encode_envelope(snapshot)
         temp_path: Optional[Path] = None
         try:
-            destination.parent.mkdir(parents=True, exist_ok=True)
+            _ensure_private_dir(destination.parent)
             fd, raw_path = tempfile.mkstemp(
                 prefix=f".{SESSION_FILENAME}.", suffix=".tmp", dir=destination.parent
             )
@@ -203,7 +267,7 @@ class FileSessionStore:
             with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
                 with contextlib.suppress(OSError):
                     os.chmod(temp_path, 0o600)
-                json.dump(snapshot.to_dict(), handle, ensure_ascii=False, indent=2)
+                json.dump(envelope, handle, ensure_ascii=False, indent=2)
                 handle.write("\n")
             os.replace(temp_path, destination)
             temp_path = None
@@ -223,9 +287,11 @@ class FileSessionStore:
     @contextlib.contextmanager
     def lock(self, timeout: float = DEFAULT_LOCK_TIMEOUT) -> Iterator[None]:
         try:
-            self.directory.mkdir(parents=True, exist_ok=True)
+            _ensure_private_dir(self.directory)
             file_lock = FileLock(self.lock_path, timeout=timeout)
             file_lock.acquire()
+            with contextlib.suppress(OSError):
+                os.chmod(self.lock_path, 0o600)
         except FileLockTimeout as exc:
             raise AuthLockError() from exc
         except OSError as exc:

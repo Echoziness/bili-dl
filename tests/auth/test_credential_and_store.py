@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import http.cookiejar
+import json
+import os
+import stat
+import sys
 from pathlib import Path
 
 import pytest
@@ -12,9 +16,10 @@ from bili_dl.auth import (
     FileSessionStore,
     RenewalState,
     SessionSnapshot,
+    _dpapi,
     is_bili_domain,
 )
-from bili_dl.core import AuthError, AuthLockError, ErrorCode
+from bili_dl.core import AuthError, AuthLockError, ErrorCode, config_dir, default_session_dir
 
 
 @pytest.mark.parametrize(
@@ -98,6 +103,22 @@ def test_file_session_store_roundtrip_corruption_and_locking(tmp_path: Path) -> 
         store.save(snap)
 
     assert store.session_path.is_file()
+    raw_disk = store.session_path.read_text(encoding="utf-8")
+    parsed_disk = json.loads(raw_disk)
+    assert parsed_disk["schema_version"] == 2
+    if _dpapi.is_available():
+        assert parsed_disk["protection"] == "dpapi"
+        assert "sess_a" not in raw_disk
+        assert "csrf_a" not in raw_disk
+        assert "rt_1" not in raw_disk
+        assert "SESSDATA" not in raw_disk
+    else:
+        assert parsed_disk["protection"] == "posix_0600"
+        if sys.platform != "win32":
+            assert stat.S_IMODE(os.stat(store.directory).st_mode) == 0o700
+            assert stat.S_IMODE(os.stat(store.session_path).st_mode) == 0o600
+            assert stat.S_IMODE(os.stat(store.lock_path).st_mode) == 0o600
+
     loaded = store.load()
     assert loaded == snap
     assert loaded is not None and loaded.renewal_eligible
@@ -108,6 +129,25 @@ def test_file_session_store_roundtrip_corruption_and_locking(tmp_path: Path) -> 
     with store.lock(), pytest.raises(AuthLockError), store2.lock(timeout=0.05):
         pass
 
+    # Tampered DPAPI payload raises display-safe AuthError without leaking data.
+    if _dpapi.is_available():
+        store.session_path.write_text(
+            json.dumps({"schema_version": 2, "protection": "dpapi", "payload": "AAAA"}),
+            encoding="utf-8",
+        )
+        with pytest.raises(AuthError) as exc_dpapi:
+            store.load()
+        assert exc_dpapi.value.code == ErrorCode.AUTH_STORE_IO
+
+    # Unsupported v1 schema is rejected cleanly.
+    store.session_path.write_text(
+        json.dumps({"schema_version": 1, "credential": cred.to_dict()}),
+        encoding="utf-8",
+    )
+    with pytest.raises(AuthError) as exc_v1:
+        store.load()
+    assert exc_v1.value.code == ErrorCode.AUTH_STORE_IO
+
     # Corrupt file raises display-safe AuthError without leaking contents.
     store.session_path.write_text("{corrupt_secret_xyz", encoding="utf-8")
     with pytest.raises(AuthError) as exc_info:
@@ -117,6 +157,24 @@ def test_file_session_store_roundtrip_corruption_and_locking(tmp_path: Path) -> 
 
     store.clear()
     assert store.load() is None
+
+
+def test_file_session_store_posix_envelope_and_session_dir_isolation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert default_session_dir() != config_dir()
+
+    monkeypatch.setattr(_dpapi, "is_available", lambda: False)
+    store = FileSessionStore(tmp_path / "posix_session")
+    cred = Credential(sessdata="sess_posix", bili_jct="csrf_posix")
+    snap = SessionSnapshot(credential=cred)
+    with store.lock():
+        store.save(snap)
+
+    envelope = json.loads(store.session_path.read_text(encoding="utf-8"))
+    assert envelope["schema_version"] == 2
+    assert envelope["protection"] == "posix_0600"
+    assert store.load() == snap
 
 
 def test_file_session_store_lock_separates_io_errors_and_body_exceptions(tmp_path: Path) -> None:

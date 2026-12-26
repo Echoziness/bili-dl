@@ -102,7 +102,6 @@ def config_show_cmd(
                 },
                 "network": {
                     "proxy": proxy_display_label(resolved_proxy),
-                    "insecure": cfg.network.insecure,
                     "timeout": cfg.network.timeout,
                 },
                 "download": {

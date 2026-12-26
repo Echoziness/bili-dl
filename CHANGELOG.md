@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **Session credential hardening & strict TLS everywhere** (`auth/_dpapi.py`, `auth/store.py`, `auth/refresh.py`, `auth/service.py`, `core/paths.py`, `core/http.py`, `core/config.py`, `media/`, `cli/`, `tui/`, `web/`):
+  - Upgraded `FileSessionStore` to schema v2: Windows encrypts `session.json` at rest via zero-dependency native current-user DPAPI (`CryptProtectData` with `CRYPTPROTECT_UI_FORBIDDEN`, zero plaintext secrets on disk); POSIX enforces `0o700` session directories and `0o600` session/lock files.
+  - Separated default `session.json` storage (`default_session_dir()`) from `config_dir()` into local non-roaming OS state directories (`%LOCALAPPDATA%\bili-dl` on Windows, `$XDG_STATE_HOME/bili-dl` on Linux) so credentials are never synced via Roaming profiles or accidentally committed with `~/.config` dotfiles.
+  - Updated `logout()` (`auth logout`, TUI, Web, SDK) to best-effort revoke the remote Bilibili session via `POST /login/exit/v2` before clearing local state (always clearing local/corrupt files even offline) and return structured `LogoutResult`.
+  - Removed `-k/--insecure` and `network.insecure` across the entire stack so system TLS verification is unconditionally enforced on all Bilibili API, CDN, and `yt-dlp` traffic.
+  - Clarified Web UI local startup token wording to match its process-scoped lifecycle and documented credential threat boundaries in `docs/usage.md`.
+
 ### Changed
 
 - **Native Bilibili UGC DASH download pipeline & hook-free `yt-dlp` fallback** (`media/playurl.py`, `media/stream.py`, `media/cdn.py`, `media/ffmpeg.py`, `media/service.py`, `media/ytdlp_adapter.py`, `core/http.py`):

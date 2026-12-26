@@ -59,6 +59,22 @@ class LoginResult:
 
 
 @dataclass(frozen=True)
+class LogoutResult:
+    """Outcome of revoking and clearing the local Bilibili session."""
+
+    had_session: bool
+    remote_revoked: bool
+    warnings: tuple[WarningInfo, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "had_session": self.had_session,
+            "remote_revoked": self.remote_revoked,
+            "warnings": [item.to_dict() for item in self.warnings],
+        }
+
+
+@dataclass(frozen=True)
 class AuthStatus:
     """Read-only account & renewal status (never triggers renewal or QR login)."""
 
@@ -420,7 +436,51 @@ class AuthService:
             warnings=tuple(warnings),
         )
 
-    def logout(self) -> None:
-        """Remove local session state cleanly under the session lock."""
+    def logout(self) -> LogoutResult:
+        """Best-effort revoke remote Bilibili session, then always clear local state."""
+        warnings: list[WarningInfo] = []
+        had_session = False
+        remote_revoked = False
+
         with self.store.lock():
+            snapshot: Optional[SessionSnapshot] = None
+            try:
+                snapshot = self.store.load()
+            except AuthError as exc:
+                had_session = True
+                warnings.append(
+                    WarningInfo(
+                        "remote_logout_skipped",
+                        f"本地会话无法读取，已直接清除本地文件（{exc.message}）",
+                    )
+                )
+
+            if snapshot is not None:
+                had_session = True
+                if snapshot.credential.bili_jct:
+                    try:
+                        with self._client(snapshot.credential) as http:
+                            refresh.revoke_session(http, snapshot.credential)
+                        remote_revoked = True
+                    except BiliError as exc:
+                        warnings.append(
+                            WarningInfo(
+                                "remote_logout_failed",
+                                f"本地会话已清除，但未能在线吊销远端会话：{exc.message}",
+                            )
+                        )
+                else:
+                    warnings.append(
+                        WarningInfo(
+                            "remote_logout_missing_csrf",
+                            "本地会话已清除，但缺少 bili_jct，无法在线吊销远端会话",
+                        )
+                    )
+
             self.store.clear()
+
+        return LogoutResult(
+            had_session=had_session,
+            remote_revoked=remote_revoked,
+            warnings=tuple(warnings),
+        )

@@ -425,12 +425,12 @@ async def _post_logout(request: Request) -> Response:
     runtime = _ctx(request).runtime
     runtime.cancel_qr_login()
 
-    def _do() -> None:
+    def _do() -> dict[str, Any]:
         with runtime.open_client() as client:
-            client.logout()
+            return client.logout().to_dict()
 
-    await asyncio.to_thread(_do)
-    return JSONResponse({"logged_out": True})
+    details = await asyncio.to_thread(_do)
+    return JSONResponse({"logged_out": True, **details})
 
 
 # ── Content, Digest, List & Unified Task Routes ──────────────────────
@@ -772,7 +772,7 @@ def run_web(
         shown = prepared.base_url if open_browser else prepared.launch_url
         sys.stderr.write(f"bili-dl Web UI 已启动：{shown}\n")
         if not open_browser and prepared.security.policy.launch_token:
-            sys.stderr.write("请直接在浏览器中打开上方链接（含本机一次性登录令牌）。\n")
+            sys.stderr.write("请直接在浏览器中打开上方链接（含本次服务随机登录令牌）。\n")
         sys.stderr.write("按 Ctrl+C 或点击页面右上角「退出服务」停止。\n")
     else:
         sys.stderr.write(f"bili-dl Web UI 局域网服务已启动：监听 {host}:{prepared.port}\n")

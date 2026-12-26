@@ -12,8 +12,9 @@ from .refresh import (
     correspond_path,
     fetch_refresh_csrf,
     refresh_session,
+    revoke_session,
 )
-from .service import AuthService, AuthStatus, LoginResult, ValidationInfo
+from .service import AuthService, AuthStatus, LoginResult, LogoutResult, ValidationInfo
 from .store import (
     DEFAULT_LOCK_TIMEOUT,
     SESSION_SCHEMA_VERSION,
@@ -33,6 +34,7 @@ __all__ = [
     "Credential",
     "FileSessionStore",
     "LoginResult",
+    "LogoutResult",
     "MemorySessionStore",
     "QrLoginPayload",
     "QrSession",
@@ -49,5 +51,6 @@ __all__ = [
     "is_bili_domain",
     "poll_qr_login",
     "refresh_session",
+    "revoke_session",
     "start_qr_login",
 ]

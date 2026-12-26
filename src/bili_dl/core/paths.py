@@ -44,8 +44,16 @@ def default_config_file() -> Path:
 
 
 def default_session_dir() -> Path:
-    """Default directory storing session.json and its lock file."""
-    return config_dir()
+    """Default local-only directory storing session.json and its lock file.
+
+    Kept separate from ``config_dir()`` so credentials are never synced via
+    Windows Roaming profiles or accidentally committed with dotfiles.
+
+    Windows : %LOCALAPPDATA%\\bili-dl
+    macOS   : ~/Library/Application Support/bili-dl
+    Linux   : $XDG_STATE_HOME/bili-dl (fallback ~/.local/state/bili-dl)
+    """
+    return Path(platformdirs.user_state_dir(APP_NAME, appauthor=False, roaming=False))
 
 
 def default_video_dir() -> Path:

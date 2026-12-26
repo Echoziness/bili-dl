@@ -118,13 +118,6 @@ from ..presenter import (
     default=False,
     help="不向下载的视频/音频容器写入标题、UP 主、发布时间等原生元数据",
 )
-@click.option(
-    "-k",
-    "--insecure",
-    is_flag=True,
-    default=None,
-    help="仅跳过 yt-dlp 的 TLS 证书校验；登录与内容 API 仍校验",
-)
 @common_options
 @click.pass_obj
 def download_cmd(
@@ -145,7 +138,6 @@ def download_cmd(
     sub_langs: tuple[str, ...],
     all_subs: bool,
     no_metadata: bool,
-    insecure: Optional[bool],
     config_path: Optional[Path],
     session_dir: Optional[Path],
     proxy: Optional[str],
@@ -227,7 +219,6 @@ def download_cmd(
             format_override=format_override,
             filename_template=template or cfg.download.filename_template,
             parts=parts,
-            insecure=insecure,
             embed_metadata=not no_metadata,
         )
         if len(targets) == 1:

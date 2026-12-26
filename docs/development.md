@@ -23,7 +23,7 @@ Core 全部为同步阻塞接口且无全局可变状态，通过 `CancelToken`�
 
 ## 认证与会话事务（`auth/`）
 
-- 行业标准 `Credential` + `SessionStore` Protocol：磁盘默认使用 `FileSessionStore`，把凭证与续期元数据原子保存在单一 `0600` 文件 `session.json`（由同目录 `.session.lock` 串行化）；SDK 调用方可直接传入内存 `Credential`（`MemorySessionStore`）或自定义 Store。
+- 行业标准 `Credential` + `SessionStore` Protocol：磁盘默认使用 `FileSessionStore`，存放于独立本机状态目录（与 `config.toml` 分离），把凭证与续期元数据原子保存在单一 `session.json`（Windows 使用当前用户原生 DPAPI 加密封装、POSIX 强制目录 `0700` 与文件 `0600`，由同目录 `.session.lock` 串行化）；退出登录先尽力吊销服务端会话再清除本地文件；SDK 调用方可直接传入内存 `Credential`（`MemorySessionStore`）或自定义 Store。
 - `is_bili_domain()` 是全项目唯一 B 站域名判定函数，严格匹配 `bilibili.com` 及其子域；`Credential.__repr__` 与 `RenewalState.__repr__` 绝不打印凭证值。
 - 每日续期采用四步事务：优先重试 `pending_confirm_token` → UTC 日限频查询 `cookie/info` → RSA-OAEP `correspond` + `cookie/refresh` → `nav` 强校验（不降级）→ 原子写入新会话与待确认旧 token → `confirm` → 清除待确认标记。锁竞争与暂态错误发出 `WarningInfo` 并继续使用现有有效会话。
 - 面向 `yt-dlp` 的 Cookie 兼容通过 `Credential.to_cookie_jar(ydl.cookiejar)` 在内存中完成，磁盘不写 Netscape `.txt` 文件。
