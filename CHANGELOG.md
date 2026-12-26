@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Native Bilibili UGC DASH download pipeline & hook-free `yt-dlp` fallback** (`media/playurl.py`, `media/stream.py`, `media/cdn.py`, `media/ffmpeg.py`, `media/service.py`, `media/ytdlp_adapter.py`, `core/http.py`):
+  - Replaced `yt-dlp` private extractor subclassing (`_upos_extractor_class` / `add_info_extractor`) with a direct native UGC pipeline: WBI-signed `/x/player/wbi/playurl` → `rank_stream_urls()` (commercial UPOS → non-PCDN → PCDN) → cookie-less `http.public()` streaming with per-stream CDN failover and HTTP `Range` resume → single-pass `mux_dash_streams()` lossless MP4 muxing (embedding cover & metadata in the same pass, with FLAC `-use_editlist 0` from birth; `mode=all` directly remuxes the staged audio stream into `.m4a`).
+  - Slimmed `media/ytdlp_adapter.py` down to a strictly public-API compatibility layer for Bangumi, explicit `--format` selectors, loopback URLs, and structural fallback (emitting a `native_dash_fallback` warning), enforced by a new AST architecture guardrail in `tests/test_architecture_guard.py`.
+- **Web ASGI flattening, shared Core SDK helpers, and automated architecture guardrails** (`web/app.py`, `web/runtime.py`, `web/security.py`, `core/models.py`, `client.py`, `targets/`, `tests/test_architecture_guard.py`, `pyproject.toml`):
+  - Flattened `create_app()` into top-level handlers backed by Starlette native `exception_handlers` and a pure ASGI security middleware (replacing `BaseHTTPMiddleware`), extracted reusable `prepare_web_server()`, structured `PasswordCheckResult`, and lifted `is_short_link` / `validate_*_target`, `VideoInspection.to_dict()`, and `BatchResult.status` into Core SDK.
+  - Enabled Ruff `C901` (`max-complexity = 18`) and expanded `tests/test_architecture_guard.py` to 14 static/AST guards.
+
 ## [1.4.7] - 2026-12-26
 
 ### Fixed

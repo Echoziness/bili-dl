@@ -573,3 +573,86 @@ def embed_media_metadata(
         with contextlib.suppress(OSError):
             temporary.unlink(missing_ok=True)
         raise PostProcessError(f"写入视频元数据失败：{exc}") from exc
+
+
+def mux_dash_streams(
+    video_path: Path,
+    audio_path: Optional[Path],
+    output_path: Path,
+    ffmpeg_bin: str,
+    *,
+    metadata: Optional[ContainerMetadata] = None,
+    cover_path: Optional[Path] = None,
+) -> Path:
+    """Mux DASH video + optional audio + metadata + cover into a faststart MP4 in one pass."""
+    if not video_path.exists():
+        raise PostProcessError(f"待封装的视频流不存在：{video_path}")
+    if audio_path is not None and not audio_path.exists():
+        raise PostProcessError(f"待封装的音频流不存在：{audio_path}")
+
+    temp_path = output_path.with_name(f"._mux_{output_path.stem}_{uuid.uuid4().hex[:8]}.mp4")
+    try:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise PostProcessError(f"无法创建视频输出目录：{exc}") from exc
+
+    has_flac = audio_path is not None and isobmff.has_flac_sample_entry(audio_path)
+    try:
+        with (
+            _ffmetadata_file(output_path.parent, metadata) as meta_path,
+            _prepared_cover(output_path.parent, cover_path, ffmpeg_bin) as cover_img,
+        ):
+            cmd = [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error", "-i", str(video_path)]
+            next_idx = 1
+            audio_idx: Optional[int] = None
+            meta_idx: Optional[int] = None
+            cover_idx: Optional[int] = None
+
+            if audio_path is not None:
+                audio_idx = next_idx
+                next_idx += 1
+                cmd.extend(["-i", str(audio_path)])
+            if meta_path is not None:
+                meta_idx = next_idx
+                next_idx += 1
+                cmd.extend(["-f", "ffmetadata", "-i", str(meta_path)])
+            if cover_img is not None:
+                cover_idx = next_idx
+                next_idx += 1
+                cmd.extend(["-i", str(cover_img)])
+
+            cmd.extend(["-map", "0:v:0"])
+            if audio_idx is not None:
+                cmd.extend(["-map", f"{audio_idx}:a:0"])
+            if cover_idx is not None:
+                cmd.extend(["-map", f"{cover_idx}:v:0"])
+
+            cmd.extend(["-c", "copy"])
+            if cover_idx is not None:
+                cmd.extend(["-disposition:v:1", "attached_pic"])
+            if meta_idx is not None:
+                cmd.extend(["-map_metadata", str(meta_idx)])
+
+            movflags = "+faststart+negative_cts_offsets" if has_flac else "+faststart"
+            cmd.extend(["-movflags", movflags, "-f", "mp4"])
+            if has_flac:
+                cmd.extend(["-use_editlist", "0"])
+            cmd.append(str(temp_path))
+
+            rc, stderr = _run_ffmpeg(cmd)
+        if rc != 0 or not temp_path.exists():
+            raise PostProcessError(_format_failure("音视频流封装失败", stderr, output_path))
+
+        expected_min = video_path.stat().st_size * REPAIR_MIN_SIZE_RATIO
+        if temp_path.stat().st_size <= expected_min:
+            raise PostProcessError("音视频流封装输出异常截断")
+        os.replace(temp_path, output_path)
+        return output_path
+    except PostProcessError:
+        with contextlib.suppress(OSError):
+            temp_path.unlink(missing_ok=True)
+        raise
+    except OSError as exc:
+        with contextlib.suppress(OSError):
+            temp_path.unlink(missing_ok=True)
+        raise PostProcessError(f"音视频流封装写入失败：{exc}") from exc

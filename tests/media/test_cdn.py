@@ -1,8 +1,6 @@
-"""Unit tests for bili_dl.media.cdn PCDN/UPOS classification and play-info rewriting."""
+"""Unit tests for bili_dl.media.cdn PCDN/UPOS classification and candidate URL ranking."""
 
 from __future__ import annotations
-
-from typing import Any
 
 from bili_dl.media import cdn
 
@@ -63,49 +61,15 @@ def test_prefer_commercial_url_priority_and_preservation() -> None:
     assert cdn.prefer_commercial_url(mcdn, ["", "file:///etc/passwd", upos]) == (upos, True)
 
 
-def test_rewrite_play_info_urls_all_sections_without_mutating_input() -> None:
-    mcdn_v = "https://xy1x2x3x4xy.mcdn.bilivideo.cn/v1/resource/99-1-100026.m4s?os=bcache"
-    upos_v = "https://upos-sz-mirrorhwo1.bilivideo.com/upgcxcode/99-1-100026.m4s?os=hwo1bv"
-    mcdn_a = "https://b-baaa.edge.mountaintoys.cn/upgcxcode/99-1-30280.m4s?os=mcdn"
-    upos_a = "https://upos-sz-estgoss.bilivideo.com/upgcxcode/99-1-30280.m4s?os=estgoss"
-    mcdn_dolby = "https://123.v1d.szbdyd.com/upgcxcode/99-1-30250.m4s"
-    bcache_dolby = "https://cn-zjjh-ct-04-06.bilivideo.com/upgcxcode/99-1-30250.m4s?os=bcache"
-    mcdn_flac = "https://xy9x8x7x6xy.mcdn.bilivideo.cn/v1/resource/99-1-30251.m4s?os=bcache"
-    upos_flac = "https://upos-sz-estgcos.bilivideo.com/upgcxcode/99-1-30251.m4s?os=estgcos"
-    mcdn_durl = "https://xy1x1x1x1xy.mcdn.bilivideo.cn/v1/resource/legacy.mp4"
-    upos_durl = "https://upos-sz-mirrorbd.bilivideo.com/upgcxcode/legacy.mp4"
+def test_rank_stream_urls_orders_upos_then_non_pcdn_then_pcdn_and_deduplicates() -> None:
+    mcdn = "https://xy27x159x98x116xy.mcdn.bilivideo.cn/v1/resource/1.m4s?os=bcache"
+    mountain = "https://b-baaa1.edge.mountaintoys.cn/upgcxcode/1.m4s?os=mcdn"
+    bcache = "https://cn-jsnt-ct-01-11.bilivideo.com/upgcxcode/1.m4s?os=bcache"
+    upos_1 = "https://upos-sz-mirrorhwo1.bilivideo.com/upgcxcode/1.m4s?os=hwo1bv"
+    upos_2 = "https://upos-sz-estgoss.bilivideo.com/upgcxcode/1.m4s?os=estgoss"
 
-    original: dict[str, Any] = {
-        "dash": {
-            "video": [
-                {
-                    "id": 80,
-                    "baseUrl": mcdn_v,
-                    "base_url": mcdn_v,
-                    "backupUrl": [upos_v],
-                    "backup_url": [upos_v],
-                },
-                {"id": 64, "baseUrl": upos_v, "backupUrl": [mcdn_v]},
-            ],
-            "audio": [{"id": 30280, "base_url": mcdn_a, "backup_url": [upos_a]}],
-            "dolby": {"audio": [{"id": 30250, "baseUrl": mcdn_dolby, "backupUrl": [bcache_dolby]}]},
-            "flac": {"audio": {"id": 30251, "baseUrl": mcdn_flac, "backupUrl": [upos_flac]}},
-        },
-        "durl": [{"url": mcdn_durl, "backup_url": [upos_durl], "length": 1000, "size": 2048}],
-    }
-
-    rewritten, count = cdn.rewrite_play_info_urls(original)
-    assert count == 5
-    assert original["dash"]["video"][0]["baseUrl"] == mcdn_v
-    assert original["dash"]["video"][0]["base_url"] == mcdn_v
-    assert original["dash"]["flac"]["audio"]["baseUrl"] == mcdn_flac
-    assert original["durl"][0]["url"] == mcdn_durl
-
-    assert rewritten["dash"]["video"][0]["baseUrl"] == upos_v
-    assert rewritten["dash"]["video"][0]["base_url"] == upos_v
-    assert rewritten["dash"]["video"][0]["backupUrl"] == [mcdn_v]
-    assert rewritten["dash"]["video"][1]["baseUrl"] == upos_v
-    assert rewritten["dash"]["audio"][0]["base_url"] == upos_a
-    assert rewritten["dash"]["dolby"]["audio"][0]["baseUrl"] == bcache_dolby
-    assert rewritten["dash"]["flac"]["audio"]["baseUrl"] == upos_flac
-    assert rewritten["durl"][0]["url"] == upos_durl
+    ranked = cdn.rank_stream_urls(
+        mcdn,
+        [mountain, bcache, upos_1, "", "file:///etc/passwd", upos_1, upos_2, mcdn],
+    )
+    assert ranked == (upos_1, upos_2, bcache, mcdn, mountain)

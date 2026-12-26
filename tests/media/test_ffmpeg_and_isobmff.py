@@ -294,3 +294,39 @@ def test_real_ffmpeg_cover_prepare_and_attached_pic_embedding(tmp_path: Path) ->
     assert "(attached pic)" in flac_probe
     assert "Audio: flac" in flac_probe
     assert isobmff.has_flac_sample_entry(m4a_flac) is True
+
+    # 4. Single-pass DASH mux: video + FLAC audio + metadata + attached_pic
+    video_only = tmp_path / "video_only.m4s"
+    res = subprocess.run(
+        [
+            ffmpeg_bin,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            str(mp4_aac),
+            "-map",
+            "0:v:0",
+            "-c",
+            "copy",
+            "-f",
+            "mp4",
+            str(video_only),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert res.returncode == 0, res.stderr
+    muxed_flac = tmp_path / "muxed_flac.mp4"
+    ff.mux_dash_streams(
+        video_only, m4a_flac, muxed_flac, ffmpeg_bin, metadata=meta, cover_path=jpg_cover
+    )
+    mux_probe = _ffmpeg_probe_text(ffmpeg_bin, muxed_flac)
+    assert "Video: h264" in mux_probe
+    assert "Audio: flac" in mux_probe
+    assert "(attached pic)" in mux_probe
+    assert "封面测试" in mux_probe
+    assert isobmff.has_flac_sample_entry(muxed_flac) is True

@@ -1,4 +1,4 @@
-"""High-level MediaService: target resolution, conflict checks, yt-dlp, FFmpeg, atomic publish."""
+"""High-level MediaService: native UGC DASH pipeline, FFmpeg single-pass mux, and yt-dlp fallback."""
 
 from __future__ import annotations
 
@@ -42,9 +42,10 @@ from ..core.models import (
     TaskStatus,
     WarningInfo,
 )
+from ..core.wbi import WbiSigner
 from ..targets.resolver import PageMeta, TargetKind, VideoMeta, resolve_target, resolve_video_meta
 from . import ffmpeg as ff
-from . import ytdlp_adapter
+from . import playurl, stream, ytdlp_adapter
 
 _MAX_EMBED_COVER_BYTES = 20 * 1024 * 1024
 _T = TypeVar("_T")
@@ -57,8 +58,11 @@ def _run_with_cover_fallback(
     cover_path: Optional[Path],
     label: str,
     add_warning: Callable[[str, str], None],
+    **extra_kwargs: Any,
 ) -> _T:
-    base_kwargs: dict[str, Any] = {"metadata": metadata} if metadata is not None else {}
+    base_kwargs: dict[str, Any] = dict(extra_kwargs)
+    if metadata is not None:
+        base_kwargs["metadata"] = metadata
     if cover_path is not None:
         try:
             return op(*args, **base_kwargs, cover_path=cover_path)
@@ -72,8 +76,29 @@ class _PlannedEntry:
     url: str
     variables: Optional[dict[str, str | int]]
     default_template: str
+    bvid: Optional[str] = None
+    cid: Optional[int] = None
     container_metadata: Optional[ff.ContainerMetadata] = None
     cover_url: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class _EntryRunContext:
+    """Bundled per-task execution parameters shared across native DASH and fallback paths."""
+
+    request: MediaRequest
+    output_dir: Path
+    audio_dir: Path
+    format_selector: str
+    credential: Optional[Credential]
+    http: Optional[BiliHttpClient]
+    wbi: Optional[WbiSigner]
+    insecure: bool
+    ffmpeg_bin: Optional[str]
+    task_id: str
+    on_event: Optional[EventSink]
+    cancel: Optional[CancelToken]
+    add_warning: Callable[[str, str], None]
 
 
 class _LazyCoverCache:
@@ -203,6 +228,7 @@ class MediaService:
         *,
         credential: Optional[Credential] = None,
         http: Optional[BiliHttpClient] = None,
+        wbi: Optional[WbiSigner] = None,
         on_event: Optional[EventSink] = None,
         cancel: Optional[CancelToken] = None,
     ) -> TaskResult:
@@ -232,20 +258,54 @@ class MediaService:
                     "ffmpeg 不可用，DASH 合并可能失败，将跳过独立音频提取与容器整理",
                 )
 
-            emit_event(on_event, StageEvent(task_id=task_id, stage="resolving", detail=target))
-            plan = self._resolve_plan(target, request, http=http, credential=credential)
+            with contextlib.ExitStack() as stack:
+                active_http = http
+                if active_http is None and not target.startswith(
+                    ("http://127.0.0.1", "http://localhost")
+                ):
+                    cookies = credential.to_httpx_cookies() if credential is not None else None
+                    active_http = stack.enter_context(
+                        BiliHttpClient(
+                            proxy=self.proxy, timeout=self.config.network.timeout, cookies=cookies
+                        )
+                    )
+                active_wbi = (
+                    wbi
+                    if wbi is not None
+                    else (WbiSigner(active_http) if active_http is not None else None)
+                )
 
-            artifacts: list[Artifact] = []
-            partial_error: Optional[BiliError] = None
+                emit_event(on_event, StageEvent(task_id=task_id, stage="resolving", detail=target))
+                plan = self._resolve_plan(target, request, http=active_http)
 
-            with _LazyCoverCache(
-                enabled=request.embed_metadata,
-                ffmpeg_bin=ffmpeg_bin,
-                http=http,
-                proxy=self.proxy,
-                timeout=self.config.network.timeout,
-                add_warning=add_warning,
-            ) as cover_cache:
+                ctx = _EntryRunContext(
+                    request=request,
+                    output_dir=output_dir,
+                    audio_dir=audio_dir,
+                    format_selector=format_selector,
+                    credential=credential,
+                    http=active_http,
+                    wbi=active_wbi,
+                    insecure=insecure,
+                    ffmpeg_bin=ffmpeg_bin,
+                    task_id=task_id,
+                    on_event=on_event,
+                    cancel=cancel,
+                    add_warning=add_warning,
+                )
+                cover_cache = stack.enter_context(
+                    _LazyCoverCache(
+                        enabled=request.embed_metadata,
+                        ffmpeg_bin=ffmpeg_bin,
+                        http=active_http,
+                        proxy=self.proxy,
+                        timeout=self.config.network.timeout,
+                        add_warning=add_warning,
+                    )
+                )
+
+                artifacts: list[Artifact] = []
+                partial_error: Optional[BiliError] = None
                 for entry in plan:
                     if cancel is not None:
                         cancel.raise_if_cancelled()
@@ -255,24 +315,13 @@ class MediaService:
                         or entry.default_template
                     )
                     entry_artifacts, entry_partial = self._download_one(
-                        entry.url,
-                        variables=entry.variables,
+                        entry,
                         template=template,
                         container_metadata=(
                             entry.container_metadata if request.embed_metadata else None
                         ),
                         get_cover=functools.partial(cover_cache.get, entry.cover_url),
-                        request=request,
-                        output_dir=output_dir,
-                        audio_dir=audio_dir,
-                        format_selector=format_selector,
-                        credential=credential,
-                        insecure=insecure,
-                        ffmpeg_bin=ffmpeg_bin,
-                        task_id=task_id,
-                        on_event=on_event,
-                        cancel=cancel,
-                        add_warning=add_warning,
+                        ctx=ctx,
                     )
                     artifacts.extend(entry_artifacts)
                     if entry_partial is not None and partial_error is None:
@@ -320,38 +369,18 @@ class MediaService:
         request: MediaRequest,
         *,
         http: Optional[BiliHttpClient],
-        credential: Optional[Credential],
     ) -> list[_PlannedEntry]:
         """Build resolved per-part download plans with optional container metadata."""
-        # Allow direct non-Bilibili URLs (e.g. loopback HTTP in integration tests)
-        # when no Bilibili reference is matched.
-        if target.startswith(("http://127.0.0.1", "http://localhost")):
+        if target.startswith(("http://127.0.0.1", "http://localhost")) or http is None:
             return [_PlannedEntry(url=target, variables=None, default_template="{title}")]
 
-        owned_http: Optional[BiliHttpClient] = None
-        client = http
-        if client is None:
-            cookies = credential.to_httpx_cookies() if credential is not None else None
-            owned_http = BiliHttpClient(
-                proxy=self.proxy, timeout=self.config.network.timeout, cookies=cookies
-            )
-            client = owned_http
+        ref = resolve_target(http, target)
+        if ref.kind == TargetKind.BANGUMI:
+            return [
+                _PlannedEntry(url=ref.canonical_url, variables=None, default_template="{title}")
+            ]
 
-        try:
-            ref = resolve_target(client, target)
-            if ref.kind == TargetKind.BANGUMI:
-                return [
-                    _PlannedEntry(
-                        url=ref.canonical_url,
-                        variables=None,
-                        default_template="{title}",
-                    )
-                ]
-            meta: VideoMeta = resolve_video_meta(client, ref.canonical_url, parts=request.parts)
-        finally:
-            if owned_http is not None:
-                owned_http.close()
-
+        meta: VideoMeta = resolve_video_meta(http, ref.canonical_url, parts=request.parts)
         items: list[_PlannedEntry] = []
         for page in meta.selected_parts:
             url = (
@@ -377,150 +406,343 @@ class MediaService:
                     url=url,
                     variables=variables,
                     default_template=default_tpl,
+                    bvid=meta.bvid,
+                    cid=page.cid,
                     container_metadata=_build_container_metadata(meta, page),
                     cover_url=meta.cover_url,
                 )
             )
         return items
 
-    def _download_one(
+    def _check_skip_fast_path(
         self,
-        url: str,
-        *,
         variables: Optional[dict[str, str | int]],
         template: str,
         container_metadata: Optional[ff.ContainerMetadata],
         get_cover: Callable[[], Optional[Path]],
-        request: MediaRequest,
-        output_dir: Path,
-        audio_dir: Path,
-        format_selector: str,
-        credential: Optional[Credential],
-        insecure: bool,
-        ffmpeg_bin: Optional[str],
-        task_id: str,
-        on_event: Optional[EventSink],
-        cancel: Optional[CancelToken],
-        add_warning: Callable[[str, str], None],
+        ctx: _EntryRunContext,
+    ) -> Optional[tuple[list[Artifact], Optional[BiliError]]]:
+        """Return early when target outputs already exist under ``ConflictPolicy.SKIP``."""
+        policy = ctx.request.conflict
+        if variables is None or policy != ConflictPolicy.SKIP:
+            return None
+
+        if ctx.request.mode == MediaMode.AUDIO:
+            candidate_audio = render_output_path(
+                ctx.audio_dir, template, variables, extension="m4a", fallback_stem="audio"
+            )
+            resolved_a, skip_a = resolve_destination(candidate_audio, policy)
+            if skip_a:
+                art = Artifact(ArtifactKind.AUDIO, resolved_a, skipped=True)
+                emit_event(ctx.on_event, ArtifactEvent(task_id=ctx.task_id, artifact=art))
+                return [art], None
+            return None
+
+        candidate_video = render_output_path(
+            ctx.output_dir, template, variables, extension="mp4", fallback_stem="video"
+        )
+        resolved_v, skip_v = resolve_destination(candidate_video, policy)
+        if not skip_v:
+            return None
+
+        v_art = Artifact(ArtifactKind.VIDEO, resolved_v, skipped=True)
+        emit_event(ctx.on_event, ArtifactEvent(task_id=ctx.task_id, artifact=v_art))
+        if ctx.request.mode == MediaMode.VIDEO:
+            return [v_art], None
+
+        candidate_audio = render_output_path(
+            ctx.audio_dir, template, variables, extension="m4a", fallback_stem="audio"
+        )
+        resolved_a, skip_a = resolve_destination(candidate_audio, policy)
+        if skip_a:
+            a_art = Artifact(ArtifactKind.AUDIO, resolved_a, skipped=True)
+            emit_event(ctx.on_event, ArtifactEvent(task_id=ctx.task_id, artifact=a_art))
+            return [v_art, a_art], None
+
+        if ctx.cancel is not None:
+            ctx.cancel.raise_if_cancelled()
+        extracted, extract_err = self._publish_audio_from_source(
+            resolved_v,
+            candidate_audio,
+            container_metadata,
+            get_cover(),
+            ctx,
+            is_raw_audio=False,
+        )
+        artifacts_out = [v_art]
+        if extracted is not None:
+            artifacts_out.append(extracted)
+        return artifacts_out, extract_err
+
+    def _download_one(
+        self,
+        entry: _PlannedEntry,
+        *,
+        template: str,
+        container_metadata: Optional[ff.ContainerMetadata],
+        get_cover: Callable[[], Optional[Path]],
+        ctx: _EntryRunContext,
     ) -> tuple[list[Artifact], Optional[BiliError]]:
-        policy = request.conflict
+        skipped = self._check_skip_fast_path(
+            entry.variables, template, container_metadata, get_cover, ctx
+        )
+        if skipped is not None:
+            return skipped
 
-        # Fast-path SKIP pre-check when target metadata is already known!
-        if variables is not None and policy == ConflictPolicy.SKIP:
-            if request.mode == MediaMode.AUDIO:
-                candidate_audio = render_output_path(
-                    audio_dir, template, variables, extension="m4a", fallback_stem="audio"
+        if (
+            entry.bvid is not None
+            and entry.cid is not None
+            and entry.variables is not None
+            and ctx.http is not None
+            and ctx.wbi is not None
+            and not ctx.request.format_override
+            and (ctx.request.mode == MediaMode.AUDIO or ctx.ffmpeg_bin is not None)
+        ):
+            try:
+                return self._download_native_dash(
+                    bvid=entry.bvid,
+                    cid=entry.cid,
+                    url=entry.url,
+                    variables=entry.variables,
+                    http=ctx.http,
+                    wbi=ctx.wbi,
+                    template=template,
+                    container_metadata=container_metadata,
+                    get_cover=get_cover,
+                    ctx=ctx,
                 )
-                resolved_a, skip_a = resolve_destination(candidate_audio, policy)
-                if skip_a:
-                    art = Artifact(ArtifactKind.AUDIO, resolved_a, skipped=True)
-                    emit_event(on_event, ArtifactEvent(task_id=task_id, artifact=art))
-                    return [art], None
-            else:
-                candidate_video = render_output_path(
-                    output_dir, template, variables, extension="mp4", fallback_stem="video"
-                )
-                resolved_v, skip_v = resolve_destination(candidate_video, policy)
-                if skip_v:
-                    if request.mode == MediaMode.VIDEO:
-                        art = Artifact(ArtifactKind.VIDEO, resolved_v, skipped=True)
-                        emit_event(on_event, ArtifactEvent(task_id=task_id, artifact=art))
-                        return [art], None
-                    candidate_audio = render_output_path(
-                        audio_dir, template, variables, extension="m4a", fallback_stem="audio"
-                    )
-                    resolved_a, skip_a = resolve_destination(candidate_audio, policy)
-                    v_art = Artifact(ArtifactKind.VIDEO, resolved_v, skipped=True)
-                    emit_event(on_event, ArtifactEvent(task_id=task_id, artifact=v_art))
-                    if skip_a:
-                        a_art = Artifact(ArtifactKind.AUDIO, resolved_a, skipped=True)
-                        emit_event(on_event, ArtifactEvent(task_id=task_id, artifact=a_art))
-                        return [v_art, a_art], None
-                    if cancel is not None:
-                        cancel.raise_if_cancelled()
-                    extracted, extract_err = self._extract_audio_from_video(
-                        resolved_v,
-                        candidate_audio,
-                        audio_dir,
-                        policy,
-                        ffmpeg_bin,
-                        container_metadata,
-                        get_cover(),
-                        task_id,
-                        on_event,
-                        add_warning,
-                    )
-                    artifacts_out = [v_art]
-                    if extracted is not None:
-                        artifacts_out.append(extracted)
-                    return artifacts_out, extract_err
+            except playurl.NativeFallbackRequired as exc:
+                ctx.add_warning("native_dash_fallback", f"{exc}，已自动回退兼容下载器")
 
-        stage_root = audio_dir if request.mode == MediaMode.AUDIO else output_dir
+        return self._download_via_ytdlp(
+            entry,
+            template=template,
+            container_metadata=container_metadata,
+            get_cover=get_cover,
+            ctx=ctx,
+        )
+
+    def _pull_stream(
+        self,
+        http: BiliHttpClient,
+        urls: tuple[str, ...],
+        dest: Path,
+        *,
+        referer: str,
+        label: str,
+        ctx: _EntryRunContext,
+    ) -> stream.StreamDownloadResult:
+        return stream.download_stream(
+            http,
+            urls,
+            dest,
+            referer=referer,
+            insecure=ctx.insecure,
+            timeout=self.config.network.timeout,
+            label=label,
+            task_id=ctx.task_id,
+            on_event=ctx.on_event,
+            cancel=ctx.cancel,
+        )
+
+    def _download_native_dash(
+        self,
+        *,
+        bvid: str,
+        cid: int,
+        url: str,
+        variables: dict[str, str | int],
+        http: BiliHttpClient,
+        wbi: WbiSigner,
+        template: str,
+        container_metadata: Optional[ff.ContainerMetadata],
+        get_cover: Callable[[], Optional[Path]],
+        ctx: _EntryRunContext,
+    ) -> tuple[list[Artifact], Optional[BiliError]]:
+        emit_event(ctx.on_event, StageEvent(task_id=ctx.task_id, stage="downloading", detail=url))
+        play_info = playurl.fetch_play_info(http, wbi, bvid=bvid, cid=cid)
+        plan = playurl.select_play_plan(play_info, ctx.request)
+        referer = f"https://www.bilibili.com/video/{bvid}"
+
+        stage_root = ctx.audio_dir if ctx.request.mode == MediaMode.AUDIO else ctx.output_dir
+        with staging_dir(stage_root) as stage:
+            if plan.single_file_urls:
+                staged_file = stage / f"download.{plan.single_file_ext}"
+                self._pull_stream(
+                    http, plan.single_file_urls, staged_file, referer=referer, label="媒体", ctx=ctx
+                )
+                return self._finish_video(
+                    staged_file,
+                    plan.single_file_ext,
+                    template,
+                    variables,
+                    container_metadata,
+                    get_cover(),
+                    ctx,
+                )
+
+            if ctx.request.mode == MediaMode.AUDIO:
+                if plan.audio is None:
+                    raise playurl.NativeFallbackRequired("DASH 响应中未找到可用音轨")
+                staged_audio = stage / "audio.m4a"
+                self._pull_stream(
+                    http, plan.audio.urls, staged_audio, referer=referer, label="音频流", ctx=ctx
+                )
+                return self._finish_audio_only(
+                    staged_audio, "m4a", template, variables, container_metadata, get_cover(), ctx
+                )
+
+            if plan.video is None or ctx.ffmpeg_bin is None:
+                raise playurl.NativeFallbackRequired("DASH 响应中未找到可用视频轨")
+            staged_video_raw = stage / "video.m4s"
+            self._pull_stream(
+                http, plan.video.urls, staged_video_raw, referer=referer, label="视频流", ctx=ctx
+            )
+            staged_audio_raw: Optional[Path] = None
+            if plan.audio is not None:
+                staged_audio_raw = stage / "audio.m4s"
+                self._pull_stream(
+                    http,
+                    plan.audio.urls,
+                    staged_audio_raw,
+                    referer=referer,
+                    label="音频流",
+                    ctx=ctx,
+                )
+
+            return self._mux_and_publish_native(
+                staged_video_raw,
+                staged_audio_raw,
+                ffmpeg_bin=ctx.ffmpeg_bin,
+                stage=stage,
+                template=template,
+                variables=variables,
+                container_metadata=container_metadata,
+                cover_path=get_cover(),
+                ctx=ctx,
+            )
+
+    def _mux_and_publish_native(
+        self,
+        video_raw: Path,
+        audio_raw: Optional[Path],
+        *,
+        ffmpeg_bin: str,
+        stage: Path,
+        template: str,
+        variables: dict[str, str | int],
+        container_metadata: Optional[ff.ContainerMetadata],
+        cover_path: Optional[Path],
+        ctx: _EntryRunContext,
+    ) -> tuple[list[Artifact], Optional[BiliError]]:
+        emit_event(
+            ctx.on_event,
+            StageEvent(task_id=ctx.task_id, stage="merging", detail="mux_dash_streams"),
+        )
+        staged_mp4 = stage / "muxed.mp4"
+        _run_with_cover_fallback(
+            ff.mux_dash_streams,
+            video_raw,
+            audio_raw,
+            staged_mp4,
+            ffmpeg_bin,
+            metadata=container_metadata,
+            cover_path=cover_path,
+            label="视频",
+            add_warning=ctx.add_warning,
+        )
+
+        video_dest = render_output_path(
+            ctx.output_dir, template, variables, extension="mp4", fallback_stem="video"
+        )
+        emit_event(
+            ctx.on_event,
+            StageEvent(task_id=ctx.task_id, stage="publishing", detail=video_dest.name),
+        )
+        published_video, skipped_video = atomic_publish(
+            staged_mp4, video_dest, ctx.request.conflict
+        )
+        v_art = Artifact(ArtifactKind.VIDEO, published_video, skipped=skipped_video)
+        artifacts = [v_art]
+        emit_event(ctx.on_event, ArtifactEvent(task_id=ctx.task_id, artifact=v_art))
+
+        partial_error: Optional[BiliError] = None
+        if ctx.request.mode == MediaMode.ALL and audio_raw is not None:
+            audio_dest = render_output_path(
+                ctx.audio_dir, template, variables, extension="m4a", fallback_stem="audio"
+            )
+            a_art, a_err = self._publish_audio_from_source(
+                audio_raw,
+                audio_dest,
+                container_metadata,
+                cover_path,
+                ctx,
+                is_raw_audio=True,
+            )
+            if a_art is not None:
+                artifacts.append(a_art)
+            if a_err is not None:
+                partial_error = a_err
+        return artifacts, partial_error
+
+    def _download_via_ytdlp(
+        self,
+        entry: _PlannedEntry,
+        *,
+        template: str,
+        container_metadata: Optional[ff.ContainerMetadata],
+        get_cover: Callable[[], Optional[Path]],
+        ctx: _EntryRunContext,
+    ) -> tuple[list[Artifact], Optional[BiliError]]:
+        stage_root = ctx.audio_dir if ctx.request.mode == MediaMode.AUDIO else ctx.output_dir
         with staging_dir(stage_root) as stage:
             staged = ytdlp_adapter.download_to_staging(
-                url,
+                entry.url,
                 staging_path=stage,
-                mode=request.mode,
-                format_selector=format_selector,
-                credential=credential,
+                mode=ctx.request.mode,
+                format_selector=ctx.format_selector,
+                credential=ctx.credential,
                 proxy=self.proxy,
-                insecure=insecure,
+                insecure=ctx.insecure,
                 timeout=self.config.network.timeout,
-                ffmpeg_bin=ffmpeg_bin,
-                task_id=task_id,
-                on_event=on_event,
-                cancel=cancel,
+                ffmpeg_bin=ctx.ffmpeg_bin,
+                task_id=ctx.task_id,
+                on_event=ctx.on_event,
+                cancel=ctx.cancel,
             )
             for warn in staged.warnings:
-                add_warning(warn.code, warn.message)
+                ctx.add_warning(warn.code, warn.message)
 
             eff_vars: dict[str, str | int] = (
-                dict(variables)
-                if variables is not None
-                else {
-                    "title": staged.title,
-                    "bvid": staged.bvid or "",
-                    "part": 1,
-                }
+                dict(entry.variables)
+                if entry.variables is not None
+                else {"title": staged.title, "bvid": staged.bvid or "", "part": 1}
             )
             eff_template = (
                 template
-                if variables is not None or request.filename_template
+                if entry.variables is not None or ctx.request.filename_template
                 else ("{title} [{bvid}]" if staged.bvid else "{title}")
             )
 
             cover_path = get_cover()
-            if request.mode == MediaMode.AUDIO:
+            if ctx.request.mode == MediaMode.AUDIO:
                 return self._finish_audio_only(
                     staged.filepath,
                     staged.ext,
                     eff_template,
                     eff_vars,
-                    audio_dir,
-                    policy,
-                    ffmpeg_bin,
                     container_metadata,
                     cover_path,
-                    task_id,
-                    on_event,
-                    add_warning,
+                    ctx,
                 )
-
             return self._finish_video(
                 staged.filepath,
                 staged.ext,
                 eff_template,
                 eff_vars,
-                request.mode,
-                output_dir,
-                audio_dir,
-                policy,
-                ffmpeg_bin,
                 container_metadata,
                 cover_path,
-                task_id,
-                on_event,
-                add_warning,
+                ctx,
             )
 
     def _finish_audio_only(
@@ -529,43 +751,41 @@ class MediaService:
         ext: str,
         template: str,
         variables: dict[str, str | int],
-        audio_dir: Path,
-        policy: ConflictPolicy,
-        ffmpeg_bin: Optional[str],
         container_metadata: Optional[ff.ContainerMetadata],
         cover_path: Optional[Path],
-        task_id: str,
-        on_event: Optional[EventSink],
-        add_warning: Callable[[str, str], None],
+        ctx: _EntryRunContext,
     ) -> tuple[list[Artifact], Optional[BiliError]]:
         partial_error: Optional[BiliError] = None
-        if ffmpeg_bin is not None:
+        if ctx.ffmpeg_bin is not None:
             emit_event(
-                on_event, StageEvent(task_id=task_id, stage="postprocessing", detail="repair_audio")
+                ctx.on_event,
+                StageEvent(task_id=ctx.task_id, stage="postprocessing", detail="repair_audio"),
             )
             try:
                 _run_with_cover_fallback(
                     ff.repair_audio_container,
                     staged_file,
-                    ffmpeg_bin,
+                    ctx.ffmpeg_bin,
                     metadata=container_metadata,
                     cover_path=cover_path,
                     label="音频",
-                    add_warning=add_warning,
+                    add_warning=ctx.add_warning,
                 )
             except PostProcessError as exc:
-                add_warning("audio_repair_failed", exc.message)
+                ctx.add_warning("audio_repair_failed", exc.message)
                 partial_error = exc
         else:
-            add_warning("ffmpeg_unavailable", "ffmpeg 不可用，跳过音频容器整理")
+            ctx.add_warning("ffmpeg_unavailable", "ffmpeg 不可用，跳过音频容器整理")
 
         dest = render_output_path(
-            audio_dir, template, variables, extension=ext, fallback_stem="audio"
+            ctx.audio_dir, template, variables, extension=ext, fallback_stem="audio"
         )
-        emit_event(on_event, StageEvent(task_id=task_id, stage="publishing", detail=dest.name))
-        published, skipped = atomic_publish(staged_file, dest, policy)
+        emit_event(
+            ctx.on_event, StageEvent(task_id=ctx.task_id, stage="publishing", detail=dest.name)
+        )
+        published, skipped = atomic_publish(staged_file, dest, ctx.request.conflict)
         art = Artifact(ArtifactKind.AUDIO, published, skipped=skipped)
-        emit_event(on_event, ArtifactEvent(task_id=task_id, artifact=art))
+        emit_event(ctx.on_event, ArtifactEvent(task_id=ctx.task_id, artifact=art))
         return [art], partial_error
 
     def _finish_video(
@@ -574,38 +794,32 @@ class MediaService:
         ext: str,
         template: str,
         variables: dict[str, str | int],
-        mode: MediaMode,
-        output_dir: Path,
-        audio_dir: Path,
-        policy: ConflictPolicy,
-        ffmpeg_bin: Optional[str],
         container_metadata: Optional[ff.ContainerMetadata],
         cover_path: Optional[Path],
-        task_id: str,
-        on_event: Optional[EventSink],
-        add_warning: Callable[[str, str], None],
+        ctx: _EntryRunContext,
     ) -> tuple[list[Artifact], Optional[BiliError]]:
         artifacts: list[Artifact] = []
         partial_error: Optional[BiliError] = None
         flac_repair_failed = False
 
-        if ffmpeg_bin is not None:
+        if ctx.ffmpeg_bin is not None:
             emit_event(
-                on_event, StageEvent(task_id=task_id, stage="postprocessing", detail="check_flac")
+                ctx.on_event,
+                StageEvent(task_id=ctx.task_id, stage="postprocessing", detail="check_flac"),
             )
             repaired_flac = False
             try:
                 repaired_flac = _run_with_cover_fallback(
                     ff.repair_flac_video_container,
                     staged_file,
-                    ffmpeg_bin,
+                    ctx.ffmpeg_bin,
                     metadata=container_metadata,
                     cover_path=cover_path,
                     label="视频",
-                    add_warning=add_warning,
+                    add_warning=ctx.add_warning,
                 )
             except PostProcessError as exc:
-                add_warning("flac_video_repair_failed", exc.message)
+                ctx.add_warning("flac_video_repair_failed", exc.message)
                 partial_error = exc
                 flac_repair_failed = True
 
@@ -617,51 +831,47 @@ class MediaService:
                 and ext.lower() == "mp4"
             ):
                 emit_event(
-                    on_event,
-                    StageEvent(task_id=task_id, stage="postprocessing", detail="embed_metadata"),
+                    ctx.on_event,
+                    StageEvent(
+                        task_id=ctx.task_id, stage="postprocessing", detail="embed_metadata"
+                    ),
                 )
                 try:
                     _run_with_cover_fallback(
                         ff.embed_media_metadata,
                         staged_file,
-                        ffmpeg_bin,
+                        ctx.ffmpeg_bin,
                         container_metadata if has_meta else None,
                         metadata=None,
                         cover_path=cover_path,
                         label="视频",
-                        add_warning=add_warning,
+                        add_warning=ctx.add_warning,
                     )
                 except PostProcessError as exc:
-                    add_warning("metadata_embed_failed", exc.message)
+                    ctx.add_warning("metadata_embed_failed", exc.message)
                     if partial_error is None:
                         partial_error = exc
 
         video_dest = render_output_path(
-            output_dir, template, variables, extension=ext, fallback_stem="video"
+            ctx.output_dir, template, variables, extension=ext, fallback_stem="video"
         )
         emit_event(
-            on_event, StageEvent(task_id=task_id, stage="publishing", detail=video_dest.name)
+            ctx.on_event,
+            StageEvent(task_id=ctx.task_id, stage="publishing", detail=video_dest.name),
         )
-        published_video, skipped_video = atomic_publish(staged_file, video_dest, policy)
+        published_video, skipped_video = atomic_publish(
+            staged_file, video_dest, ctx.request.conflict
+        )
         v_art = Artifact(ArtifactKind.VIDEO, published_video, skipped=skipped_video)
         artifacts.append(v_art)
-        emit_event(on_event, ArtifactEvent(task_id=task_id, artifact=v_art))
+        emit_event(ctx.on_event, ArtifactEvent(task_id=ctx.task_id, artifact=v_art))
 
-        if mode == MediaMode.ALL and not flac_repair_failed:
+        if ctx.request.mode == MediaMode.ALL and not flac_repair_failed:
             audio_dest = render_output_path(
-                audio_dir, template, variables, extension="m4a", fallback_stem="audio"
+                ctx.audio_dir, template, variables, extension="m4a", fallback_stem="audio"
             )
-            extracted, extract_err = self._extract_audio_from_video(
-                published_video,
-                audio_dest,
-                audio_dir,
-                policy,
-                ffmpeg_bin,
-                container_metadata,
-                cover_path,
-                task_id,
-                on_event,
-                add_warning,
+            extracted, extract_err = self._publish_audio_from_source(
+                published_video, audio_dest, container_metadata, cover_path, ctx, is_raw_audio=False
             )
             if extracted is not None:
                 artifacts.append(extracted)
@@ -670,49 +880,60 @@ class MediaService:
 
         return artifacts, partial_error
 
-    def _extract_audio_from_video(
+    def _publish_audio_from_source(
         self,
-        source_video: Path,
+        source_media: Path,
         audio_dest: Path,
-        audio_dir: Path,
-        policy: ConflictPolicy,
-        ffmpeg_bin: Optional[str],
         container_metadata: Optional[ff.ContainerMetadata],
         cover_path: Optional[Path],
-        task_id: str,
-        on_event: Optional[EventSink],
-        add_warning: Callable[[str, str], None],
+        ctx: _EntryRunContext,
+        *,
+        is_raw_audio: bool,
     ) -> tuple[Optional[Artifact], Optional[BiliError]]:
-        if ffmpeg_bin is None:
-            add_warning("ffmpeg_unavailable", "ffmpeg 不可用，跳过独立音频提取")
+        if ctx.ffmpeg_bin is None:
+            ctx.add_warning("ffmpeg_unavailable", "ffmpeg 不可用，跳过独立音频提取")
             return None, None
-        resolved_audio, skip_audio = resolve_destination(audio_dest, policy)
+        resolved_audio, skip_audio = resolve_destination(audio_dest, ctx.request.conflict)
         if skip_audio:
             a_art = Artifact(ArtifactKind.AUDIO, resolved_audio, skipped=True)
-            emit_event(on_event, ArtifactEvent(task_id=task_id, artifact=a_art))
+            emit_event(ctx.on_event, ArtifactEvent(task_id=ctx.task_id, artifact=a_art))
             return a_art, None
 
+        detail = "repair_audio" if is_raw_audio else "extract_audio"
         emit_event(
-            on_event,
-            StageEvent(task_id=task_id, stage="postprocessing", detail="extract_audio"),
+            ctx.on_event, StageEvent(task_id=ctx.task_id, stage="postprocessing", detail=detail)
         )
         try:
-            with staging_dir(audio_dir) as audio_stage:
-                staged_audio = audio_stage / "extracted.m4a"
-                _run_with_cover_fallback(
-                    ff.extract_audio_single_pass,
-                    source_video,
-                    staged_audio,
-                    ffmpeg_bin,
-                    metadata=container_metadata,
-                    cover_path=cover_path,
-                    label="音频",
-                    add_warning=add_warning,
+            with staging_dir(ctx.audio_dir) as audio_stage:
+                staged_audio = audio_stage / "audio.m4a"
+                if is_raw_audio:
+                    _run_with_cover_fallback(
+                        ff.repair_audio_container,
+                        source_media,
+                        ctx.ffmpeg_bin,
+                        dest=staged_audio,
+                        metadata=container_metadata,
+                        cover_path=cover_path,
+                        label="音频",
+                        add_warning=ctx.add_warning,
+                    )
+                else:
+                    _run_with_cover_fallback(
+                        ff.extract_audio_single_pass,
+                        source_media,
+                        staged_audio,
+                        ctx.ffmpeg_bin,
+                        metadata=container_metadata,
+                        cover_path=cover_path,
+                        label="音频",
+                        add_warning=ctx.add_warning,
+                    )
+                published_audio, skipped_audio = atomic_publish(
+                    staged_audio, audio_dest, ctx.request.conflict
                 )
-                published_audio, skipped_audio = atomic_publish(staged_audio, audio_dest, policy)
             a_art = Artifact(ArtifactKind.AUDIO, published_audio, skipped=skipped_audio)
-            emit_event(on_event, ArtifactEvent(task_id=task_id, artifact=a_art))
+            emit_event(ctx.on_event, ArtifactEvent(task_id=ctx.task_id, artifact=a_art))
             return a_art, None
         except (PostProcessError, MediaError) as exc:
-            add_warning("audio_extract_failed", exc.message)
+            ctx.add_warning("audio_extract_failed", exc.message)
             return None, exc

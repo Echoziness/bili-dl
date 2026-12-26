@@ -273,7 +273,7 @@ class BiliClient:
             )
 
         try:
-            cred, http, _wbi = self._ensure_http(on_event=on_event)
+            cred, http, wbi = self._ensure_http(on_event=on_event)
         except BiliError as exc:
             return TaskResult(target=target, status=TaskStatus.FAILED, error=exc.to_info())
 
@@ -282,6 +282,7 @@ class BiliClient:
             req,
             credential=cred,
             http=http,
+            wbi=wbi,
             on_event=on_event,
             cancel=cancel,
         )

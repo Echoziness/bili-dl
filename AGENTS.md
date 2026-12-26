@@ -16,7 +16,7 @@
 - **顺应框架原生机制**：Starlette 使用原生 `exception_handlers` 与纯 ASGI 中间件（禁止 `BaseHTTPMiddleware`）；Textual 配色走 `Theme.variables`，样式做精确覆写（禁止 `*` 通配符覆写 `scrollbar-size`，且 Textual 的单边 `margin-*` 会重置四边，组合类必须用原子 `margin`）。不以补丁叠补丁的方式掩盖根因。
 - **扁平、清晰、可审计**：拒绝巨型嵌套闭包工厂、用自然语言/中文错误文案做分支判断、以及运行时 `assert` 替代类型安全构造；错误与限流状态一律用结构化字段/错误码表达。
 - **克制膨胀与即刻清理**：不造平行轮子，改动落地时同步删除被替代的旧代码与冗余辅助函数。
-- **自动化门禁强制生效**：`pyproject.toml` 启用 Ruff `C901`（`max-complexity = 18`），`tests/test_architecture_guard.py` 强制校验分层依赖、前端禁直连底层 `*Service`、单函数嵌套定义上限（`<= 4`）、前端禁写 `"b23.tv"` 字符串比较、`web/` 禁 `BaseHTTPMiddleware` 及 `tui/styles.tcss` 禁 `*` 覆写 `scrollbar-size`。
+- **自动化门禁强制生效**：`pyproject.toml` 启用 Ruff `C901`（`max-complexity = 18`），`tests/test_architecture_guard.py` 强制校验分层依赖、前端禁直连底层 `*Service`、单函数嵌套定义上限（`<= 4`）、前端禁写 `"b23.tv"` 字符串比较、`web/` 禁 `BaseHTTPMiddleware`、`tui/styles.tcss` 禁 `*` 覆写 `scrollbar-size` 及 `media/` 禁 Hook `yt_dlp` 内部提取器。
 
 ## 架构与关键行为
 
@@ -29,7 +29,7 @@
 
 ### 媒体与文件
 
-- 音视频下载通过 `media/ytdlp_adapter.py` 在进程内调用 `yt_dlp.YoutubeDL`，废除旧版双阶段子进程。登录凭证通过 `Credential.to_cookie_jar(ydl.cookiejar)` 纯内存桥接，磁盘不写 Netscape 文件；并在 `YoutubeDL` 实例上注册局部 B 站提取器优先规避 PCDN/MCDN 节点（提升 B 站自带的商业 UPOS 备用签名链接，失败清理临时目录并回退原始节点一次），配置 `buffersize=65536` 与 `socket_timeout`。
+- 普通 UGC 音视频下载走原生直线主链路：`media/playurl.py`（WBI 签名 `/x/player/wbi/playurl` + 画质/编码选流 + `media/cdn.py::rank_stream_urls()` 商业 UPOS → 非 PCDN → PCDN 排序）→ `media/stream.py`（无 Cookie `http.public()` 流式下载、单流级节点故障转移与 `Range` 断点续传）→ `media/ffmpeg.py::mux_dash_streams()` 单遍无损封装（视+音+封面+元数据一次落盘，FLAC 源头 `-use_editlist 0`；`mode=ALL` 直接复用 staging 原始音频流封装 `.m4a`）。`media/ytdlp_adapter.py` 严禁 Hook `yt-dlp` 内部提取器，仅作为番剧、`--format` 自定义选择器、本地测试直链及非标准 DASH 流告警回退的纯公开 API 兼容层（登录凭证纯内存桥接 `ydl.cookiejar`，磁盘不写 Netscape 文件）。
 - 所有写入（媒体、字幕、评论）先落同卷隔离 `staging_dir`，全部校验完成后经 `atomic_publish` 原子替换；默认冲突策略为 `skip`（支持 `overwrite`/`rename`），后处理失败返回 `TaskStatus.PARTIAL` 而非 `SUCCEEDED`。
 - FFmpeg 由 `media/ffmpeg.py::find_ffmpeg()` 惰性解析：`IMAGEIO_FFMPEG_EXE`（须通过 `-version` 校验）优先，其次 imageio-ffmpeg 包内/Conda/PATH，并在无内置二进制平台（如 Termux / Alpine）自动回退 `shutil.which("ffmpeg")`；同一路径同时传给 `yt-dlp` 的 `ffmpeg_location` 和项目音频处理。捕获 FFmpeg 诊断固定 UTF-8 + `errors="replace"`。
 - 音频提取（`extract_audio_single_pass`）与音频修复（`repair_audio_container`）均显式 `-f mp4 -movflags +faststart`，避免 `.m4a` 选中不支持 FLAC/E-AC-3 的 iPod 封装器；`media/isobmff.py` 通过有边界 ISO BMFF box 解析仅对 `fLaC` 设 `-use_editlist 0`，保留 AAC 编码延迟处理。

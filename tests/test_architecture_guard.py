@@ -231,3 +231,22 @@ def test_tui_css_never_overrides_scrollbar_size_on_universal_selector() -> None:
             "Do not set scrollbar-size inside '*' in styles.tcss; "
             "use Widget { scrollbar-size-vertical: 1; } to preserve Input/Footer horizontal defaults"
         )
+
+
+def test_media_never_hooks_private_ytdlp_extractors() -> None:
+    """Keep yt-dlp strictly on its public API; commercial CDN routing belongs in native playurl."""
+    for py_file in sorted((SRC_ROOT / "media").rglob("*.py")):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith(
+                "yt_dlp.extractor"
+            ):
+                raise AssertionError(
+                    f"{py_file.relative_to(SRC_ROOT)} imports internal yt_dlp extractor "
+                    f"({node.module}); do not subclass or hook private yt-dlp internals"
+                )
+            if isinstance(node, ast.Attribute) and node.attr == "add_info_extractor":
+                raise AssertionError(
+                    f"{py_file.relative_to(SRC_ROOT)} calls add_info_extractor; "
+                    "keep yt-dlp strictly hook-free"
+                )

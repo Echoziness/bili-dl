@@ -1,4 +1,4 @@
-"""Unit tests for ytdlp_adapter (UPOS hooks, fallback, redaction) and MediaService orchestration."""
+"""Unit tests for clean hook-free ytdlp_adapter and MediaService (native DASH + fallback)."""
 
 from __future__ import annotations
 
@@ -22,8 +22,14 @@ from bili_dl.core import (
 )
 from bili_dl.media import (
     FMT_AV_DEFAULT,
+    DashStream,
     MediaService,
+    NativeFallbackRequired,
+    PlayPlan,
     StagedDownload,
+    StreamDownloadResult,
+    playurl,
+    stream,
     ytdlp_adapter,
 )
 from bili_dl.media import ffmpeg as ff
@@ -31,93 +37,7 @@ from bili_dl.media import ffmpeg as ff
 BV = "BV1Got26ZE5K"
 
 
-def test_install_upos_extractors_is_per_instance_and_preserves_format_ids() -> None:
-    import yt_dlp
-    from yt_dlp.extractor import bilibili as bili_extractors
-
-    orig_extract_formats = bili_extractors.BiliBiliIE.extract_formats
-    with yt_dlp.YoutubeDL({"quiet": True}) as ydl:
-        idx_before = list(ydl._ies.keys()).index("BiliBili")
-        stats = ytdlp_adapter._install_upos_extractors(ydl)
-        idx_after = list(ydl._ies.keys()).index("BiliBili")
-        assert idx_before == idx_after
-
-        for key, base_cls in (
-            ("BiliBili", bili_extractors.BiliBiliIE),
-            ("BiliBiliBangumi", bili_extractors.BiliBiliBangumiIE),
-            ("BilibiliCheese", bili_extractors.BilibiliCheeseIE),
-        ):
-            ie = ydl.get_info_extractor(key)
-            assert isinstance(ie, base_cls)
-            assert ie.IE_NAME == base_cls.IE_NAME
-            assert ie.ie_key() == base_cls.ie_key()
-
-        mcdn_url = (
-            "https://xy27x159x98x116xy.mcdn.bilivideo.cn/v1/resource/4468-1-100026.m4s?os=bcache"
-        )
-        upos_url = "https://upos-sz-mirrorhwo1.bilivideo.com/upgcxcode/4468-1-100026.m4s?os=hwo1bv"
-        formats = ydl.get_info_extractor("BiliBili").extract_formats(
-            {
-                "support_formats": [{"quality": 80, "new_description": "1080P 高清"}],
-                "dash": {
-                    "video": [
-                        {
-                            "id": 80,
-                            "baseUrl": mcdn_url,
-                            "base_url": mcdn_url,
-                            "backupUrl": [upos_url],
-                            "backup_url": [upos_url],
-                            "mimeType": "video/mp4",
-                            "codecs": "av01.0.05M.08",
-                            "width": 1920,
-                            "height": 1080,
-                            "bandwidth": 2_000_000,
-                        }
-                    ],
-                    "audio": [],
-                },
-            }
-        )
-        assert stats.promoted_streams == 1
-        assert len(formats) == 1
-        assert formats[0]["url"] == upos_url
-        assert formats[0]["format_id"] == "100026"
-
-    assert bili_extractors.BiliBiliIE.extract_formats is orig_extract_formats
-
-
-def test_upos_extractor_caches_subclass_and_forwards_extra_args() -> None:
-    seen_args: list[tuple[Any, tuple[Any, ...], dict[str, Any]]] = []
-
-    class DummyBiliIE:
-        IE_NAME = "DummyBili"
-
-        @classmethod
-        def ie_key(cls) -> str:
-            return "DummyBili"
-
-        def extract_formats(self, play_info: Any, *args: Any, **kwargs: Any) -> list[str]:
-            seen_args.append((play_info, args, kwargs))
-            return ["ok"]
-
-    stats_a = ytdlp_adapter._CdnRewriteStats()
-    stats_b = ytdlp_adapter._CdnRewriteStats()
-    ie_a = ytdlp_adapter._build_upos_extractor(DummyBiliIE, stats_a)
-    ie_b = ytdlp_adapter._build_upos_extractor(DummyBiliIE, stats_b)
-
-    assert type(ie_a) is type(ie_b)
-    mcdn = "https://xy27x159x98x116xy.mcdn.bilivideo.cn/v1/resource/1-1-100026.m4s"
-    upos = "https://upos-sz-mirrorhwo1.bilivideo.com/upgcxcode/1-1-100026.m4s"
-    payload = {"dash": {"video": [{"id": 80, "baseUrl": mcdn, "backupUrl": [upos]}]}}
-    assert ie_a.extract_formats(payload, "extra-pos", video_id=BV) == ["ok"]
-    assert stats_a.promoted_streams == 1
-    assert stats_b.promoted_streams == 0
-    assert seen_args[0][0]["dash"]["video"][0]["baseUrl"] == upos
-    assert seen_args[0][1] == ("extra-pos",)
-    assert seen_args[0][2] == {"video_id": BV}
-
-
-def test_download_to_staging_forwards_buffer_and_timeout(
+def test_download_to_staging_forwards_buffer_timeout_and_redacts_errors(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     import yt_dlp
@@ -128,16 +48,12 @@ def test_download_to_staging_forwards_buffer_and_timeout(
         def __init__(self, params: dict[str, Any]) -> None:
             captured_params.append(params)
             self.cookiejar: list[Any] = []
-            self._ies: dict[str, Any] = {}
 
         def __enter__(self) -> FakeYDL:
             return self
 
         def __exit__(self, *_a: Any) -> None:
             return None
-
-        def add_info_extractor(self, ie: Any) -> None:
-            self._ies[ie.ie_key()] = ie
 
         def extract_info(self, _url: str, download: bool = True) -> dict[str, Any]:
             assert download is True
@@ -158,81 +74,6 @@ def test_download_to_staging_forwards_buffer_and_timeout(
     assert captured_params[0]["buffersize"] == ytdlp_adapter.DEFAULT_BUFFERSIZE
     assert captured_params[0]["socket_timeout"] == 23.5
 
-
-def test_download_to_staging_falls_back_once_when_promoted_cdn_fails(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    import yt_dlp
-
-    attempts: list[bool] = []
-    part_file = tmp_path / "download.f100026.mp4.part"
-
-    class FallbackYDL:
-        def __init__(self, params: dict[str, Any]) -> None:
-            self.params = params
-            self.cookiejar: list[Any] = []
-            self._has_override = False
-
-        def __enter__(self) -> FallbackYDL:
-            return self
-
-        def __exit__(self, *_a: Any) -> None:
-            return None
-
-        def add_info_extractor(self, _ie: Any) -> None:
-            self._has_override = True
-
-        def extract_info(self, _url: str, download: bool = True) -> dict[str, Any]:
-            attempts.append(self._has_override)
-            if self._has_override:
-                part_file.write_bytes(b"partial-upos-bytes")
-                self.params["logger"].error(
-                    "HTTP Error 403 on https://upos-sz-estgoss.bilivideo.com/a.m4s?upsig=SECRET123&deadline=999"
-                )
-                raise yt_dlp.utils.DownloadError("HTTP Error 403")
-            assert not part_file.exists()
-            out = tmp_path / "download.mp4"
-            out.write_bytes(b"fallback-ok")
-            return {"id": BV, "title": "回退成功", "requested_downloads": [{"filepath": str(out)}]}
-
-    def fake_install(ydl: Any) -> ytdlp_adapter._CdnRewriteStats:
-        ydl.add_info_extractor(object())
-        return ytdlp_adapter._CdnRewriteStats(promoted_streams=2)
-
-    monkeypatch.setattr(yt_dlp, "YoutubeDL", FallbackYDL)
-    monkeypatch.setattr(ytdlp_adapter, "_install_upos_extractors", fake_install)
-
-    staged = ytdlp_adapter.download_to_staging(
-        f"https://www.bilibili.com/video/{BV}",
-        staging_path=tmp_path,
-        mode=MediaMode.VIDEO,
-        format_selector=FMT_AV_DEFAULT,
-    )
-    assert attempts == [True, False]
-    assert staged.filepath.read_bytes() == b"fallback-ok"
-    assert any(w.code == "cdn_fallback" for w in staged.warnings)
-
-
-@pytest.mark.parametrize(
-    ("label", "promoted_count", "trigger_pp", "err_msg"),
-    [
-        ("unpromoted", 0, False, "HTTP Error 403 on https://x.bilivideo.com/a.m4s?upsig=TOPSECRET"),
-        ("format_missing", 2, False, "ERROR: Requested format is not available."),
-        ("postprocess_error", 2, True, "Postprocessing: ffmpeg exited with code 1"),
-    ],
-)
-def test_download_to_staging_no_fallback_on_unpromoted_format_or_postprocess_error(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    label: str,
-    promoted_count: int,
-    trigger_pp: bool,
-    err_msg: str,
-) -> None:
-    import yt_dlp
-
-    calls = 0
-
     class FailYDL:
         def __init__(self, params: dict[str, Any]) -> None:
             self.params = params
@@ -245,21 +86,12 @@ def test_download_to_staging_no_fallback_on_unpromoted_format_or_postprocess_err
             return None
 
         def extract_info(self, _url: str, download: bool = True) -> dict[str, Any]:
-            nonlocal calls
-            calls += 1
-            if trigger_pp:
-                for hook in self.params["postprocessor_hooks"]:
-                    hook({"status": "started", "postprocessor": "FFmpegMerger"})
-            self.params["logger"].error(err_msg)
-            raise yt_dlp.utils.DownloadError(err_msg)
+            self.params["logger"].error(
+                "HTTP Error 403 on https://x.bilivideo.com/a.m4s?upsig=TOPSECRET"
+            )
+            raise yt_dlp.utils.DownloadError("HTTP Error 403")
 
     monkeypatch.setattr(yt_dlp, "YoutubeDL", FailYDL)
-    monkeypatch.setattr(
-        ytdlp_adapter,
-        "_install_upos_extractors",
-        lambda _ydl: ytdlp_adapter._CdnRewriteStats(promoted_streams=promoted_count),
-    )
-
     with pytest.raises(MediaError) as exc_info:
         ytdlp_adapter.download_to_staging(
             f"https://www.bilibili.com/video/{BV}",
@@ -267,11 +99,10 @@ def test_download_to_staging_no_fallback_on_unpromoted_format_or_postprocess_err
             mode=MediaMode.VIDEO,
             format_selector=FMT_AV_DEFAULT,
         )
-    assert calls == 1, f"case {label} should not trigger fallback retry"
     assert "TOPSECRET" not in exc_info.value.message
 
 
-def test_media_service_multip_skip_metadata_and_partial_status(
+def test_media_service_native_dash_multip_skip_single_pass_mux_and_partial_audio(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     def view_handler(request: httpx.Request) -> httpx.Response:
@@ -294,26 +125,57 @@ def test_media_service_multip_skip_metadata_and_partial_status(
             )
         return httpx.Response(404)
 
-    downloaded_urls: list[str] = []
+    fetched_cids: list[int] = []
 
-    def fake_download(url: str, *, staging_path: Path, **_kw: Any) -> StagedDownload:
-        downloaded_urls.append(url)
-        staged = staging_path / "download.mp4"
-        staged.write_bytes(b"fake-video-bytes")
-        return StagedDownload(filepath=staged, title="多P演示", ext="mp4", bvid=BV)
+    def fake_fetch(_http: Any, _wbi: Any, *, bvid: str, cid: int) -> dict[str, Any]:
+        assert bvid == BV
+        fetched_cids.append(cid)
+        return {"dash": {}}
 
-    monkeypatch.setattr(ytdlp_adapter, "download_to_staging", fake_download)
-    monkeypatch.setattr(ff, "repair_flac_video_container", lambda path, exe, **_kw: False)
-    embedded_metas: list[ff.ContainerMetadata] = []
+    monkeypatch.setattr(playurl, "fetch_play_info", fake_fetch)
     monkeypatch.setattr(
-        ff,
-        "embed_media_metadata",
-        lambda path, exe, meta: (embedded_metas.append(meta), True)[1],
+        playurl,
+        "select_play_plan",
+        lambda _info, _req: PlayPlan(
+            video=DashStream(stream_id=80, urls=("https://upos-sz-estgoss.bilivideo.com/v.m4s",)),
+            audio=DashStream(
+                stream_id=30280, urls=("https://upos-sz-estgoss.bilivideo.com/a.m4s",)
+            ),
+        ),
     )
+
+    def fake_stream(_http: Any, _urls: Any, dest: Path, **_kw: Any) -> StreamDownloadResult:
+        dest.write_bytes(b"stream-bytes")
+        return StreamDownloadResult(dest, 12, 0, False)
+
+    monkeypatch.setattr(stream, "download_stream", fake_stream)
+    monkeypatch.setattr(
+        ytdlp_adapter,
+        "download_to_staging",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("yt-dlp must not run on UGC DASH")),
+    )
+
+    muxed_metas: list[ff.ContainerMetadata] = []
+
+    def fake_mux(
+        _v: Path,
+        _a: Path | None,
+        out: Path,
+        _exe: str,
+        *,
+        metadata: ff.ContainerMetadata | None = None,
+        cover_path: Path | None = None,
+    ) -> Path:
+        if metadata is not None:
+            muxed_metas.append(metadata)
+        out.write_bytes(b"muxed-mp4-bytes")
+        return out
+
+    monkeypatch.setattr(ff, "mux_dash_streams", fake_mux)
     monkeypatch.setattr(
         ff,
-        "extract_audio_single_pass",
-        lambda _v, _a, _exe, **_kw: (_ for _ in ()).throw(PostProcessError("extract boom")),
+        "repair_audio_container",
+        lambda *_a, **_kw: (_ for _ in ()).throw(PostProcessError("audio remux boom")),
     )
 
     out_dir = tmp_path / "videos"
@@ -337,15 +199,65 @@ def test_media_service_multip_skip_metadata_and_partial_status(
             http=http,
         )
 
-    assert downloaded_urls == [f"https://www.bilibili.com/video/{BV}?p=2"]
-    assert len(embedded_metas) == 1
-    assert embedded_metas[0].title == "P2 二"
-    assert embedded_metas[0].album == "多P演示"
-    assert embedded_metas[0].artist == "作者"
+    assert fetched_cids == [22]
+    assert len(muxed_metas) == 1
+    assert muxed_metas[0].title == "P2 二"
+    assert muxed_metas[0].album == "多P演示"
+    assert muxed_metas[0].artist == "作者"
     assert res.status == TaskStatus.PARTIAL
     assert not res.ok
     assert res.error is not None and res.error.code == ErrorCode.POSTPROCESS_FAILED
-    assert (out_dir / f"多P演示 [{BV}] p2.mp4").read_bytes() == b"fake-video-bytes"
+    assert (out_dir / f"多P演示 [{BV}] p2.mp4").read_bytes() == b"muxed-mp4-bytes"
+
+
+def test_media_service_structural_fallback_emits_warning_and_uses_ytdlp(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def view_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/x/web-interface/view":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "aid": 1,
+                        "bvid": BV,
+                        "title": "旧版FLV回退",
+                        "owner": {"name": "作者"},
+                        "pages": [{"page": 1, "cid": 11, "part": "P1"}],
+                    },
+                },
+            )
+        return httpx.Response(404)
+
+    monkeypatch.setattr(playurl, "fetch_play_info", lambda *_a, **_kw: {"durl": []})
+    monkeypatch.setattr(
+        playurl,
+        "select_play_plan",
+        lambda *_a, **_kw: (_ for _ in ()).throw(NativeFallbackRequired("非标准 DASH")),
+    )
+
+    ytdlp_urls: list[str] = []
+
+    def fake_ytdlp(url: str, *, staging_path: Path, **_kw: Any) -> StagedDownload:
+        ytdlp_urls.append(url)
+        p = staging_path / "download.mp4"
+        p.write_bytes(b"fallback-mp4")
+        return StagedDownload(filepath=p, title="旧版FLV回退", ext="mp4", bvid=BV)
+
+    monkeypatch.setattr(ytdlp_adapter, "download_to_staging", fake_ytdlp)
+    monkeypatch.setattr(ff, "repair_flac_video_container", lambda *_a, **_kw: False)
+    monkeypatch.setattr(ff, "embed_media_metadata", lambda *_a, **_kw: True)
+
+    svc = MediaService(AppConfig(), ffmpeg_bin="ffmpeg")
+    with BiliHttpClient(transport=httpx.MockTransport(view_handler)) as http:
+        res = svc.download(
+            BV, MediaRequest(mode=MediaMode.VIDEO, output_dir=tmp_path / "out"), http=http
+        )
+
+    assert res.status == TaskStatus.SUCCEEDED
+    assert ytdlp_urls == [f"https://www.bilibili.com/video/{BV}"]
+    assert any(w.code == "native_dash_fallback" for w in res.warnings)
 
 
 def test_media_service_all_skip_reuses_existing_video_for_missing_audio(
@@ -368,8 +280,16 @@ def test_media_service_all_skip_reuses_existing_video_for_missing_audio(
             )
         return httpx.Response(404)
 
-    def fail_if_downloaded(*_a: Any, **_kw: Any) -> StagedDownload:
-        raise AssertionError("yt-dlp should not run when existing video can supply missing audio")
+    monkeypatch.setattr(
+        playurl,
+        "fetch_play_info",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("should not fetch playurl")),
+    )
+    monkeypatch.setattr(
+        ytdlp_adapter,
+        "download_to_staging",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("should not invoke yt-dlp")),
+    )
 
     extracted_sources: list[Path] = []
 
@@ -377,7 +297,6 @@ def test_media_service_all_skip_reuses_existing_video_for_missing_audio(
         extracted_sources.append(source_video)
         dest_audio.write_bytes(b"extracted-m4a-bytes")
 
-    monkeypatch.setattr(ytdlp_adapter, "download_to_staging", fail_if_downloaded)
     monkeypatch.setattr(ff, "extract_audio_single_pass", fake_extract)
 
     out_dir = tmp_path / "videos"
@@ -437,7 +356,7 @@ def test_media_service_threads_timeout_and_honors_embed_metadata_opt_out(
     assert recorded_timeouts == [31.0]
 
 
-def test_media_service_fetches_cover_cookieless_once_and_passes_to_video_and_audio(
+def test_media_service_fetches_cover_cookieless_once_and_passes_to_native_video_and_audio(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     cover_requests: list[dict[str, str]] = []
@@ -464,28 +383,51 @@ def test_media_service_fetches_cover_cookieless_once_and_passes_to_video_and_aud
             return httpx.Response(200, content=b"\xff\xd8\xff\xe0fakejpeg")
         return httpx.Response(404)
 
-    def fake_dl(_url: str, *, staging_path: Path, **_kw: Any) -> StagedDownload:
-        p = staging_path / "download.mp4"
-        p.write_bytes(b"video-bytes")
-        return StagedDownload(filepath=p, title="封面内嵌测试", ext="mp4", bvid=BV)
+    monkeypatch.setattr(playurl, "fetch_play_info", lambda *_a, **_kw: {"dash": {}})
+    monkeypatch.setattr(
+        playurl,
+        "select_play_plan",
+        lambda *_a, **_kw: PlayPlan(
+            video=DashStream(stream_id=80, urls=("https://upos-sz-estgoss.bilivideo.com/v.m4s",)),
+            audio=DashStream(
+                stream_id=30280, urls=("https://upos-sz-estgoss.bilivideo.com/a.m4s",)
+            ),
+        ),
+    )
 
-    def fake_embed(
-        _media: Path, _exe: str, _meta: Any = None, *, cover_path: Path | None = None
-    ) -> bool:
-        seen_covers.append(("video", cover_path))
-        return True
+    def fake_stream(_http: Any, _urls: Any, dest: Path, **_kw: Any) -> StreamDownloadResult:
+        dest.write_bytes(b"raw-stream")
+        return StreamDownloadResult(dest, 10, 0, False)
 
-    def fake_extract(
-        _video: Path, dest: Path, _exe: str, *, metadata: Any = None, cover_path: Path | None = None
+    def fake_mux(
+        _v: Path,
+        _a: Path | None,
+        out: Path,
+        _exe: str,
+        *,
+        metadata: Any = None,
+        cover_path: Path | None = None,
     ) -> Path:
+        seen_covers.append(("video", cover_path))
+        out.write_bytes(b"video-bytes")
+        return out
+
+    def fake_repair_audio(
+        _src: Path,
+        _exe: str,
+        *,
+        dest: Path | None = None,
+        metadata: Any = None,
+        cover_path: Path | None = None,
+    ) -> Path:
+        assert dest is not None
         seen_covers.append(("audio", cover_path))
         dest.write_bytes(b"audio-bytes")
         return dest
 
-    monkeypatch.setattr(ytdlp_adapter, "download_to_staging", fake_dl)
-    monkeypatch.setattr(ff, "repair_flac_video_container", lambda *_a, **_kw: False)
-    monkeypatch.setattr(ff, "embed_media_metadata", fake_embed)
-    monkeypatch.setattr(ff, "extract_audio_single_pass", fake_extract)
+    monkeypatch.setattr(stream, "download_stream", fake_stream)
+    monkeypatch.setattr(ff, "mux_dash_streams", fake_mux)
+    monkeypatch.setattr(ff, "repair_audio_container", fake_repair_audio)
 
     svc = MediaService(AppConfig(), ffmpeg_bin="ffmpeg")
     with BiliHttpClient(
@@ -507,11 +449,10 @@ def test_media_service_fetches_cover_cookieless_once_and_passes_to_video_and_aud
     assert len(seen_covers) == 2
     assert seen_covers[0][0] == "video" and seen_covers[0][1] is not None
     assert seen_covers[1] == ("audio", seen_covers[0][1])
-    # Temporary cover cache directory is cleaned up after download completes.
     assert not seen_covers[0][1].exists()
 
 
-def test_media_service_soft_degrades_when_cover_download_or_embed_fails(
+def test_media_service_soft_degrades_when_cover_download_fails(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
@@ -534,22 +475,40 @@ def test_media_service_soft_degrades_when_cover_download_or_embed_fails(
             return httpx.Response(404, text="not found")
         return httpx.Response(404)
 
-    def fake_dl(_url: str, *, staging_path: Path, **_kw: Any) -> StagedDownload:
-        p = staging_path / "download.mp4"
-        p.write_bytes(b"video-bytes")
-        return StagedDownload(filepath=p, title="软降级视频", ext="mp4", bvid=BV)
+    monkeypatch.setattr(playurl, "fetch_play_info", lambda *_a, **_kw: {"dash": {}})
+    monkeypatch.setattr(
+        playurl,
+        "select_play_plan",
+        lambda *_a, **_kw: PlayPlan(
+            video=DashStream(stream_id=80, urls=("https://upos-sz-estgoss.bilivideo.com/v.m4s",)),
+            audio=None,
+        ),
+    )
+    monkeypatch.setattr(
+        stream,
+        "download_stream",
+        lambda _h, _u, dest, **_kw: (
+            dest.write_bytes(b"v"),
+            StreamDownloadResult(dest, 1, 0, False),
+        )[1],
+    )
 
-    embed_calls: list[Path | None] = []
+    mux_covers: list[Path | None] = []
 
-    def fake_embed(
-        _media: Path, _exe: str, _meta: Any = None, *, cover_path: Path | None = None
-    ) -> bool:
-        embed_calls.append(cover_path)
-        return True
+    def fake_mux(
+        _v: Path,
+        _a: Path | None,
+        out: Path,
+        _exe: str,
+        *,
+        metadata: Any = None,
+        cover_path: Path | None = None,
+    ) -> Path:
+        mux_covers.append(cover_path)
+        out.write_bytes(b"video-bytes")
+        return out
 
-    monkeypatch.setattr(ytdlp_adapter, "download_to_staging", fake_dl)
-    monkeypatch.setattr(ff, "repair_flac_video_container", lambda *_a, **_kw: False)
-    monkeypatch.setattr(ff, "embed_media_metadata", fake_embed)
+    monkeypatch.setattr(ff, "mux_dash_streams", fake_mux)
 
     svc = MediaService(AppConfig(), ffmpeg_bin="ffmpeg")
     with BiliHttpClient(proxy="", transport=httpx.MockTransport(handler)) as http:
@@ -560,5 +519,5 @@ def test_media_service_soft_degrades_when_cover_download_or_embed_fails(
         )
 
     assert res.status == TaskStatus.SUCCEEDED
-    assert embed_calls == [None]
+    assert mux_covers == [None]
     assert any(w.code == "cover_embed_skipped" for w in res.warnings)

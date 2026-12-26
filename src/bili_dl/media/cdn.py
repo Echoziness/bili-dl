@@ -11,7 +11,7 @@ import ipaddress
 import re
 import urllib.parse
 from collections.abc import Sequence
-from typing import Any, Optional
+from typing import Optional
 
 _PCDN_DOMAIN_SUFFIXES: tuple[str, ...] = (
     "mcdn.bilivideo.cn",
@@ -119,113 +119,34 @@ def prefer_commercial_url(
     return base_url, False
 
 
-def _rewrite_stream_item(item: Any) -> tuple[Any, bool]:
-    if not isinstance(item, dict):
-        return item, False
+def rank_stream_urls(
+    base_url: str,
+    backup_urls: Optional[Sequence[str]] = None,
+) -> tuple[str, ...]:
+    """Return deduplicated valid HTTP(S) candidate URLs ordered by CDN tier.
 
-    base_url = item.get("baseUrl") or item.get("base_url") or item.get("url")
-    if not isinstance(base_url, str) or not base_url:
-        return item, False
-
-    raw_backups: list[str] = []
-    for key in ("backupUrl", "backup_url"):
-        val = item.get(key)
-        if isinstance(val, list):
-            for entry in val:
-                if isinstance(entry, str) and entry and entry not in raw_backups:
-                    raw_backups.append(entry)
-
-    chosen, promoted = prefer_commercial_url(base_url, raw_backups)
-    if not promoted:
-        return item, False
-
-    updated = dict(item)
-    for key in ("baseUrl", "base_url", "url"):
-        if key in updated and isinstance(updated[key], str):
-            updated[key] = chosen
-
-    reordered_backups = [u for u in raw_backups if u != chosen]
-    if base_url not in reordered_backups:
-        reordered_backups.append(base_url)
-    for key in ("backupUrl", "backup_url"):
-        if key in updated and isinstance(updated[key], list):
-            updated[key] = list(reordered_backups)
-    return updated, True
-
-
-def _rewrite_stream_list(items: Any) -> tuple[Any, int]:
-    if not isinstance(items, list):
-        return items, 0
-    out: list[Any] = []
-    promoted_count = 0
-    for item in items:
-        rewritten, promoted = _rewrite_stream_item(item)
-        out.append(rewritten)
-        if promoted:
-            promoted_count += 1
-    return (out, promoted_count) if promoted_count else (items, 0)
-
-
-def rewrite_play_info_urls(play_info: Any) -> tuple[Any, int]:
-    """Return a copy of Bilibili *play_info* with commercial CDN URLs promoted over PCDN.
-
-    Covers DASH video, standard audio, Dolby audio, FLAC audio, and legacy ``durl``
-    entries without mutating the original mapping.
+    Order: official commercial UPOS -> other non-PCDN -> PCDN/MCDN fallback,
+    preserving relative server order within each tier without modifying URLs.
     """
-    if not isinstance(play_info, dict):
-        return play_info, 0
+    seen: set[str] = set()
+    upos: list[str] = []
+    other: list[str] = []
+    pcdn: list[str] = []
 
-    total_promoted = 0
-    updated_root: Optional[dict[str, Any]] = None
-
-    dash = play_info.get("dash")
-    if isinstance(dash, dict):
-        dash_promoted = 0
-        updated_dash: Optional[dict[str, Any]] = None
-
-        for key in ("video", "audio"):
-            new_list, count = _rewrite_stream_list(dash.get(key))
-            if count:
-                if updated_dash is None:
-                    updated_dash = dict(dash)
-                updated_dash[key] = new_list
-                dash_promoted += count
-
-        dolby = dash.get("dolby")
-        if isinstance(dolby, dict):
-            new_dolby_audio, count = _rewrite_stream_list(dolby.get("audio"))
-            if count:
-                if updated_dash is None:
-                    updated_dash = dict(dash)
-                updated_dolby = dict(dolby)
-                updated_dolby["audio"] = new_dolby_audio
-                updated_dash["dolby"] = updated_dolby
-                dash_promoted += count
-
-        flac = dash.get("flac")
-        if isinstance(flac, dict):
-            new_flac_audio, promoted = _rewrite_stream_item(flac.get("audio"))
-            if promoted:
-                if updated_dash is None:
-                    updated_dash = dict(dash)
-                updated_flac = dict(flac)
-                updated_flac["audio"] = new_flac_audio
-                updated_dash["flac"] = updated_flac
-                dash_promoted += 1
-
-        if dash_promoted and updated_dash is not None:
-            updated_root = dict(play_info)
-            updated_root["dash"] = updated_dash
-            total_promoted += dash_promoted
-
-    new_durl, durl_count = _rewrite_stream_list(play_info.get("durl"))
-    if durl_count:
-        if updated_root is None:
-            updated_root = dict(play_info)
-        updated_root["durl"] = new_durl
-        total_promoted += durl_count
-
-    return (updated_root if updated_root is not None else play_info), total_promoted
+    raw_candidates: list[str] = [base_url, *(backup_urls or ())]
+    for candidate in raw_candidates:
+        if not isinstance(candidate, str) or not candidate or candidate in seen:
+            continue
+        if _split_http_url(candidate) is None:
+            continue
+        seen.add(candidate)
+        if is_upos_url(candidate):
+            upos.append(candidate)
+        elif not is_pcdn_url(candidate):
+            other.append(candidate)
+        else:
+            pcdn.append(candidate)
+    return (*upos, *other, *pcdn)
 
 
 def sanitize_diagnostic(text: str) -> str:

@@ -11,7 +11,8 @@ import http.cookiejar
 import json
 import ssl
 import urllib.parse
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from types import TracebackType
 from typing import Any, Optional
 
@@ -44,13 +45,16 @@ class BiliHttpClient:
         timeout: float = DEFAULT_TIMEOUT,
         cookies: Optional[http.cookiejar.CookieJar | httpx.Cookies] = None,
         transport: Optional[httpx.BaseTransport] = None,
+        insecure: bool = False,
     ) -> None:
         self.proxy = proxy
         self.timeout = timeout
         self._transport = transport
+        self._insecure = insecure and cookies is None
         self._headers = {"User-Agent": USER_AGENT, "Referer": REFERER}
         self._client = self._build_client(cookies=cookies)
         self._public_client: Optional[BiliHttpClient] = None
+        self._public_insecure_client: Optional[BiliHttpClient] = None
 
     def _build_client(
         self,
@@ -68,7 +72,7 @@ class BiliHttpClient:
         if self._transport is not None:
             kwargs["transport"] = self._transport
         else:
-            kwargs["verify"] = default_ssl_context()
+            kwargs["verify"] = False if self._insecure else default_ssl_context()
             if self.proxy:
                 kwargs["proxy"] = self.proxy
         return httpx.Client(**kwargs)
@@ -77,8 +81,18 @@ class BiliHttpClient:
     def cookies(self) -> httpx.Cookies:
         return self._client.cookies
 
-    def public(self) -> BiliHttpClient:
+    def public(self, *, insecure: bool = False) -> BiliHttpClient:
         """Return a cookie-less sibling client for share redirects and CDN fetches."""
+        if insecure:
+            if self._public_insecure_client is None:
+                self._public_insecure_client = BiliHttpClient(
+                    proxy=self.proxy,
+                    timeout=self.timeout,
+                    cookies=None,
+                    transport=self._transport,
+                    insecure=True,
+                )
+            return self._public_insecure_client
         if self._public_client is None:
             self._public_client = BiliHttpClient(
                 proxy=self.proxy,
@@ -92,6 +106,9 @@ class BiliHttpClient:
         if self._public_client is not None:
             self._public_client.close()
             self._public_client = None
+        if self._public_insecure_client is not None:
+            self._public_insecure_client.close()
+            self._public_insecure_client = None
         self._client.close()
 
     def __enter__(self) -> BiliHttpClient:
@@ -212,6 +229,25 @@ class BiliHttpClient:
         if len(content) > max_bytes:
             raise NetworkError(ErrorCode.BAD_RESPONSE, "下载资源体积超过安全上限")
         return content, response.headers.get("content-type", "")
+
+    @contextmanager
+    def stream_get(
+        self,
+        url: str,
+        *,
+        headers: Optional[Mapping[str, str]] = None,
+        timeout: Optional[float] = None,
+    ) -> Iterator[httpx.Response]:
+        """Open a streaming HTTP GET response with unified proxy/TLS/timeout settings."""
+        effective_timeout = self.timeout if timeout is None else timeout
+        with self._client.stream(
+            "GET",
+            url,
+            headers=headers,
+            timeout=effective_timeout,
+            follow_redirects=True,
+        ) as response:
+            yield response
 
     def resolve_redirect(
         self,
