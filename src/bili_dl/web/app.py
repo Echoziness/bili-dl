@@ -7,6 +7,8 @@ import contextlib
 import json
 import socket
 import sys
+import threading
+import time
 import urllib.parse
 import webbrowser
 from collections.abc import AsyncIterator, Callable
@@ -14,7 +16,7 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from importlib import resources
 from pathlib import Path
-from typing import Any, Optional, TypeVar
+from typing import TYPE_CHECKING, Any, Optional, TypeVar
 
 import uvicorn
 from starlette.applications import Starlette
@@ -34,7 +36,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .. import __version__
 from ..client import BiliClient
-from ..core.config import AppConfig, proxy_display_label
+from ..core.config import AppConfig, proxy_display_label, write_config
 from ..core.errors import BiliError, ConfigError, ErrorCode
 from ..core.events import STAGE_LABELS, CancelToken, EventSink
 from ..core.models import (
@@ -55,27 +57,51 @@ from ..core.models import (
     SubtitleRequest,
     TaskRequest,
 )
-from ..core.paths import default_config_file
+from ..core.paths import default_config_file, expand_path
 from ..targets.lists import validate_list_target
 from ..targets.resolver import PartSelector, parse_batch_text, validate_video_target
 from .runtime import ClientFactory, TaskBusyError, WebRuntime
 from .security import MAX_JSON_BODY_BYTES, SESSION_COOKIE_NAME, SecurityManager, is_loopback_host
 
+if TYPE_CHECKING:
+    from .desktop import DesktopBridge
+
 _EnumT = TypeVar("_EnumT", bound=StrEnum)
 _SSE_KEEPALIVE_SECONDS = 15.0
+
+
+class _ConfigBox:
+    """Thread-safe holder for the active ``AppConfig`` updated by ``/api/preferences``."""
+
+    def __init__(self, initial: AppConfig) -> None:
+        self._lock = threading.Lock()
+        self._value = initial
+
+    def get(self) -> AppConfig:
+        with self._lock:
+            return self._value
+
+    def set(self, updated: AppConfig) -> None:
+        with self._lock:
+            self._value = updated
 
 
 @dataclass(frozen=True)
 class _WebState:
     """Explicit dependencies attached to ``app.state`` so route handlers stay flat & pure."""
 
-    config: AppConfig
+    config_box: _ConfigBox
     config_path: Path
     proxy: str
     security: SecurityManager
     runtime: WebRuntime
     index_html: bytes
+    desktop: Optional[DesktopBridge] = None
     on_shutdown: Optional[Callable[[], None]] = None
+
+    @property
+    def config(self) -> AppConfig:
+        return self.config_box.get()
 
 
 def _ctx(request: Request) -> _WebState:
@@ -346,6 +372,7 @@ async def _post_session(request: Request) -> Response:
 
 async def _get_state(request: Request) -> Response:
     ctx = _ctx(request)
+    cfg = ctx.config
     return JSONResponse(
         {
             "version": __version__,
@@ -353,17 +380,21 @@ async def _get_state(request: Request) -> Response:
                 "loopback_only": ctx.security.policy.loopback_only,
                 "allow_custom_paths": ctx.security.policy.allow_custom_paths,
                 "allow_remote_shutdown": ctx.security.policy.allow_remote_shutdown,
+                "desktop_shell": ctx.desktop is not None,
             },
             "config": {
-                "output_dir": str(ctx.config.resolved_output_dir()),
-                "audio_dir": str(ctx.config.resolved_audio_dir()),
+                "output_dir": str(cfg.resolved_output_dir()),
+                "custom_output_dir": (
+                    str(cfg.paths.output_dir) if cfg.paths.output_dir is not None else ""
+                ),
+                "audio_dir": str(cfg.resolved_audio_dir()),
                 "config_path": str(ctx.config_path),
                 "proxy_label": proxy_display_label(ctx.proxy),
                 "defaults": {
-                    "mode": ctx.config.download.mode.value,
-                    "conflict": ctx.config.download.conflict.value,
-                    "quality": ctx.config.download.quality.value,
-                    "comment_sort": ctx.config.comments.sort.value,
+                    "mode": cfg.download.mode.value,
+                    "conflict": cfg.download.conflict.value,
+                    "quality": cfg.download.quality.value,
+                    "comment_sort": cfg.comments.sort.value,
                 },
             },
             "stage_labels": STAGE_LABELS,
@@ -586,6 +617,73 @@ async def _post_list_save(request: Request) -> Response:
     return JSONResponse(await asyncio.to_thread(_save))
 
 
+async def _post_preferences(request: Request) -> Response:
+    ctx = _ctx(request)
+    if not ctx.security.policy.loopback_only:
+        return _err(403, "FORBIDDEN", "局域网模式禁止修改本机偏好配置。")
+    body = await _read_json(request)
+    current = ctx.config
+
+    quality = _opt_enum(body, "quality", QualityPreference, current.download.quality)
+    conflict = _opt_enum(body, "conflict", ConflictPolicy, current.download.conflict)
+    if "output_dir" in body:
+        raw_out = _opt_str(body, "output_dir")
+        out_path: Optional[Path] = (
+            ctx.security.resolve_output_dir(raw_out, current.resolved_output_dir())
+            if raw_out
+            else None
+        )
+    else:
+        out_path = current.paths.output_dir
+
+    updated = replace(
+        current,
+        paths=replace(current.paths, output_dir=out_path),
+        download=replace(current.download, quality=quality, conflict=conflict),
+    )
+    await asyncio.to_thread(write_config, ctx.config_path, updated, overwrite=True)
+    ctx.config_box.set(updated)
+    return JSONResponse(
+        {
+            "saved": True,
+            "output_dir": str(updated.resolved_output_dir()),
+            "custom_output_dir": (
+                str(updated.paths.output_dir) if updated.paths.output_dir is not None else ""
+            ),
+            "defaults": {
+                "quality": updated.download.quality.value,
+                "conflict": updated.download.conflict.value,
+            },
+        }
+    )
+
+
+async def _post_desktop_pick_dir(request: Request) -> Response:
+    ctx = _ctx(request)
+    if ctx.desktop is None or not ctx.security.policy.loopback_only:
+        return _err(404, "NOT_FOUND", "当前运行模式不支持原生目录选择。")
+    body = await _read_json(request)
+    raw_init = _opt_str(body, "initial_dir")
+    initial_dir = expand_path(raw_init) if raw_init else ctx.config.resolved_output_dir()
+    selected = await asyncio.to_thread(ctx.desktop.pick_directory, initial_dir)
+    return JSONResponse({"path": str(selected) if selected is not None else None})
+
+
+async def _post_desktop_reveal(request: Request) -> Response:
+    ctx = _ctx(request)
+    if ctx.desktop is None or not ctx.security.policy.loopback_only:
+        return _err(404, "NOT_FOUND", "当前运行模式不支持打开系统文件管理器。")
+    body = await _read_json(request)
+    raw_path = _opt_str(body, "path")
+    if not raw_path:
+        raise ConfigError(ErrorCode.CONFIG_INVALID, "路径不能为空。")
+    target = expand_path(raw_path)
+    opened = await asyncio.to_thread(ctx.desktop.reveal_path, target)
+    if not opened:
+        return _err(404, "PATH_NOT_FOUND", "目标文件或目录不存在，无法打开。")
+    return JSONResponse({"opened": True})
+
+
 async def _post_cancel(request: Request) -> Response:
     return JSONResponse({"cancelled": _ctx(request).runtime.cancel_active_task()})
 
@@ -597,6 +695,8 @@ async def _post_shutdown(request: Request) -> Response:
     ctx.runtime.shutdown()
     if ctx.on_shutdown is not None:
         ctx.on_shutdown()
+    if ctx.desktop is not None:
+        ctx.desktop.close_window()
     return JSONResponse({"shutting_down": True})
 
 
@@ -619,10 +719,12 @@ def create_app(
     security: SecurityManager,
     client_factory: ClientFactory,
     bound_port: Optional[int] = None,
+    desktop: Optional[DesktopBridge] = None,
     on_shutdown: Optional[Callable[[], None]] = None,
 ) -> Starlette:
     """Assemble the thin Starlette ASGI application backed by ``BiliClient``."""
     runtime = WebRuntime(client_factory)
+    config_box = _ConfigBox(config)
     static_root = Path(str(resources.files("bili_dl.web").joinpath("static")))
     routes = [
         Route("/", _index, methods=["GET"]),
@@ -630,6 +732,9 @@ def create_app(
         Route("/api/session", _post_session, methods=["POST"]),
         Route("/api/state", _get_state, methods=["GET"]),
         Route("/api/events", _get_events, methods=["GET"]),
+        Route("/api/preferences", _post_preferences, methods=["POST"]),
+        Route("/api/desktop/pick-dir", _post_desktop_pick_dir, methods=["POST"]),
+        Route("/api/desktop/reveal", _post_desktop_reveal, methods=["POST"]),
         Route("/api/auth/status", _get_auth_status, methods=["GET"]),
         Route("/api/auth/qr/start", _post_qr_start, methods=["POST"]),
         Route("/api/auth/qr/cancel", _post_qr_cancel, methods=["POST"]),
@@ -651,16 +756,18 @@ def create_app(
         exception_handlers={TaskBusyError: _handle_task_busy, BiliError: _handle_bili_error},
     )
     app.state.ctx = _WebState(
-        config=config,
+        config_box=config_box,
         config_path=config_path or default_config_file(),
         proxy=proxy,
         security=security,
         runtime=runtime,
         index_html=(static_root / "index.html").read_bytes(),
+        desktop=desktop,
         on_shutdown=on_shutdown,
     )
     app.state.runtime = runtime
     app.state.security = security
+    app.state.config_box = config_box
     return app
 
 
@@ -680,6 +787,15 @@ class PreparedWebServer:
     def request_shutdown(self) -> None:
         if "srv" in self._server_ref:
             self._server_ref["srv"].should_exit = True
+
+    def wait_until_ready(self, *, timeout: float = 10.0) -> bool:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            srv = self._server_ref.get("srv")
+            if srv is not None and srv.started:
+                return True
+            time.sleep(0.02)
+        return False
 
     def serve(self, *, log_level: str = "warning") -> None:
         uv_server = uvicorn.Server(
@@ -701,6 +817,7 @@ def prepare_web_server(
     host: str = "127.0.0.1",
     port: Optional[int] = None,
     password: Optional[str] = None,
+    desktop: Optional[DesktopBridge] = None,
 ) -> PreparedWebServer:
     """Bind a TCP socket and construct the configured Web UI server without CLI side effects."""
     security = SecurityManager.for_bind(host, password=password)
@@ -714,17 +831,24 @@ def prepare_web_server(
     bound_port = int(sock.getsockname()[1])
 
     server_ref: dict[str, uvicorn.Server] = {}
+    config_holder: list[_ConfigBox] = []
     app = create_app(
         config=config,
         config_path=config_path,
         proxy=resolved_proxy,
         security=security,
-        client_factory=lambda: BiliClient(config=config, proxy=proxy, session_dir=session_dir),
+        client_factory=lambda: BiliClient(
+            config=config_holder[0].get() if config_holder else config,
+            proxy=proxy,
+            session_dir=session_dir,
+        ),
         bound_port=bound_port,
+        desktop=desktop,
         on_shutdown=lambda: (
             setattr(server_ref["srv"], "should_exit", True) if "srv" in server_ref else None
         ),
     )
+    config_holder.append(app.state.config_box)
 
     display_host = (
         "127.0.0.1" if host in {"0.0.0.0", ""} else (f"[{host}]" if ":" in host else host)

@@ -101,8 +101,25 @@ def _ffmetadata_file(
             meta_path.unlink(missing_ok=True)
 
 
+def _find_frozen_ffmpeg() -> Optional[str]:
+    """Locate a bundled FFmpeg binary inside a PyInstaller onedir package."""
+    if not getattr(sys, "frozen", False):
+        return None
+    exe_name = "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg"
+    roots: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if isinstance(meipass, str) and meipass:
+        roots.append(Path(meipass))
+    roots.append(Path(sys.executable).resolve().parent)
+    for root in roots:
+        candidate = root / "bin" / exe_name
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
 def find_ffmpeg() -> Optional[str]:
-    """Resolve explicit ``IMAGEIO_FFMPEG_EXE``, bundled binary, Conda, or PATH.
+    """Resolve explicit ``IMAGEIO_FFMPEG_EXE``, frozen bundled binary, imageio-ffmpeg, or PATH.
 
     An explicit environment override is strictly validated via ``-version`` and
     never silently replaced with another executable when invalid.
@@ -121,6 +138,10 @@ def find_ffmpeg() -> Optional[str]:
         except (OSError, subprocess.SubprocessError):
             return None
         return executable if result.returncode == 0 else None
+
+    frozen_ffmpeg = _find_frozen_ffmpeg()
+    if frozen_ffmpeg is not None:
+        return frozen_ffmpeg
 
     try:
         from imageio_ffmpeg import get_ffmpeg_exe

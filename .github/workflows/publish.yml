@@ -72,13 +72,47 @@ jobs:
               raise SystemExit(f"tag {actual!r} does not match package version {expected!r}")
       - uses: pypa/gh-action-pypi-publish@release/v1
 
+  build-windows:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: uv sync --locked --extra desktop --group packaging
+      - run: uv run python packaging/build_windows.py
+      - name: Verify archive matches tag version
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          expected = Path("dist") / f"bili-dl-{tag}-windows-x64.zip"
+          sha = expected.with_suffix(".zip.sha256")
+          if not expected.is_file() or not sha.is_file():
+              raise SystemExit(f"Missing expected release assets: {expected}, {sha}")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-portable
+          path: |
+            dist/bili-dl-v*-windows-x64.zip
+            dist/bili-dl-v*-windows-x64.zip.sha256
+          if-no-files-found: error
+
   release:
-    needs: publish
+    needs: [publish, build-windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-portable
+          path: release-assets
       - name: Extract this tag's changelog section
         run: python scripts/release.py notes "$GITHUB_REF_NAME" release-notes.md
       - name: Create or update GitHub Release
@@ -90,3 +124,4 @@ jobs:
           else
             gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file release-notes.md
           fi
+          gh release upload "$GITHUB_REF_NAME" release-assets/* --clobber

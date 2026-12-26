@@ -17,6 +17,7 @@ UI_DEPENDENCIES = frozenset(
         "qrcode",
         "starlette",
         "uvicorn",
+        "webview",
         "bili_dl.cli",
         "bili_dl.tui",
         "bili_dl.web",

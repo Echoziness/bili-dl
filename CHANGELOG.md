@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Windows WebView2 desktop shell & single-entrypoint portable bundle** (`web/desktop.py`, `web/app.py`, `web/static/`, `cli/commands/web.py`, `media/ffmpeg.py`, `packaging/`):
+  - Added optional `[desktop]` extra (`pywebview`) keeping PyPI default dependencies unchanged; `bili-dl web --app` opens the existing Web UI inside a native Windows WebView2 window with single-instance protection, system-matched dark/light titlebar and initial background (no white flash), isolated WebView2 storage under `%LOCALAPPDATA%\bili-dl\webview2`, close-while-busy confirmation, graceful browser fallback when WebView2 Runtime is missing, and crash log + native alert fallback.
+  - Added `POST /api/preferences` (loopback-only) persisting output directory, quality, and conflict policy atomically to `config.toml`, plus native `POST /api/desktop/pick-dir` and `POST /api/desktop/reveal` (`explorer.exe /select,"..."` outside quotes to avoid Documents fallback on paths with spaces).
+  - Added `find_ffmpeg()` frozen-bundle lookup (`_internal/bin/ffmpeg.exe` below explicit `IMAGEIO_FFMPEG_EXE`) and `packaging/` PyInstaller `onedir` build pipeline producing a clean 2-item root folder (`bili-dl.exe` with the README 3-bar brand icon + `_internal/`), excluding `imageio_ffmpeg` and bundling a verified pure LGPL `BtbN/FFmpeg-Builds` `win64-lgpl` binary with `THIRD-PARTY-LICENSES/`.
+  - Added non-dismissible free/open-source author & official repository notice in the Web/Desktop footer and Settings dialog to warn users against third-party resellers.
+  - Added `build-windows` job to `.github/workflows/publish.yml` to automatically build and attach `bili-dl-vX.Y.Z-windows-x64.zip` + `.sha256` to GitHub Releases.
+
 ## [1.4.8] - 2026-12-26
 
 ### Security

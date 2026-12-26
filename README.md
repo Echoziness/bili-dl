@@ -44,14 +44,23 @@
 
 ## 快速上手
 
-需要 Python 3.11+。FFmpeg 等媒体工具随依赖自动安装，Windows、macOS、Linux 开箱即用：
+### 普通用户：Windows 免安装便携版（推荐）
+无需安装 Python 或任何环境，前往 [GitHub Releases](https://github.com/Echoziness/bili-dl/releases/latest) 下载 `bili-dl-v*-windows-x64.zip` → **右键「全部解压缩」** → 双击解压后的 **`bili-dl.exe`** 即可使用（目录内仅保留 `bili-dl.exe` 和内部运行时 `_internal/`，内置免配置 FFmpeg）。
+
+> 首次运行若出现 Windows SmartScreen 提示（开源项目无付费代码签名证书），点击 **「更多信息 → 仍要运行」** 即可。  
+> **免费开源提醒**：`bili-dl` 完全免费开源（MIT），唯一官方仓库为 `https://github.com/Echoziness/bili-dl`。
+
+### 开发者与 AI Agent：命令行 / Python 安装
+需要 Python 3.11+，FFmpeg 等媒体工具随依赖自动安装，Windows、macOS、Linux 开箱即用：
 
 ```bash
-# 方式一：无需安装，直接启动本地网页端（推荐）
+# 方式一：无需安装，直接启动本地网页端
 uvx bili-dl web
 
 # 方式二：安装为全局工具（支持网页端、终端界面与 CLI）
 uv tool install bili-dl       # 或 pipx install bili-dl
+# 可选：带独立桌面窗口支持（Windows WebView2）
+uv tool install "bili-dl[desktop]"
 
 # 方式三：作为 Python 库安装
 pip install bili-dl

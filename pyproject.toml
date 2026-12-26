@@ -57,6 +57,11 @@ dependencies = [
     "yt-dlp>=2026.10.21",
 ]
 
+[project.optional-dependencies]
+desktop = [
+    "pywebview>=5.4,<7",
+]
+
 [project.scripts]
 bili-dl = "bili_dl.cli:main"
 
@@ -142,4 +147,7 @@ dev = [
     "ruff",
     "mypy",
     "coverage",
+]
+packaging = [
+    "pyinstaller>=6,<7",
 ]

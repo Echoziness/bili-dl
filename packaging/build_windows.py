@@ -1,0 +1,292 @@
+"""Build and verify the Windows portable ``bili-dl.exe`` bundle with LGPL FFmpeg.
+
+Outputs:
+  dist/bili-dl/                          (strictly 2 items: bili-dl.exe + _internal/)
+  dist/bili-dl-v{version}-windows-x64.zip
+  dist/bili-dl-v{version}-windows-x64.zip.sha256
+"""
+
+from __future__ import annotations
+
+import hashlib
+import shutil
+import struct
+import subprocess
+import sys
+import urllib.request
+import zipfile
+import zlib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CACHE_DIR = ROOT / "tmp" / "packaging-cache"
+DIST_DIR = ROOT / "dist"
+BUILD_DIR = ROOT / "build"
+ICON_PATH = ROOT / "packaging" / "assets" / "bili-dl.ico"
+
+BTBN_LGPL_URL = (
+    "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/"
+    "ffmpeg-master-latest-win64-lgpl.zip"
+)
+FFMPEG_SOURCE_URL = "https://github.com/BtbN/FFmpeg-Builds"
+LGPL_21_NOTICE = (
+    "FFmpeg in this portable bundle is an unmodified LGPL build from BtbN/FFmpeg-Builds.\n"
+    f"Download URL: {BTBN_LGPL_URL}\n"
+    f"Upstream builds & source references: {FFMPEG_SOURCE_URL}\n"
+    "FFmpeg source code: https://ffmpeg.org/download.html\n\n"
+    "bili-dl invokes ffmpeg.exe strictly as an external command-line subprocess.\n"
+    "The user may freely replace _internal/bin/ffmpeg.exe with any compatible FFmpeg binary.\n"
+)
+
+
+def _read_version() -> str:
+    init_py = (ROOT / "src" / "bili_dl" / "__init__.py").read_text(encoding="utf-8")
+    for line in init_py.splitlines():
+        if line.startswith("__version__"):
+            return line.split("=", 1)[1].strip().strip('"').strip("'")
+    raise RuntimeError("Could not read __version__ from src/bili_dl/__init__.py")
+
+
+def _png_chunk(tag: bytes, data: bytes) -> bytes:
+    crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
+
+
+def _sdf_round_rect(
+    px: float, py: float, cx: float, cy: float, w: float, h: float, r: float
+) -> float:
+    qx = abs(px - cx) - (w / 2.0 - r)
+    qy = abs(py - cy) - (h / 2.0 - r)
+    return (max(qx, 0.0) ** 2 + max(qy, 0.0) ** 2) ** 0.5 + min(max(qx, qy), 0.0) - r
+
+
+def _blend_over(
+    dst: tuple[int, int, int], src: tuple[int, int, int], coverage: float
+) -> tuple[int, int, int]:
+    a = max(0.0, min(1.0, coverage))
+    return (
+        int(dst[0] * (1.0 - a) + src[0] * a),
+        int(dst[1] * (1.0 - a) + src[1] * a),
+        int(dst[2] * (1.0 - a) + src[2] * a),
+    )
+
+
+def _render_icon_png(size: int) -> bytes:
+    """Render the exact README 3-bar audio/media stream mark on a dark rounded square."""
+    scale = size / 100.0
+    bg = (17, 22, 30)  # #11161E
+    border = (34, 43, 56)  # #222B38
+    # Exact proportions from docs/assets/banner-dark.svg (52x60 mark centered in 100x100)
+    # Offset so mark occupies 62% of the tile width for crisp visibility at 16px-256px.
+    m = 62.0 / 52.0
+    ox = (100.0 - 52.0 * m) / 2.0
+    oy = (100.0 - 60.0 * m) / 2.0
+    bars = (
+        # (x, y, w, h, rx, rgb)
+        (0.0, 16.0, 12.0, 44.0, 6.0, (0, 161, 214)),  # #00A1D6
+        (20.0, 2.0, 12.0, 58.0, 6.0, (248, 250, 252)),  # #F8FAFC
+        (40.0, 24.0, 12.0, 36.0, 6.0, (251, 114, 153)),  # #FB7299
+    )
+
+    rows = bytearray()
+    for y in range(size):
+        rows.append(0)
+        for x in range(size):
+            px = x + 0.5
+            py = y + 0.5
+            d_bg = _sdf_round_rect(
+                px, py, size / 2.0, size / 2.0, size - 1.0, size - 1.0, size * 0.22
+            )
+            if d_bg > 1.0:
+                rows.extend((0, 0, 0, 0))
+                continue
+            alpha = 255 if d_bg <= 0.0 else int(max(0.0, 1.0 - d_bg) * 255)
+            rgb = bg
+            stroke_w = max(1.0, size * 0.024)
+            if d_bg > -stroke_w:
+                rgb = _blend_over(
+                    rgb, border, min(1.0, (d_bg + stroke_w) / max(1.0, stroke_w * 0.6))
+                )
+
+            for bx, by, bw, bh, br, bcol in bars:
+                cx = (ox + (bx + bw / 2.0) * m) * scale
+                cy = (oy + (by + bh / 2.0) * m) * scale
+                d_bar = _sdf_round_rect(
+                    px, py, cx, cy, bw * m * scale, bh * m * scale, br * m * scale
+                )
+                if d_bar < 0.8:
+                    cov = 1.0 if d_bar <= -0.2 else (0.8 - d_bar)
+                    rgb = _blend_over(rgb, bcol, cov)
+
+            rows.extend((rgb[0], rgb[1], rgb[2], alpha))
+
+    ihdr = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
+    idat = zlib.compress(bytes(rows), level=9)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", ihdr)
+        + _png_chunk(b"IDAT", idat)
+        + _png_chunk(b"IEND", b"")
+    )
+
+
+def generate_icon(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sizes = [16, 24, 32, 48, 64, 128, 256]
+    images = [(s, _render_icon_png(s)) for s in sizes]
+    header = struct.pack("<HHH", 0, 1, len(images))
+    offset = 6 + 16 * len(images)
+    entries = bytearray()
+    payload = bytearray()
+    for size, png in images:
+        dim = 0 if size >= 256 else size
+        entries.extend(struct.pack("<BBBBHHII", dim, dim, 0, 0, 1, 32, len(png), offset))
+        payload.extend(png)
+        offset += len(png)
+    path.write_bytes(header + bytes(entries) + bytes(payload))
+    print(f"[packaging] Generated icon: {path}")
+
+
+def ensure_lgpl_ffmpeg() -> Path:
+    zip_cache = CACHE_DIR / "ffmpeg-win64-lgpl.zip"
+    ffmpeg_exe = CACHE_DIR / "ffmpeg" / "bin" / "ffmpeg.exe"
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
+    if not ffmpeg_exe.is_file():
+        if not zip_cache.is_file():
+            print(f"[packaging] Downloading BtbN LGPL FFmpeg: {BTBN_LGPL_URL}")
+            urllib.request.urlretrieve(BTBN_LGPL_URL, zip_cache)
+        ffmpeg_exe.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(zip_cache) as zf:
+            members = [m for m in zf.namelist() if m.endswith("/bin/ffmpeg.exe")]
+            if not members:
+                raise RuntimeError("Could not find bin/ffmpeg.exe inside downloaded archive")
+            with zf.open(members[0]) as src, ffmpeg_exe.open("wb") as dst:
+                shutil.copyfileobj(src, dst)
+        print(f"[packaging] Extracted ffmpeg.exe ({ffmpeg_exe.stat().st_size / 1e6:.1f} MB)")
+
+    result = subprocess.run(
+        [str(ffmpeg_exe), "-L"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=True,
+    )
+    banner = result.stdout + "\n" + result.stderr
+    if "GNU Lesser General Public License" not in banner:
+        raise RuntimeError(f"FFmpeg binary is not clearly LGPL:\n{banner[:400]}")
+    for forbidden in ("--enable-gpl", "--enable-nonfree"):
+        if forbidden in banner:
+            raise RuntimeError(f"Forbidden FFmpeg build flag detected: {forbidden}")
+    first_line = banner.splitlines()[0] if banner else "unknown"
+    print(f"[packaging] Verified LGPL FFmpeg: {first_line}")
+
+    licenses_dir = CACHE_DIR / "THIRD-PARTY-LICENSES"
+    licenses_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ROOT / "LICENSE", licenses_dir / "LICENSE-bili-dl.txt")
+    (licenses_dir / "FFMPEG-SOURCE.txt").write_text(
+        LGPL_21_NOTICE + f"\nVerified build:\n{first_line}\n",
+        encoding="utf-8",
+    )
+    # Extract upstream LICENSE.txt if bundled inside BtbN archive.
+    if zip_cache.is_file():
+        with zipfile.ZipFile(zip_cache) as zf:
+            lic_members = [m for m in zf.namelist() if m.endswith("/LICENSE.txt")]
+            if lic_members:
+                with (
+                    zf.open(lic_members[0]) as src,
+                    (licenses_dir / "LICENSE-FFmpeg-LGPL.txt").open("wb") as dst,
+                ):
+                    shutil.copyfileobj(src, dst)
+    return ffmpeg_exe
+
+
+def run_pyinstaller() -> Path:
+    spec_path = ROOT / "packaging" / "bili-dl.spec"
+    out_dir = DIST_DIR / "bili-dl"
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    cmd = [
+        sys.executable,
+        "-m",
+        "PyInstaller",
+        "--noconfirm",
+        "--clean",
+        "--distpath",
+        str(DIST_DIR),
+        "--workpath",
+        str(BUILD_DIR),
+        str(spec_path),
+    ]
+    print(f"[packaging] Running: {' '.join(cmd)}")
+    subprocess.run(cmd, check=True)
+    return out_dir
+
+
+def verify_bundle(bundle_dir: Path) -> None:
+    entries = sorted(p.name for p in bundle_dir.iterdir())
+    if entries != ["_internal", "bili-dl.exe"]:
+        raise RuntimeError(f"Expected strictly ['_internal', 'bili-dl.exe'], got: {entries}")
+
+    internal = bundle_dir / "_internal"
+    leaked = [p for p in internal.rglob("*") if "imageio_ffmpeg" in p.name.lower()]
+    if leaked:
+        raise RuntimeError(f"Found forbidden imageio_ffmpeg residue in bundle: {leaked[:5]}")
+
+    bundled_ffmpeg = internal / "bin" / "ffmpeg.exe"
+    if not bundled_ffmpeg.is_file():
+        raise RuntimeError("Missing _internal/bin/ffmpeg.exe in bundle")
+
+    res = subprocess.run(
+        [str(bundled_ffmpeg), "-version"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=True,
+    )
+    if "--enable-gpl" in res.stdout or "--enable-nonfree" in res.stdout:
+        raise RuntimeError("Bundled FFmpeg failed LGPL verification")
+
+    total_bytes = sum(p.stat().st_size for p in bundle_dir.rglob("*") if p.is_file())
+    print(f"[packaging] Verified bundle layout: {entries}")
+    print(f"[packaging] Uncompressed bundle size: {total_bytes / (1024 * 1024):.1f} MB")
+
+
+def create_zip_archive(bundle_dir: Path, version: str) -> Path:
+    archive_path = DIST_DIR / f"bili-dl-v{version}-windows-x64.zip"
+    if archive_path.exists():
+        archive_path.unlink()
+    with zipfile.ZipFile(
+        archive_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6
+    ) as zf:
+        for file_path in sorted(bundle_dir.rglob("*")):
+            if file_path.is_file():
+                arcname = f"bili-dl/{file_path.relative_to(bundle_dir).as_posix()}"
+                zf.write(file_path, arcname)
+
+    digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+    sha_path = archive_path.with_suffix(".zip.sha256")
+    sha_path.write_text(f"{digest}  {archive_path.name}\n", encoding="utf-8")
+    print(
+        f"[packaging] Built archive: {archive_path} "
+        f"({archive_path.stat().st_size / (1024 * 1024):.1f} MB)"
+    )
+    print(f"[packaging] SHA-256: {digest}")
+    return archive_path
+
+
+def main() -> int:
+    version = _read_version()
+    generate_icon(ICON_PATH)
+    ensure_lgpl_ffmpeg()
+    bundle_dir = run_pyinstaller()
+    verify_bundle(bundle_dir)
+    create_zip_archive(bundle_dir, version)
+    print("[packaging] Done.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

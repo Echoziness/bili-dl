@@ -298,7 +298,11 @@ function renderDock() {
     actions.appendChild(el("button", { type: "button", class: "btn btn-danger btn-sm", onClick: () => postJson("/api/tasks/cancel").catch(onApiErr) }, "取消"));
   } else {
     if (task.artifacts?.[0]?.path) {
-      actions.appendChild(el("button", { type: "button", class: "btn btn-secondary btn-sm", onClick: () => copyText(task.artifacts[0].path, "已复制文件路径") }, "复制路径"));
+      const firstPath = task.artifacts[0].path;
+      if (state.app?.mode?.desktop_shell) {
+        actions.appendChild(el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => postJson("/api/desktop/reveal", { path: firstPath }).catch(onApiErr) }, "打开文件夹"));
+      }
+      actions.appendChild(el("button", { type: "button", class: "btn btn-secondary btn-sm", onClick: () => copyText(firstPath, "已复制文件路径") }, "复制路径"));
     }
     actions.appendChild(el("button", { type: "button", class: "btn btn-ghost btn-sm", onClick: () => { state.finishedTask = null; renderDock(); } }, "关闭"));
   }
@@ -522,9 +526,13 @@ async function bootstrap() {
 
     $("pref-quality").value = st.config.defaults.quality;
     $("pref-conflict").value = st.config.defaults.conflict;
+    $("pref-output-dir").value = st.config.custom_output_dir || "";
     $("comment-sort").value = st.config.defaults.comment_sort;
     $("pref-dir-wrap").classList.toggle("hidden", !st.mode.allow_custom_paths);
-    $("shutdown-section").classList.toggle("hidden", !st.mode.allow_remote_shutdown);
+    const isDesktop = Boolean(st.mode.desktop_shell);
+    $("pref-pick-dir-btn").classList.toggle("hidden", !isDesktop);
+    $("pref-open-dir-btn").classList.toggle("hidden", !isDesktop);
+    $("shutdown-section").classList.toggle("hidden", isDesktop || !st.mode.allow_remote_shutdown);
     updatePrefSummary();
 
     renderKv($("config-detail"), [
@@ -681,8 +689,46 @@ function bind() {
   $("batch-clear-btn").addEventListener("click", () => { $("batch-text").value = ""; });
 
   // Settings & theme
-  $("pref-quality").addEventListener("change", updatePrefSummary);
-  $("pref-conflict").addEventListener("change", updatePrefSummary);
+  const persistPrefs = async (extra = {}) => {
+    updatePrefSummary();
+    if (!state.app?.mode?.loopback_only) return;
+    const { quality, conflict, output_dir } = getPrefs();
+    try {
+      const saved = await postJson("/api/preferences", {
+        quality,
+        conflict,
+        output_dir: output_dir ?? "",
+        ...extra,
+      });
+      if (state.app?.config) {
+        state.app.config.output_dir = saved.output_dir;
+        state.app.config.custom_output_dir = saved.custom_output_dir;
+      }
+      toast("偏好已保存");
+    } catch (err) {
+      onApiErr(err);
+    }
+  };
+  $("pref-quality").addEventListener("change", () => persistPrefs());
+  $("pref-conflict").addEventListener("change", () => persistPrefs());
+  $("pref-output-dir").addEventListener("change", () => persistPrefs());
+  $("pref-pick-dir-btn").addEventListener("click", async () => {
+    try {
+      const initial_dir = $("pref-output-dir").value.trim() || state.app?.config?.output_dir || "";
+      const res = await postJson("/api/desktop/pick-dir", { initial_dir });
+      if (res.path) {
+        $("pref-output-dir").value = res.path;
+        await persistPrefs({ output_dir: res.path });
+      }
+    } catch (err) {
+      onApiErr(err);
+    }
+  });
+  $("pref-open-dir-btn").addEventListener("click", () => {
+    const dir = $("pref-output-dir").value.trim() || state.app?.config?.output_dir || "";
+    if (!dir) return;
+    postJson("/api/desktop/reveal", { path: dir }).catch(onApiErr);
+  });
   $("theme-seg").addEventListener("click", (e) => {
     const b = e.target.closest("[data-theme-choice]");
     if (b) applyTheme(b.dataset.themeChoice);

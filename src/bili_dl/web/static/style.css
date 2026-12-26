@@ -79,7 +79,13 @@ button { font: inherit; color: inherit; cursor: pointer; border: 0; background: 
 }
 
 .brand { display: inline-flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: var(--r-sm); }
-.brand-dot { width: 9px; height: 9px; border-radius: 999px; background: var(--accent); }
+.brand-mark { display: block; flex-shrink: 0; }
+.brand-mark .bm-1 { fill: #0095c8; }
+.brand-mark .bm-2 { fill: #0f172a; }
+.brand-mark .bm-3 { fill: #f25d8e; }
+:root[data-theme="dark"] .brand-mark .bm-1 { fill: #00a1d6; }
+:root[data-theme="dark"] .brand-mark .bm-2 { fill: #f8fafc; }
+:root[data-theme="dark"] .brand-mark .bm-3 { fill: #fb7299; }
 .brand-name { font-weight: 700; font-size: 16px; letter-spacing: -0.02em; }
 
 .topbar-actions { display: flex; align-items: center; gap: 8px; }
@@ -378,12 +384,42 @@ dialog.sheet::backdrop { background: rgba(0, 0, 0, 0.42); backdrop-filter: blur(
 .unlock-form { display: flex; flex-direction: column; gap: 12px; }
 .err-text { color: var(--danger); font-size: 13px; }
 
+/* ── Persistent Free / Open-Source Attribution ──────────────────── */
+
+.app-footer {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 15;
+  padding: 8px 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  backdrop-filter: blur(10px);
+  border-top: 1px solid var(--line);
+}
+
+.notice-box {
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+}
+.notice-title { font-size: 12.5px; font-weight: 600; margin-bottom: 4px; color: var(--text); }
+.notice-text { margin: 0; font-size: 12px; line-height: 1.65; color: var(--muted); }
+
 /* ── Floating Task Capsule & Toasts ─────────────────────────────── */
 
 .task-dock {
   position: fixed;
   left: 50%;
-  bottom: 20px;
+  bottom: 50px;
   transform: translateX(-50%);
   width: min(680px, calc(100% - 28px));
   z-index: 30;

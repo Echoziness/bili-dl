@@ -10,7 +10,11 @@
   <header class="topbar">
     <div class="topbar-inner">
       <button type="button" class="brand" id="brand-reset" title="回到初始页">
-        <span class="brand-dot" aria-hidden="true"></span>
+        <svg class="brand-mark" viewBox="0 0 52 60" width="16" height="18" aria-hidden="true">
+          <rect x="0" y="16" width="12" height="44" rx="6" class="bm-1"></rect>
+          <rect x="20" y="2" width="12" height="58" rx="6" class="bm-2"></rect>
+          <rect x="40" y="24" width="12" height="36" rx="6" class="bm-3"></rect>
+        </svg>
         <span class="brand-name">bili-dl</span>
       </button>
 
@@ -137,6 +141,15 @@
     </section>
   </main>
 
+  <!-- ── 底部固定免费开源声明（不可关闭） ────────────────────── -->
+  <footer class="app-footer" aria-label="开源与免费声明">
+    <span>bili-dl 免费开源（MIT）· 作者 <strong>Echoziness</strong></span>
+    <span class="sep">·</span>
+    <a href="https://github.com/Echoziness/bili-dl" target="_blank" rel="noopener noreferrer" class="text-link">github.com/Echoziness/bili-dl</a>
+    <span class="sep">·</span>
+    <span>若在任何平台付费购得，说明遇到倒卖，请申请退款</span>
+  </footer>
+
   <!-- ── 底部灵动悬浮进度胶囊 ──────────────────────────────────── -->
   <aside class="task-dock hidden" id="task-dock" aria-live="polite"></aside>
   <div class="toast-region" id="toast-region" aria-live="polite"></div>
@@ -237,7 +250,11 @@
         </div>
         <label class="field" id="pref-dir-wrap">
           <span class="field-label">自定义输出目录（留空使用默认）</span>
-          <input type="text" id="pref-output-dir" class="input" placeholder="例如 D:\Downloads\bili">
+          <div class="inline-row">
+            <input type="text" id="pref-output-dir" class="input" placeholder="例如 D:\Downloads\bili">
+            <button type="button" class="btn btn-secondary hidden" id="pref-pick-dir-btn">浏览…</button>
+            <button type="button" class="btn btn-ghost hidden" id="pref-open-dir-btn">打开</button>
+          </div>
         </label>
         <div class="field">
           <span class="field-label">界面外观</span>
@@ -252,6 +269,16 @@
       <div class="sheet-section">
         <div class="field-label">运行环境（只读）</div>
         <dl class="kv-list" id="config-detail"></dl>
+      </div>
+
+      <div class="sheet-section notice-box">
+        <div class="notice-title">关于与免费声明</div>
+        <p class="notice-text">
+          <strong>bili-dl</strong> 是由 <strong>Echoziness</strong> 维护的免费开源工具（MIT 协议）。<br>
+          官方唯一仓库：<a href="https://github.com/Echoziness/bili-dl" target="_blank" rel="noopener noreferrer" class="text-link">https://github.com/Echoziness/bili-dl</a><br>
+          如果你在任何平台付费购买或通过收费渠道获取本工具，均属第三方倒卖，请立即申请退款并前往官方仓库免费下载。<br>
+          本工具仅供个人学习、备份与内容整理使用，请遵守相关平台服务条款与版权规范。
+        </p>
       </div>
 
       <div class="sheet-actions" id="shutdown-section">

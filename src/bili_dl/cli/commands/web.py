@@ -47,6 +47,13 @@ from ..presenter import EXIT_USAGE, exit_code_for_error
     default=False,
     help="启动后不自动打开系统默认浏览器",
 )
+@click.option(
+    "--app",
+    "app_mode",
+    is_flag=True,
+    default=False,
+    help="以独立桌面窗口模式启动（需安装可选依赖 [desktop] / pywebview）",
+)
 @common_options
 @click.pass_obj
 def web_cmd(
@@ -55,6 +62,7 @@ def web_cmd(
     port: Optional[int],
     password: Optional[str],
     no_open: bool,
+    app_mode: bool,
     config_path: Optional[Path],
     session_dir: Optional[Path],
     proxy: Optional[str],
@@ -72,7 +80,13 @@ def web_cmd(
     )
     presenter = ctx.presenter()
 
-    if port is not None and not (0 <= port <= 65535):
+    if app_mode:
+        if host != "127.0.0.1" or port is not None or password is not None or no_open:
+            presenter.error(
+                "--app 桌面模式不支持与 --host、--port、--password 或 --no-open 同时使用。"
+            )
+            raise SystemExit(EXIT_USAGE)
+    elif port is not None and not (0 <= port <= 65535):
         presenter.error("--port 必须是 0 到 65535 之间的整数。")
         raise SystemExit(EXIT_USAGE)
 
@@ -85,6 +99,22 @@ def web_cmd(
     effective_password = (
         password if password is not None else os.environ.get("BILI_DL_WEB_PASSWORD")
     )
+
+    if app_mode:
+        from ...web.desktop import run_desktop
+
+        try:
+            code = run_desktop(
+                config=cfg,
+                config_path=ctx.config_path,
+                session_dir=ctx.session_dir,
+                proxy=ctx.proxy,
+                single_instance=True,
+            )
+        except BiliError as exc:
+            presenter.present_error(exc)
+            raise SystemExit(exit_code_for_error(exc)) from None
+        raise SystemExit(code)
 
     # Lazy import keeps the Web UI completely out of normal CLI startup.
     from ...web import run_web

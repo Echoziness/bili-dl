@@ -23,6 +23,10 @@ FFmpeg 二进制由 imageio-ffmpeg 的平台 wheel 提供；bili-dl 的 wheel / 
 
 如以后自行分发包含 FFmpeg 的安装包、可执行文件集合或容器镜像，需要针对实际构建保留许可证和版权声明，并按适用条款提供对应源码及构建信息。当前通过 pip 声明依赖的交付方式不应与重新打包二进制混为一谈。
 
+### Windows 便携桌面包（GitHub Releases）
+
+`packaging/build_windows.py` 生成的 Windows 免安装便携包（`bili-dl-v*-windows-x64.zip`）在打包阶段**显式排除 `imageio-ffmpeg`**，转而从 [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) 拉取纯 LGPL 构建（`win64-lgpl` 单文件 `ffmpeg.exe`，自动化校验不包含 `--enable-gpl` / `--enable-nonfree`），并在 `_internal/THIRD-PARTY-LICENSES/` 中附带项目 MIT 许可证、上游 LGPL 许可证原文及构建来源说明（`FFMPEG-SOURCE.txt`）。用户可随时自由替换 `_internal/bin/ffmpeg.exe`。
+
 ## 其他 Python 依赖
 
-除上述媒体工具外，bili-dl 声明的运行期依赖（包括 `click`、`cryptography`、`filelock`、`httpx[socks]`、`platformdirs`、`qrcode`、`rich`、`starlette`、`textual`、`uvicorn` 及其传递依赖）均以各自发行包中的许可证文件和元数据为准，安装时随依赖保留。本页重点记录媒体工具的分层关系，不替代第三方许可证原文。
+除上述媒体工具外，bili-dl 声明的运行期依赖（包括 `click`、`cryptography`、`filelock`、`httpx[socks]`、`platformdirs`、`qrcode`、`rich`、`starlette`、`textual`、`uvicorn` 及其传递依赖）以及可选桌面依赖（`[desktop]` 组：`pywebview` 及其 Windows WebView2 桥接依赖）均以各自发行包中的许可证文件和元数据为准，安装时随依赖保留。本页重点记录媒体工具的分层关系，不替代第三方许可证原文。
