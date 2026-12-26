@@ -180,6 +180,7 @@ def test_stage_resolve_auto_qr_and_video_audio_text_shortcuts(tmp_path: Path) ->
                     f"inspect:{BV}" in calls
                     and not app._busy
                     and app.query_one("#main-stage").has_content
+                    and app.focused is app.query_one("#btn-act-video", Button)
                 ),
             )
             assert "login_qr" in calls and state["logged_in"] is True
@@ -187,7 +188,6 @@ def test_stage_resolve_auto_qr_and_video_audio_text_shortcuts(tmp_path: Path) ->
             assert not app.query_one("#meta-pages").has_class("hidden")
             assert not app.query_one("#opt-parts-wrap").has_class("hidden")
             assert app.query_one("#btn-act-subtitle", Button).disabled is False
-            assert app.focused is app.query_one("#btn-act-video", Button)
 
             await pilot.press("v")
             await _wait_until(

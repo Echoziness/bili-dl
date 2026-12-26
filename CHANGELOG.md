@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-26
+
 ### Added
 
 - **Windows WebView2 desktop shell & single-entrypoint portable bundle** (`web/desktop.py`, `web/app.py`, `web/static/`, `cli/commands/web.py`, `media/ffmpeg.py`, `packaging/`):
@@ -1067,7 +1069,8 @@ the system *larger* without making it *simpler*.
 - `--version` is now exposed as `-V` (capital), since `-v` is taken by
   `--video`. Matches yt-dlp / curl / pip convention.
 
-[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.4.8...HEAD
+[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/Echoziness/bili-dl/compare/v1.4.8...v1.5.0
 [1.4.8]: https://github.com/Echoziness/bili-dl/compare/v1.4.7...v1.4.8
 [1.4.7]: https://github.com/Echoziness/bili-dl/compare/v1.4.6...v1.4.7
 [1.4.6]: https://github.com/Echoziness/bili-dl/compare/v1.4.0...v1.4.6
