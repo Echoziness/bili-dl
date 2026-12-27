@@ -7,7 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.4] - 2026-12-27
+
+### Changed
+
+- **Web frontend ES Module split & single-source state store** (`web/static/store.js`, `views.js`, `actions.js`, `api.js`, `app.js`, `index.html`):
+  - Replaced scattered global `state` and DOM-class business flags (`body.has-video`) with a single reactive `store` + `setState()` + `subscribe()` flow across 5 zero-build native ES Modules (`api.js`, `store.js`, `views.js`, `actions.js`, `app.js`).
+  - Deduplicated smart-input auto-resolution against `store.resolvedInput` and cleaned Core `/api/classify` targets; removed unused `task_cancelling` SSE listener and residual `max="5000"` comment input cap; surfaced clear disconnect/401 re-auth handling on SSE errors; reset `WebRuntime._qr_state` to `idle` and broadcast on logout.
+- **Public SDK contract snapshot guard** (`tests/test_architecture_guard.py`): Added an explicit contract test pinning `bili_dl.__all__` and `BiliClient` public method signatures to prevent accidental breaking changes.
+
+### Fixed
+
+- **Parse-don't-validate input classification seam** (`targets/lists.py`, `targets/resolver.py`, `web/app.py`): Added frozen `ClassifiedInput` + `parse_user_input()` so multi-line `#`-commented manifests and two-line mobile share text with bare BV IDs produce clean targets across `classify → resolve`; added `/list/watchlater` support, strict list `type` validation on `www.bilibili.com/list/{mid}`, and `PageMeta.part`-based part selection for non-contiguous parts.
+- **Media, CDN & Content hardening** (`media/stream.py`, `media/service.py`, `media/cdn.py`, `media/ffmpeg.py`, `media/isobmff.py`, `content/`):
+  - Retained slow-but-healthy non-PCDN mirrors as `slow_fallbacks` in `download_stream()` so backup UPOS hard failures recover cleanly before touching PCDN; redacted `hdnts` and `w_rid` in `sanitize_diagnostic()`.
+  - Fixed `_run_with_cover_fallback` to avoid blaming cover embedding when cover-less FFmpeg also fails; respected `acodec` preference during `ALL` mode `SKIP` video reuse via ISO BMFF `stsd` inspection; preserved non-MP4 audio container extensions in compatibility fallback; stripped `\x00` in `_escape_ffmetadata()`.
+  - Fixed `ListService` `truncated` accounting for filtered duplicates and mid-page caps; bounded `DigestService` `comment_limit` (`<= 2000`, strict `int`); aligned `CoverService` `SKIP` cache lookup across image extensions; normalized comment timestamps to UTC with overflow protection.
+- **Core, Auth, CLI, TUI & Web security/runtime polish** (`client.py`, `core/fs.py`, `core/config.py`, `auth/store.py`, `cli/presenter.py`, `tui/`, `web/`):
+  - Eliminated duplicate `/view` lookup in `BiliClient.inspect_video()` (with throttled, cancellable subtitle probing), cached short-lived session validation in `_ensure_http()`, and unified `run_batch()` cancellation result length (`len(items) == len(targets)`) with CLI exit code `130`.
+  - Added Windows `PermissionError` backoff retry in `os.replace`, hardlink-based race protection for concurrent `SKIP`/`RENAME`, optional `staging_dir` cleanup failure warnings, `math.isfinite` timeout checks, `\x7f` TOML escaping, and creation-time `0o700`/`0o600` POSIX session/lock permissions.
+  - Stripped IPv6 brackets in `prepare_web_server()`, bounded `SecurityManager._failed` IP tracking, guarded TUI logout with busy state, updated TUI help/account platform copy, expanded CLI `--help` smoke tests, and synced README portable bundle layout (`bili-dl.exe.config`) and reverse-proxy security guidance.
+
 ## [1.5.3] - 2026-12-27
+
+### Breaking (SDK)
+
+- `BiliClient.build_digest()` now returns an immutable `VideoDigest(payload, warnings)` dataclass instead of a bare `dict` (call `.to_dict()` or `.payload` for the raw mapping); `save_digest_payload()` was renamed to `save_digest()`.
+- Removed legacy 5-kwarg `BiliClient.download_batch()` in favor of `BiliClient.run_batch(targets, request)`, and removed low-level `AuthService` from top-level `bili_dl.__all__`.
 
 ### Changed
 
@@ -1111,7 +1137,8 @@ the system *larger* without making it *simpler*.
 - `--version` is now exposed as `-V` (capital), since `-v` is taken by
   `--video`. Matches yt-dlp / curl / pip convention.
 
-[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.5.3...HEAD
+[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.5.4...HEAD
+[1.5.4]: https://github.com/Echoziness/bili-dl/compare/v1.5.3...v1.5.4
 [1.5.3]: https://github.com/Echoziness/bili-dl/compare/v1.5.2...v1.5.3
 [1.5.2]: https://github.com/Echoziness/bili-dl/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/Echoziness/bili-dl/compare/v1.5.0...v1.5.1
