@@ -264,67 +264,57 @@ class AuthService:
             warn(str(exc.code), f"自动续期失败，继续使用当前会话：{exc.message}")
             return fallback_credential
 
-    def _renew_if_due_locked(  # noqa: C901 - audited 4-step atomic cookie-renewal state machine
+    def _reconcile_pending_confirm(
         self,
-        fallback_credential: Credential,
+        credential: Credential,
+        renewal: RenewalState,
         warn: Callable[[str, str], None],
-    ) -> Credential:
-        snapshot = self.store.load()
-        if snapshot is None:
-            return fallback_credential
-        credential = snapshot.credential
-        renewal = snapshot.renewal
-        if renewal is None:
-            return credential
-        if renewal.session_fingerprint != credential.fingerprint:
-            warn("renewal_fingerprint_mismatch", "续期凭证与当前会话不匹配，自动续期不可用")
-            return credential
-        if not credential.can_renew:
-            warn("renewal_missing_csrf", "当前会话缺少 bili_jct，无法自动续期")
-            return credential
-
-        if renewal.pending_confirm_token is not None:
-            try:
-                with self._client(credential) as http:
-                    refresh.confirm_refresh(http, credential, renewal.pending_confirm_token)
-            except NetworkError as exc:
-                warn(
-                    "renewal_confirm_pending", f"网络异常，暂未完成上次会话续期确认：{exc.message}"
-                )
-                return credential
-            except AuthError as exc:
-                # Server deterministically rejected the stale token (e.g. already confirmed or
-                # retired); clear pending_confirm_token so daily renewal is not permanently wedged.
-                warn(
-                    "renewal_confirm_pending_cleared",
-                    f"上次待确认续期凭证已失效，已自动清理标记：{exc.message}",
-                )
-            except BiliError as exc:
-                warn("renewal_confirm_pending", f"无法完成上次会话续期确认：{exc.message}")
-                return credential
-            renewal = RenewalState(
-                refresh_token=renewal.refresh_token,
-                session_fingerprint=renewal.session_fingerprint,
-                last_check_utc=renewal.last_check_utc,
-                pending_confirm_token=None,
+    ) -> Optional[RenewalState]:
+        if renewal.pending_confirm_token is None:
+            return renewal
+        try:
+            with self._client(credential) as http:
+                refresh.confirm_refresh(http, credential, renewal.pending_confirm_token)
+        except NetworkError as exc:
+            warn("renewal_confirm_pending", f"网络异常，暂未完成上次会话续期确认：{exc.message}")
+            return None
+        except AuthError as exc:
+            # Server deterministically rejected the stale token (e.g. already confirmed or
+            # retired); clear pending_confirm_token so daily renewal is not permanently wedged.
+            warn(
+                "renewal_confirm_pending_cleared",
+                f"上次待确认续期凭证已失效，已自动清理标记：{exc.message}",
             )
-            snapshot = SessionSnapshot(credential=credential, renewal=renewal)
-            try:
-                self.store.save(snapshot)
-            except AuthError as exc:
-                warn("renewal_state_save", f"已处理上次续期确认，但更新本地状态失败：{exc.message}")
-                return credential
+        except BiliError as exc:
+            warn("renewal_confirm_pending", f"无法完成上次会话续期确认：{exc.message}")
+            return None
 
-        today = self._utc_today()
-        if renewal.last_check_utc == today:
-            return credential
+        cleared = RenewalState(
+            refresh_token=renewal.refresh_token,
+            session_fingerprint=renewal.session_fingerprint,
+            last_check_utc=renewal.last_check_utc,
+            pending_confirm_token=None,
+        )
+        try:
+            self.store.save(SessionSnapshot(credential=credential, renewal=cleared))
+        except AuthError as exc:
+            warn("renewal_state_save", f"已处理上次续期确认，但更新本地状态失败：{exc.message}")
+            return None
+        return cleared
 
+    def _fetch_renewed_candidate(
+        self,
+        credential: Credential,
+        renewal: RenewalState,
+        today: str,
+        warn: Callable[[str, str], None],
+    ) -> Optional[refresh.RefreshCandidate]:
         with self._client(credential) as http:
             try:
                 requirement = refresh.check_requirement(http, credential)
             except BiliError as exc:
                 warn("renewal_check_failed", f"无法检查会话续期：{exc.message}")
-                return credential
+                return None
 
             if not requirement.required:
                 updated = SessionSnapshot(
@@ -339,11 +329,11 @@ class AuthService:
                     self.store.save(updated)
                 except AuthError as exc:
                     warn("renewal_state_save", f"无法记录每日续期检查：{exc.message}")
-                return credential
+                return None
 
             if requirement.timestamp is None:
                 warn("renewal_missing_timestamp", "会话续期检查缺少时间戳")
-                return credential
+                return None
 
             try:
                 candidate = refresh.refresh_session(
@@ -351,17 +341,24 @@ class AuthService:
                 )
             except BiliError as exc:
                 warn("renewal_refresh_failed", f"无法刷新会话：{exc.message}")
-                return credential
+                return None
 
         try:
             verified = self.validate_credential(candidate.credential, allow_degrade=False)
         except AuthError as exc:
             warn("renewal_verify_failed", exc.message)
-            return credential
+            return None
         if not verified.valid:
             warn("renewal_verify_failed", "刷新后的新会话未通过验证，保留原会话")
-            return credential
+            return None
+        return candidate
 
+    def _commit_renewed_session(
+        self,
+        candidate: refresh.RefreshCandidate,
+        today: str,
+        warn: Callable[[str, str], None],
+    ) -> Optional[Credential]:
         pending_snapshot = SessionSnapshot(
             credential=candidate.credential,
             renewal=RenewalState(
@@ -375,7 +372,7 @@ class AuthService:
             self.store.save(pending_snapshot)
         except AuthError as exc:
             warn("renewal_save_failed", f"无法保存刷新后的会话：{exc.message}")
-            return credential
+            return None
 
         try:
             with self._client(candidate.credential) as confirm_http:
@@ -400,6 +397,40 @@ class AuthService:
         except AuthError as exc:
             warn("renewal_state_save", f"续期已确认，但无法清除待确认标记：{exc.message}")
         return candidate.credential
+
+    def _renew_if_due_locked(
+        self,
+        fallback_credential: Credential,
+        warn: Callable[[str, str], None],
+    ) -> Credential:
+        snapshot = self.store.load()
+        if snapshot is None:
+            return fallback_credential
+        credential = snapshot.credential
+        renewal = snapshot.renewal
+        if renewal is None:
+            return credential
+        if renewal.session_fingerprint != credential.fingerprint:
+            warn("renewal_fingerprint_mismatch", "续期凭证与当前会话不匹配，自动续期不可用")
+            return credential
+        if not credential.can_renew:
+            warn("renewal_missing_csrf", "当前会话缺少 bili_jct，无法自动续期")
+            return credential
+
+        reconciled = self._reconcile_pending_confirm(credential, renewal, warn)
+        if reconciled is None:
+            return credential
+
+        today = self._utc_today()
+        if reconciled.last_check_utc == today:
+            return credential
+
+        candidate = self._fetch_renewed_candidate(credential, reconciled, today, warn)
+        if candidate is None:
+            return credential
+
+        committed = self._commit_renewed_session(candidate, today, warn)
+        return committed if committed is not None else credential
 
     def status(self) -> AuthStatus:
         """Read-only status probe: never renews, never mutates store, never starts QR."""
