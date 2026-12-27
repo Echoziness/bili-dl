@@ -18,7 +18,7 @@ from ..core.errors import (
     TargetError,
     UnsupportedTargetError,
 )
-from ..core.http import DEFAULT_TIMEOUT, BiliHttpClient, unwrap_api_data
+from ..core.http import DEFAULT_TIMEOUT, BiliHttpClient, host_matches_domain, unwrap_api_data
 
 VIDEO_INFO_API = "https://api.bilibili.com/x/web-interface/view"
 
@@ -353,7 +353,7 @@ def _normalize_cover_url(value: Any) -> Optional[str]:
         parsed.scheme not in {"http", "https"}
         or parsed.username is not None
         or parsed.password is not None
-        or not any(host == domain or host.endswith("." + domain) for domain in _COVER_HOSTS)
+        or not any(host_matches_domain(host, domain) for domain in _COVER_HOSTS)
     ):
         return None
     return str(urllib.parse.urlunsplit(parsed._replace(scheme="https")))

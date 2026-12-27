@@ -663,3 +663,40 @@ def test_no_c901_complexity_suppressions_in_src() -> None:
     assert not offenders, (
         "Remove # noqa: C901 waivers by decomposing complex functions:\n" + "\n".join(offenders)
     )
+
+
+def test_all_stage_events_registered_in_stage_labels() -> None:
+    """Every literal StageEvent(stage=...) emitted in src/ must exist in STAGE_LABELS."""
+    from bili_dl.core.events import STAGE_LABELS
+
+    offenders: list[str] = []
+    for py_file in sorted(SRC_ROOT.rglob("*.py")):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            fname = (
+                node.func.id
+                if isinstance(node.func, ast.Name)
+                else (node.func.attr if isinstance(node.func, ast.Attribute) else "")
+            )
+            if fname != "StageEvent":
+                continue
+            stage_arg: ast.expr | None = None
+            for kw in node.keywords:
+                if kw.arg == "stage":
+                    stage_arg = kw.value
+                    break
+            if stage_arg is None and len(node.args) >= 2:
+                stage_arg = node.args[1]
+            if (
+                isinstance(stage_arg, ast.Constant)
+                and isinstance(stage_arg.value, str)
+                and stage_arg.value not in STAGE_LABELS
+            ):
+                offenders.append(
+                    f"{py_file.relative_to(SRC_ROOT)}:{node.lineno} stage={stage_arg.value!r}"
+                )
+    assert not offenders, "Unregistered StageEvent stages (add to STAGE_LABELS):\n" + "\n".join(
+        offenders
+    )

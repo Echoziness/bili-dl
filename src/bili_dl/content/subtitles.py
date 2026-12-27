@@ -37,7 +37,7 @@ from ..core.fs import (
     resolve_destination,
     staging_dir,
 )
-from ..core.http import DEFAULT_TIMEOUT, BiliHttpClient, unwrap_api_data
+from ..core.http import DEFAULT_TIMEOUT, BiliHttpClient, host_matches_domain, unwrap_api_data
 from ..core.models import (
     Artifact,
     ArtifactKind,
@@ -86,7 +86,7 @@ def _validate_subtitle_url(value: Any) -> str:
         parsed.scheme not in {"http", "https"}
         or parsed.username is not None
         or parsed.password is not None
-        or not any(host == domain or host.endswith("." + domain) for domain in _SUBTITLE_HOSTS)
+        or not any(host_matches_domain(host, domain) for domain in _SUBTITLE_HOSTS)
     ):
         raise ContentError(ErrorCode.SUBTITLE_ERROR, "字幕轨地址来源异常")
     return str(urllib.parse.urlunsplit(parsed._replace(scheme="https")))
@@ -281,7 +281,7 @@ class SubtitleService:
                     cancel.raise_if_cancelled()
                 emit_event(
                     on_event,
-                    StageEvent(task_id=task_id, stage="subtitle", detail=f"p{page.part}"),
+                    StageEvent(task_id=task_id, stage="subtitles", detail=f"p{page.part}"),
                 )
                 tracks = fetch_part_tracks(signer, meta.aid, page.cid)
                 selected = select_tracks(
