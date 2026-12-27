@@ -11,6 +11,7 @@ import pytest
 from bili_dl.core import (
     AppConfig,
     ArtifactKind,
+    AudioCodecPreference,
     BiliHttpClient,
     ConflictPolicy,
     ErrorCode,
@@ -663,3 +664,131 @@ def test_media_service_multipart_failure_preserves_published_artifacts_as_partia
     assert len(res.artifacts) == 1
     assert res.artifacts[0].path.exists()
     assert res.error is not None and "P2" in res.error.message
+
+
+def test_is_local_test_url_rejects_spoofed_localhost_hostnames() -> None:
+    from bili_dl.media.service import _is_local_test_url
+
+    assert _is_local_test_url("http://127.0.0.1:8080/clip.mp4") is True
+    assert _is_local_test_url("http://localhost/clip.mp4") is True
+    assert _is_local_test_url("http://localhost.evil.com/clip.mp4") is False
+    assert _is_local_test_url("http://127.0.0.1.evil.com/clip.mp4") is False
+    assert _is_local_test_url("https://localhost/clip.mp4") is False
+
+
+def test_lazy_cover_cache_forwards_max_bytes_limit_to_stream_fetch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from bili_dl.media.postprocess import MAX_EMBED_COVER_BYTES, LazyCoverCache
+
+    seen_limits: list[int] = []
+    warnings: list[tuple[str, str]] = []
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={
+                "content-type": "image/jpeg",
+                "content-length": str(MAX_EMBED_COVER_BYTES + 1),
+            },
+            content=b"x",
+        )
+
+    with BiliHttpClient(proxy="", transport=httpx.MockTransport(handler)) as http:
+        pub = http.public()
+        real_get_bytes = pub.get_bytes
+
+        def spy_get_bytes(url: str, **kwargs: Any) -> tuple[bytes, str]:
+            seen_limits.append(kwargs["max_bytes"])
+            return real_get_bytes(url, **kwargs)
+
+        monkeypatch.setattr(pub, "get_bytes", spy_get_bytes)
+        with LazyCoverCache(
+            enabled=True,
+            ffmpeg_bin="ffmpeg",
+            http=http,
+            proxy="",
+            timeout=10.0,
+            add_warning=lambda code, msg: warnings.append((code, msg)),
+        ) as cache:
+            assert cache.get("https://i0.hdslb.com/bfs/archive/huge.jpg") is None
+
+    assert seen_limits == [MAX_EMBED_COVER_BYTES]
+    assert warnings and warnings[0][0] == "cover_embed_skipped"
+
+
+def test_skip_all_mode_with_mismatched_acodec_checks_local_video_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from bili_dl.media import isobmff
+
+    video_dir = tmp_path / "vid"
+    audio_dir = tmp_path / "aud"
+    video_dir.mkdir()
+    existing_mp4 = video_dir / f"编码演示 [{BV}].mp4"
+    existing_mp4.write_bytes(b"existing-aac-mp4")
+
+    def view_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/x/web-interface/view":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "aid": 5555,
+                        "bvid": BV,
+                        "title": "编码演示",
+                        "owner": {"name": "UP"},
+                        "pages": [{"page": 1, "cid": 701, "part": "P1"}],
+                    },
+                },
+            )
+        return httpx.Response(404)
+
+    probe_calls: list[Path] = []
+    monkeypatch.setattr(
+        isobmff,
+        "audio_sample_entries",
+        lambda path: (probe_calls.append(path), frozenset({b"mp4a"}))[1],
+    )
+    monkeypatch.setattr(playurl, "fetch_play_info", lambda *_a, **_kw: {"dash": {}})
+    monkeypatch.setattr(
+        playurl,
+        "select_play_plan",
+        lambda *_a, **_kw: PlayPlan(
+            video=None,
+            audio=DashStream(
+                stream_id=30251, urls=("https://upos-sz-estgoss.bilivideo.com/a.m4s",)
+            ),
+        ),
+    )
+    monkeypatch.setattr(
+        stream,
+        "download_stream",
+        lambda _h, _u, dest, **_kw: (
+            dest.write_bytes(b"flac-audio"),
+            StreamDownloadResult(dest, 10, 0, False),
+        )[1],
+    )
+    monkeypatch.setattr(ff, "repair_audio_container", lambda p, *_a, **_kw: p)
+
+    svc = MediaService(AppConfig(), ffmpeg_bin="ffmpeg")
+    with BiliHttpClient(proxy="", transport=httpx.MockTransport(view_handler)) as http:
+        res = svc.download(
+            BV,
+            MediaRequest(
+                mode=MediaMode.ALL,
+                acodec=AudioCodecPreference.FLAC,
+                conflict=ConflictPolicy.SKIP,
+                output_dir=video_dir,
+                audio_dir=audio_dir,
+                embed_metadata=False,
+            ),
+            http=http,
+        )
+
+    assert res.status == TaskStatus.SUCCEEDED
+    assert probe_calls == [existing_mp4]
+    assert len(res.artifacts) == 2
+    assert res.artifacts[0].kind == ArtifactKind.VIDEO and res.artifacts[0].skipped is True
+    assert res.artifacts[1].kind == ArtifactKind.AUDIO and res.artifacts[1].skipped is False
