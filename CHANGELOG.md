@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.5] - 2026-12-27
+
+### Added
+
+- **Core unified task queue & concurrency primitive** (`core/queue.py`, `client.py`, `bili_dl.__all__`):
+  - Added protocol-driven `TaskQueue(executor_factory, *, max_workers=1, max_history=64)` and immutable snapshots (`TaskSpec`, `JobState`, `ProgressSnapshot`, `TaskSnapshot`, `QueueSnapshot`, `QueueEvent`), unifying single-target (`submit`) and batch (`submit_many` with `group_id`) execution with lazy worker startup, burst executor reuse, idle cleanup, per-job `task_id` event routing, selective/group cancellation, and auth-error group short-circuiting.
+  - Added `BiliClient.create_queue(max_workers=1)` and `BiliClient.run_batch(..., max_workers=1)` (defaulting to strict sequential FIFO in public frontends while supporting bounded multi-worker concurrency in Core/SDK).
+- **Web FIFO queue UI & non-blocking previews** (`web/runtime.py`, `web/app.py`, `web/static/`):
+  - Replaced single-slot `TaskBusyError` (409) with Core `TaskQueue`; added `GET /api/tasks`, `POST /api/tasks/history/clear`, and selective `task_id` / `group_id` / `all` cancellation in `POST /api/tasks/cancel`.
+  - Decoupled `/api/digest/preview` and `/api/tasks/list` from the download queue as non-blocking preview requests; upgraded the bottom task capsule into an expandable queue drawer while preserving flicker-free in-place progress updates.
+- **TUI queue integration** (`tui/app.py`, `tui/widgets/task_dock.py`, `tui/runner.py`):
+  - Migrated TUI single-action and batch execution onto Core `TaskQueue`, removing the single-slot download lock so additional tasks can be queued while downloads are running, with live queued-count badges and clean teardown.
+
+### Breaking (SDK)
+
+- Removed partial Bangumi (OGV) support (`TargetKind.BANGUMI`, `ParsedReference.bangumi_id`) so `/bangumi/play/...` links fail cleanly with `UnsupportedTargetError` across CLI, TUI, Web, and SDK.
+- Removed unused `ArtifactKind.DANMAKU` and `ArtifactKind.METADATA` enum values.
+
+### Changed
+
+- **UGC-only scope, bounded queues & contract guards** (`targets/resolver.py`, `media/service.py`, `core/models.py`, `tui/views/stage.py`, `README.md`, `README.en.md`, `docs/`):
+  - Switched TUI stage input handling to `parse_user_input()` so cleaned targets propagate end-to-end without re-parsing; added `max_queued` capacity bounds and context-manager lifecycle symmetry to `TaskQueue` and `WebRuntime.shutdown()`.
+  - Added an architecture guard preventing frontends from reintroducing private single-slot `TaskBusyError` schedulers and expanded the public SDK contract snapshot to pin key public StrEnum members.
+
 ## [1.5.4] - 2026-12-27
 
 ### Changed
@@ -1137,7 +1161,8 @@ the system *larger* without making it *simpler*.
 - `--version` is now exposed as `-V` (capital), since `-v` is taken by
   `--video`. Matches yt-dlp / curl / pip convention.
 
-[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.5.4...HEAD
+[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.5.5...HEAD
+[1.5.5]: https://github.com/Echoziness/bili-dl/compare/v1.5.4...v1.5.5
 [1.5.4]: https://github.com/Echoziness/bili-dl/compare/v1.5.3...v1.5.4
 [1.5.3]: https://github.com/Echoziness/bili-dl/compare/v1.5.2...v1.5.3
 [1.5.2]: https://github.com/Echoziness/bili-dl/compare/v1.5.1...v1.5.2
