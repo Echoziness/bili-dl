@@ -110,7 +110,16 @@ class _Page:
     owner_mid: Optional[int] = None
 
 
-_PageFetcher = Callable[[BiliHttpClient, WbiSigner, ParsedListReference, int, int], _Page]
+@dataclass(frozen=True)
+class _PageFetchContext:
+    http: BiliHttpClient
+    wbi: WbiSigner
+    ref: ParsedListReference
+    pn: int
+    ps: int
+
+
+_PageFetcher = Callable[[_PageFetchContext], _Page]
 
 
 @dataclass(frozen=True)
@@ -196,22 +205,20 @@ def _require_id(value: Optional[int], label: str) -> int:
     return value
 
 
-def _fetch_collection_page(
-    http: BiliHttpClient, _wbi: WbiSigner, ref: ParsedListReference, pn: int, ps: int
-) -> _Page:
-    mid = _require_id(ref.mid, "UP 主 UID")
-    season_id = _require_id(ref.list_id, "合集 ID")
+def _fetch_collection_page(ctx: _PageFetchContext) -> _Page:
+    mid = _require_id(ctx.ref.mid, "UP 主 UID")
+    season_id = _require_id(ctx.ref.list_id, "合集 ID")
     data = unwrap_api_data(
-        http.get_json(
+        ctx.http.get_json(
             COLLECTION_API,
             params={
                 "mid": mid,
                 "season_id": season_id,
                 "sort_reverse": "false",
-                "page_num": pn,
-                "page_size": ps,
+                "page_num": ctx.pn,
+                "page_size": ctx.ps,
             },
-            headers={"Referer": ref.canonical_url},
+            headers={"Referer": ctx.ref.canonical_url},
             timeout=DEFAULT_TIMEOUT,
         ),
         stage="获取合集列表",
@@ -244,23 +251,21 @@ def _prefetch_series_title(http: BiliHttpClient, ref: ParsedListReference) -> Op
         return None
 
 
-def _fetch_series_page(
-    http: BiliHttpClient, _wbi: WbiSigner, ref: ParsedListReference, pn: int, ps: int
-) -> _Page:
-    mid = _require_id(ref.mid, "UP 主 UID")
-    series_id = _require_id(ref.list_id, "系列 ID")
+def _fetch_series_page(ctx: _PageFetchContext) -> _Page:
+    mid = _require_id(ctx.ref.mid, "UP 主 UID")
+    series_id = _require_id(ctx.ref.list_id, "系列 ID")
     data = unwrap_api_data(
-        http.get_json(
+        ctx.http.get_json(
             SERIES_ARCHIVES_API,
             params={
                 "mid": mid,
                 "series_id": series_id,
                 "only_normal": "true",
                 "sort": "desc",
-                "pn": pn,
-                "ps": ps,
+                "pn": ctx.pn,
+                "ps": ctx.ps,
             },
-            headers={"Referer": ref.canonical_url},
+            headers={"Referer": ctx.ref.canonical_url},
             timeout=DEFAULT_TIMEOUT,
         ),
         stage="获取系列列表",
@@ -269,22 +274,20 @@ def _fetch_series_page(
     return _Page(items, raw_n, total=_as_int(_as_dict(data.get("page")).get("total")))
 
 
-def _fetch_favorite_page(
-    http: BiliHttpClient, _wbi: WbiSigner, ref: ParsedListReference, pn: int, ps: int
-) -> _Page:
-    media_id = _require_id(ref.list_id, "收藏夹 ID")
+def _fetch_favorite_page(ctx: _PageFetchContext) -> _Page:
+    media_id = _require_id(ctx.ref.list_id, "收藏夹 ID")
     data = unwrap_api_data(
-        http.get_json(
+        ctx.http.get_json(
             FAVORITE_LIST_API,
             params={
                 "media_id": media_id,
-                "pn": pn,
-                "ps": ps,
+                "pn": ctx.pn,
+                "ps": ctx.ps,
                 "order": "mtime",
                 "type": 0,
                 "platform": "web",
             },
-            headers={"Referer": ref.canonical_url},
+            headers={"Referer": ctx.ref.canonical_url},
             timeout=DEFAULT_TIMEOUT,
         ),
         stage="获取收藏夹内容",
@@ -331,12 +334,10 @@ def _fetch_favorite_page(
     )
 
 
-def _fetch_watchlater_page(
-    http: BiliHttpClient, _wbi: WbiSigner, ref: ParsedListReference, _pn: int, _ps: int
-) -> _Page:
+def _fetch_watchlater_page(ctx: _PageFetchContext) -> _Page:
     data = unwrap_api_data(
-        http.get_json(
-            WATCHLATER_API, headers={"Referer": ref.canonical_url}, timeout=DEFAULT_TIMEOUT
+        ctx.http.get_json(
+            WATCHLATER_API, headers={"Referer": ctx.ref.canonical_url}, timeout=DEFAULT_TIMEOUT
         ),
         stage="获取稍后再看列表",
     )
@@ -358,17 +359,15 @@ def _fetch_watchlater_page(
     )
 
 
-def _fetch_space_page(
-    _http: BiliHttpClient, wbi: WbiSigner, ref: ParsedListReference, pn: int, ps: int
-) -> _Page:
-    mid = _require_id(ref.mid, "UP 主 UID")
+def _fetch_space_page(ctx: _PageFetchContext) -> _Page:
+    mid = _require_id(ctx.ref.mid, "UP 主 UID")
     data = unwrap_api_data(
-        wbi.get_signed_json(
+        ctx.wbi.get_signed_json(
             SPACE_ARCHIVES_API,
             {
                 "mid": mid,
-                "pn": pn,
-                "ps": ps,
+                "pn": ctx.pn,
+                "ps": ctx.ps,
                 "tid": 0,
                 "keyword": "",
                 "order": "pubdate",
@@ -379,7 +378,7 @@ def _fetch_space_page(
                 "index": 0,
             },
             headers={
-                "Referer": f"https://space.bilibili.com/{ref.mid}/video",
+                "Referer": f"https://space.bilibili.com/{ctx.ref.mid}/video",
                 "Origin": "https://space.bilibili.com",
             },
             timeout=DEFAULT_TIMEOUT,
@@ -561,7 +560,7 @@ class ListService:
             if pn > 1:
                 self._sleep(cancel)
             try:
-                page = source.fetch_page(http, wbi, ref, pn, ps)
+                page = source.fetch_page(_PageFetchContext(http, wbi, ref, pn, ps))
             except RateLimitedError:
                 if pn == 1:
                     raise

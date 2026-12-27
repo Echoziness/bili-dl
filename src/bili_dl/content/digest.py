@@ -323,6 +323,16 @@ def _raw_reply_count(item: dict[str, Any]) -> int:
 MAX_DIGEST_COMMENT_LIMIT = 2000
 
 
+@dataclass(frozen=True)
+class _BoundedCommentsBatch:
+    raw_items: list[dict[str, Any]]
+    pinned_ids: set[str]
+    reported_total: Optional[int]
+    status: str
+    truncated: bool
+    stopped_reason: Optional[str]
+
+
 class DigestService:
     """Orchestrate metadata, subtitles, and bounded comments into one compact digest."""
 
@@ -434,7 +444,7 @@ class DigestService:
         *,
         cancel: Optional[CancelToken],
         add_warning: Callable[[str, str], None],
-    ) -> tuple[list[dict[str, Any]], set[str], Optional[int], str, bool, Optional[str]]:
+    ) -> _BoundedCommentsBatch:
         raw_items: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
         pinned_ids: set[str] = set()
@@ -493,7 +503,14 @@ class DigestService:
             stopped_reason = "error"
             add_warning("comment_partial", f"评论拉取中断，已保留已获取内容：{exc.message}")
 
-        return raw_items, pinned_ids, reported_total, status, truncated, stopped_reason
+        return _BoundedCommentsBatch(
+            raw_items=raw_items,
+            pinned_ids=pinned_ids,
+            reported_total=reported_total,
+            status=status,
+            truncated=truncated,
+            stopped_reason=stopped_reason,
+        )
 
     def _fetch_root_replies_bounded(
         self,
@@ -623,33 +640,34 @@ class DigestService:
         )
 
         client = CommentClient(http, signer, fields=CommentFields.LEAN, cancel=cancel)
-        raw_items, pinned_ids, reported_total, status, truncated, stopped_reason = (
-            self._fetch_bounded_main_comments(
-                client,
-                meta.aid,
-                request,
-                max_comments,
-                cancel=cancel,
-                add_warning=add_warning,
-            )
+        batch = self._fetch_bounded_main_comments(
+            client,
+            meta.aid,
+            request,
+            max_comments,
+            cancel=cancel,
+            add_warning=add_warning,
         )
+        status = batch.status
+        truncated = batch.truncated
+        stopped_reason = batch.stopped_reason
         compact_items = [
             _compact_comment(
                 item,
                 owner_mid=meta.owner_mid,
-                pinned=item["rpid_str"] in pinned_ids,
+                pinned=item["rpid_str"] in batch.pinned_ids,
                 include_reply_count=True,
             )
-            for item in raw_items
+            for item in batch.raw_items
         ]
 
-        if status == "ok" and preset.reply_top > 0 and preset.reply_limit > 0 and raw_items:
+        if status == "ok" and preset.reply_top > 0 and preset.reply_limit > 0 and batch.raw_items:
             rate_limited = self._expand_top_replies(
                 client,
                 meta,
-                raw_items,
+                batch.raw_items,
                 compact_items,
-                pinned_ids,
+                batch.pinned_ids,
                 reply_top=preset.reply_top,
                 reply_limit=preset.reply_limit,
                 task_id=task_id,
@@ -670,37 +688,26 @@ class DigestService:
             "truncated": truncated,
             "items": compact_items,
         }
-        if reported_total is not None:
-            section["reported_total"] = reported_total
+        if batch.reported_total is not None:
+            section["reported_total"] = batch.reported_total
         if stopped_reason is not None:
             section["stopped_reason"] = stopped_reason
         return section
 
-    def build(
+    def _build_from_meta(
         self,
         http: BiliHttpClient,
         signer: WbiSigner,
-        target: str,
+        meta: VideoMeta,
         request: DigestRequest,
         *,
+        task_id: str,
         on_event: Optional[EventSink] = None,
         cancel: Optional[CancelToken] = None,
-        _resolved_meta: Optional[VideoMeta] = None,
-        _task_id: Optional[str] = None,
     ) -> VideoDigest:
-        """Assemble the structured digest in memory without writing to disk."""
-        self._validate_request(request)
-        task_id = _task_id or uuid.uuid4().hex[:8]
         warnings = WarningCollector(task_id, on_event)
-
         if cancel is not None:
             cancel.raise_if_cancelled()
-
-        if _resolved_meta is None:
-            emit_event(on_event, StageEvent(task_id=task_id, stage="resolving", detail=target))
-            meta = resolve_video_meta(http, target, parts=request.parts)
-        else:
-            meta = _resolved_meta
 
         subtitles = self._collect_subtitles(
             http,
@@ -731,6 +738,33 @@ class DigestService:
             "comments": comments,
         }
         return VideoDigest(payload=payload, warnings=warnings.as_tuple())
+
+    def build(
+        self,
+        http: BiliHttpClient,
+        signer: WbiSigner,
+        target: str,
+        request: DigestRequest,
+        *,
+        on_event: Optional[EventSink] = None,
+        cancel: Optional[CancelToken] = None,
+    ) -> VideoDigest:
+        """Assemble the structured digest in memory without writing to disk."""
+        self._validate_request(request)
+        task_id = uuid.uuid4().hex[:8]
+        if cancel is not None:
+            cancel.raise_if_cancelled()
+        emit_event(on_event, StageEvent(task_id=task_id, stage="resolving", detail=target))
+        meta = resolve_video_meta(http, target, parts=request.parts)
+        return self._build_from_meta(
+            http,
+            signer,
+            meta,
+            request,
+            task_id=task_id,
+            on_event=on_event,
+            cancel=cancel,
+        )
 
     def _resolve_dest(
         self,
@@ -894,15 +928,14 @@ class DigestService:
                 emit_event(on_event, ArtifactEvent(task_id=task_id, artifact=art))
                 return TaskResult(target=target, status=TaskStatus.SKIPPED, artifacts=(art,))
 
-            digest = self.build(
+            digest = self._build_from_meta(
                 http,
                 signer,
-                target,
+                meta,
                 request,
+                task_id=task_id,
                 on_event=on_event,
                 cancel=cancel,
-                _resolved_meta=meta,
-                _task_id=task_id,
             )
             return self.publish(
                 digest,
