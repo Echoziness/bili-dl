@@ -83,7 +83,7 @@ bili-dl comments BV1ra411d7xU --with-replies      # Export main comments and nes
 `bili-dl` puts the exact same capabilities in the hands of **everyday users**, **AI agents / automation scripts**, and **Python developers**:
 
 ### For Humans: Clean, Visual, Ready to Play
-- **Local Web UI (`bili-dl web`)**: Open straight in your browser — paste a link to auto-detect HD cover art, multi-part videos, and subtitle availability, then grab **Video / Audio / Text & AI Digest** in one click, with crisp vector QR login, collection/favorite batch extraction, automatic light/dark themes, and password-protected LAN access for phones.
+- **Local Web UI (`bili-dl web`)**: Open straight in your browser — paste a link to auto-detect HD cover art, multi-part videos, and subtitle availability, then grab **Video / Audio / Text & AI Digest** in one click, with a built-in FIFO task queue drawer (non-blocking previews while downloads run), crisp vector QR login, collection/favorite batch extraction, automatic light/dark themes, and password-protected LAN access for phones.
 - **Full-Screen Terminal UI (`bili-dl`)**: Focuses the input immediately on launch and auto-routes video or list URLs; three horizontal **Video · Audio · Text** rows with single-key actions (`v` video, `a` audio, `d` AI digest), on-demand modals (`Ctrl+B` batch & lists, `Ctrl+A` account & QR, `Ctrl+S` preferences), and 4 themes (Dark, Gray, Light, Transparent).
 - **Reliable & Organized Out of the Box**: Automatically prefers stable CDN nodes with resumable downloads; downloaded MP4 and M4A files keep original streams without re-encoding and embed title, creator, description, and **HD cover art** (`--no-metadata` to opt out).
 - **Safe by Default**: QR sessions renew automatically without reading browser cookies, are stored securely per OS user (encrypted at rest on Windows, `0600` on POSIX), and revoke remotely on logout; existing files are skipped by default so nothing is overwritten by accident.
@@ -206,7 +206,7 @@ Global options (`--config`, `--session-dir`, `--proxy`, `--no-color`, `-q/--quie
 
 ## Documentation & License
 
-- [Usage Guide (ZH)](https://github.com/Echoziness/bili-dl/blob/main/docs/usage.md) · [Upgrading from 0.5.x](https://github.com/Echoziness/bili-dl/blob/main/docs/usage.md#从-05x-升级到-10) · [Changelog](https://github.com/Echoziness/bili-dl/blob/main/CHANGELOG.md) · [Issues](https://github.com/Echoziness/bili-dl/issues)
+- [Usage Guide (ZH)](https://github.com/Echoziness/bili-dl/blob/main/docs/usage.md) · [Security Policy](https://github.com/Echoziness/bili-dl/blob/main/SECURITY.md) · [Changelog](https://github.com/Echoziness/bili-dl/blob/main/CHANGELOG.md) · [Issues](https://github.com/Echoziness/bili-dl/issues)
 - [Development Guide (ZH)](https://github.com/Echoziness/bili-dl/blob/main/docs/development.md) · [Troubleshooting (ZH)](https://github.com/Echoziness/bili-dl/blob/main/docs/troubleshooting.md) · [Third-Party Notices](https://github.com/Echoziness/bili-dl/blob/main/docs/third-party.md)
 
 Released under the [MIT License](https://github.com/Echoziness/bili-dl/blob/main/LICENSE). Intended strictly for personal study, offline archiving, and AI text summarization of regular user-submitted videos (BV/AV); please respect creator copyrights and platform terms of service, and do not use this tool for commercial redistribution or copyrighted OGV/paid content.

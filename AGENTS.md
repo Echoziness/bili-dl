@@ -15,11 +15,11 @@
 - **根因优先与演进复利**：修 Bug 或重构前先追问「为什么当前设计会允许这个问题存在」，优先修复根因模型与抽象边界，拒绝用局部兜底、兼容壳或把运行期诊断塞进外部导出 Schema 来打补丁；每次改动都须让后续扩展（新内容域、新前端）复用同一模式、零特例，而不是累加分散复杂度。
 - **零历史包袱原则**：不为不存在的旧调用方保留双轨过渡层或平行旧入口；当旧接口破坏对称性与类型安全时，优先对齐业界最佳实践一次性收口，保持整套 SDK 像一个模子刻出来的一样一致。
 - **领域模型与导出 Schema 分离**：内存领域值对象（`VideoMeta`/`VideoInspection`/`VideoDigest`/`VideoList`，全部 `frozen=True`）与外部导出格式（Markdown/JSON Schema）职责严格分离，运行期非致命诊断统一走 `.warnings: tuple[WarningInfo, ...]`、`TaskResult.warnings` 与 `EventSink`，绝不污染导出 Schema。
-- **Core 唯一事实源**：跨前端（CLI/TUI/Web/桌面壳）共享的输入校验、输入分类（`targets.classify_input` / Web `POST /api/classify`）、短链判定、请求装配（`core/requests.py::RequestDefaults`）、状态归约、序列化、默认上限与请求派发一律下沉 Core SDK，禁止前端各自复制判断、手写正则或直接构造 `*Request(`；跨领域横切原语（如 `core/http.py::unwrap_api_data`/`host_matches_domain`/`is_bili_domain`、`core/wbi.py::WbiSigner.get_signed_json`、`core/fs.py::atomic_publish(cancel=...)`）一律直接复用，禁止在领域层或前端复制平行 helper。
+- **Core 唯一事实源**：跨前端（CLI/TUI/Web/桌面壳）共享的输入校验、输入解析与分类（`targets.parse_user_input` / Web `POST /api/classify`）、短链判定、请求装配（`core/requests.py::RequestDefaults`）、状态归约、序列化、默认上限与请求派发一律下沉 Core SDK，禁止前端各自复制判断、手写正则或直接构造 `*Request(`；跨领域横切原语（如 `core/http.py::unwrap_api_data`/`host_matches_domain`/`is_bili_domain`、`core/wbi.py::WbiSigner.get_signed_json`、`core/events.py::WarningCollector`/`sleep_or_cancel`/`STAGE_LABELS`、`core/fs.py::staging_dir(on_warning=...)`/`atomic_publish(cancel=...)`）一律直接复用，禁止在领域层或前端复制平行 helper。
 - **顺应框架原生机制**：Starlette 使用原生 `exception_handlers` 与纯 ASGI 中间件（禁止 `BaseHTTPMiddleware`）；Textual 配色走 `Theme.variables`，样式做精确覆写（禁止 `*` 通配符覆写 `scrollbar-size`，且 Textual 的单边 `margin-*` 会重置四边，组合类必须用原子 `margin`）；Windows 便携包与 WebView2/.NET 依赖走微软官方原生配置（`bili-dl.exe.config`），不以未文档化环境变量或外围补丁掩盖根因。
 - **扁平、清晰、可审计**：拒绝巨型嵌套闭包工厂、用自然语言/异常文案做分支判断、以及运行时 `assert` 替代类型安全构造；错误与限流状态一律用结构化字段/错误码表达。
 - **克制膨胀、即刻清理与提交前自审**：不造平行轮子，改动落地时同步删除被替代的旧代码、僵尸参数与冗余辅助函数；每批改动跑绿测试后须自查 `git diff`，清理补丁式标志位与重复代码，让后续迭代更轻松而非更沉重。
-- **自动化门禁强制生效**：`pyproject.toml` 启用 Ruff `C901`（`max-complexity = 18`），`tests/test_architecture_guard.py` 强制校验分层依赖、前端禁直连底层 `*Service`、顶层 `bili_dl.__all__` 禁泄露 `*Service`、`BiliClient` 公开方法禁返裸 `dict`、公开领域值对象必须 `frozen=True` 且两段式构建产物与 `TaskResult` 统一暴露 `warnings`、前端禁直接构造 `*Request(`（统一经 `RequestDefaults`）、前端禁自造 `TaskBusyError` 单槽调度（统一消费 Core `TaskQueue`）、`src/` 禁运行时 `assert`、单函数嵌套定义上限（`<= 4`）、前端禁写 `"b23.tv"` 字符串比较、`web/` 禁 `BaseHTTPMiddleware`、`tui/styles.tcss` 禁 `*` 覆写 `scrollbar-size`、`media/` 禁 Hook `yt_dlp` 内部提取器、`src/` 禁异常文本 `in str(exc)` 分支、以及 WBI 接口统一走 `get_signed_json()`。
+- **自动化门禁强制生效**：`pyproject.toml` 启用 Ruff `C901`（`max-complexity = 18`），`tests/test_architecture_guard.py`（26 项守卫）强制校验分层依赖、前端禁直连底层 `*Service`、顶层 `bili_dl.__all__` 禁泄露 `*Service`、公开 SDK 契约与 `StrEnum` 快照、`BiliClient` 公开方法禁返裸 `dict`、公开领域值对象必须 `frozen=True` 且两段式构建产物与 `TaskResult` 统一暴露 `warnings`、前端禁直接构造 `*Request(`（统一经 `RequestDefaults`）、前端禁自造 `TaskBusyError` 单槽调度（统一消费 Core `TaskQueue`）、`src/` 禁运行时 `assert` 与 `# noqa: C901` 豁免、所有 `staging_dir()` / `atomic_publish()` 必须透传 `on_warning=` / `cancel=`、所有 `StageEvent` 字面量必须注册于 `STAGE_LABELS`、单函数嵌套定义上限（`<= 4`）、前端禁写 `"b23.tv"` 字符串比较、`web/` 禁 `BaseHTTPMiddleware`、`tui/styles.tcss` 禁 `*` 覆写 `scrollbar-size`、`media/` 禁 Hook `yt_dlp` 内部提取器、`src/` 禁异常文本 `in str(exc)` 分支、以及 WBI 接口统一走 `get_signed_json()`。
 
 ## 架构与关键行为
 
@@ -33,7 +33,7 @@
 
 ### 媒体与文件
 
-- 普通 UGC 音视频下载走原生直线主链路：`media/playurl.py`（WBI 签名 `/x/player/wbi/playurl` + 画质/编码选流 + `media/cdn.py::rank_stream_urls()` 官方候选流排序）→ `media/stream.py`（无 Cookie `http.public()` 流式下载、单流级节点故障转移与 `Range` 断点续传）→ `media/ffmpeg.py::mux_dash_streams()` 单遍无损封装（视+音+封面+元数据一次落盘，FLAC 源头 `-use_editlist 0`；`mode=ALL` 直接复用 staging 原始音频流封装 `.m4a`）。`media/ytdlp_adapter.py` 严禁 Hook `yt-dlp` 内部提取器，仅作为 `--format` 自定义选择器、本地测试直链及非标准 DASH 流告警回退的纯公开 API 兼容层（登录凭证纯内存桥接 `ydl.cookiejar`，磁盘不写 Netscape 文件）；项目仅支持普通投稿视频（BV/AV），明确不支持番剧/影视（OGV）与付费课程。
+- 普通 UGC 音视频下载走原生直线主链路：`media/playurl.py`（WBI 签名 `/x/player/wbi/playurl` + 画质/编码选流 + `media/cdn.py::rank_stream_urls()` 官方候选流排序）→ `media/stream.py`（无 Cookie `http.public()` 流式下载、单流级节点故障转移与 `Range` 断点续传）→ `media/postprocess.py` + `media/ffmpeg.py::mux_dash_streams()` 单遍无损封装与封面惰性缓存（20 MiB 流式截断，视+音+封面+元数据一次落盘，FLAC 源头 `-use_editlist 0`；`mode=ALL` 直接复用 staging 原始音频流封装 `.m4a`）。`media/ytdlp_adapter.py` 严禁 Hook `yt-dlp` 内部提取器，仅作为 `--format` 自定义选择器、本地测试直链及非标准 DASH 流告警回退的纯公开 API 兼容层（登录凭证纯内存桥接 `ydl.cookiejar`，磁盘不写 Netscape 文件）；项目仅支持普通投稿视频（BV/AV），明确不支持番剧/影视（OGV）与付费课程。
 - 所有写入（媒体、字幕、评论）先落同卷隔离 `staging_dir`，全部校验完成后经 `atomic_publish` 原子替换；默认冲突策略为 `skip`（支持 `overwrite`/`rename`），后处理失败返回 `TaskStatus.PARTIAL` 而非 `SUCCEEDED`。
 - FFmpeg 由 `media/ffmpeg.py::find_ffmpeg()` 惰性解析：`IMAGEIO_FFMPEG_EXE`（须通过 `-version` 校验）优先，其次冻结便携包 `_internal/bin/ffmpeg.exe`、imageio-ffmpeg 包内/Conda/PATH，并在无内置二进制平台（如 Termux / Alpine）自动回退 `shutil.which("ffmpeg")`；同一路径同时传给 `yt-dlp` 的 `ffmpeg_location` 和项目音频处理。捕获 FFmpeg 诊断固定 UTF-8 + `errors="replace"`，Windows 统一传 `CREATE_NO_WINDOW`、`stdin=DEVNULL` 与 `-nostdin`。
 - 音频提取（`extract_audio_single_pass`）与音频修复（`repair_audio_container`）均显式 `-f mp4 -movflags +faststart`，避免 `.m4a` 选中不支持 FLAC/E-AC-3 的 iPod 封装器；`media/isobmff.py` 通过有边界 ISO BMFF box 解析仅对 `fLaC` 设 `-use_editlist 0`，保留 AAC 编码延迟处理。
@@ -66,7 +66,7 @@ uv run pytest
 - 依赖变更同步 `pyproject.toml` 与 `uv.lock`；开发依赖放 dev 组。
 - `tests/conftest.py` 自动隔离 `APPDATA` / `XDG_*` / `platformdirs` 与代理环境变量，确保单测绝不读取宿主真实配置。
 - 协议测试优先使用 `httpx.MockTransport` 注入；真实媒体集成测试通过 `uv run pytest -m media` 验证真实进程内 `yt-dlp` 与内置 FFmpeg。对外 README 示例与日常实测统一使用 `https://www.bilibili.com/video/BV1ra411d7xU/`。
-- CI 覆盖率统计命令为 `uv run coverage run -m pytest -q`、`uv run coverage report --include="src/bili_dl/*" --fail-under=70`。
+- CI 门禁包含 `uv lock --check` 与覆盖率检查 `uv run coverage run -m pytest -q`、`uv run coverage report --include="src/bili_dl/*" --fail-under=80`；发版前可在本地运行 `uv run python scripts/live_smoke.py` 对 `BV1ra411d7xU` 做只读真网协议冒烟。
 - Python 文件遵循 `.gitattributes` 的 LF 约定。临时脚本放 `tmp/`，实测报告放 `output/`，二者均不入发布包。
 
 ## 发布流程

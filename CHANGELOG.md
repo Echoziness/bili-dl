@@ -19,9 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Replaced duplicated `add_warning` closures and cancel-aware sleep helpers across domain services with shared `WarningCollector` and `sleep_or_cancel()` in `core/events.py`; replaced manual domain suffix checks in `content/subtitles.py` and `targets/resolver.py` with `core/http.py::host_matches_domain`.
   - Fixed `cli/presenter.py::exit_code_for_result()` so batch failures map all structured error codes (including `EXIT_CONFIG`) identically to single-target runs.
   - Replaced the 6-tuple return and private pass-through parameters on `DigestService.build()`, bundled `ListService` page-fetcher arguments into `_PageFetchContext` and `media/stream.py` transfer arguments into `_StreamTarget`, and removed dead render-time `store.hasSubtitles` mutation in the Web UI.
-- **Maintenance hardening, live protocol probe & community baseline** (`packaging/build_windows.py`, `.github/`, `SECURITY.md`, `pyproject.toml`):
+- **Maintenance hardening, local protocol probe & community baseline** (`packaging/build_windows.py`, `scripts/live_smoke.py`, `.github/`, `SECURITY.md`, `pyproject.toml`):
   - Mirrored the pinned LGPL FFmpeg 8.1 Windows archive under a long-term `deps-ffmpeg-8.1` release and updated `packaging/build_windows.py` to pull from the mirror first with upstream BtbN fallback under strict SHA-256 verification.
-  - Added a weekly read-only live Bilibili protocol smoke workflow (`.github/workflows/live-smoke.yml`), enforced `uv lock --check` and `--fail-under=80` coverage floor in `.github/workflows/ci.yml`, added GitHub Issue/PR templates, Dependabot config, and `SECURITY.md`, and graduated the PyPI classifier to `Development Status :: 5 - Production/Stable`.
+  - Added a local read-only Bilibili protocol smoke script (`scripts/live_smoke.py`), enforced `uv lock --check` and `--fail-under=80` coverage floor in `.github/workflows/ci.yml`, added GitHub Issue/PR templates, Dependabot config, and `SECURITY.md`, refreshed documentation to match the v1.5 architecture, and graduated the PyPI classifier to `Development Status :: 5 - Production/Stable`.
 
 ## [1.5.5] - 2026-12-27
 

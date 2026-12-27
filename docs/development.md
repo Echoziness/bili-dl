@@ -13,13 +13,13 @@
 
 代码质量与架构边界由两套自动化门禁强制守卫：
 
-- `pyproject.toml` 启用 Ruff `C901`（`max-complexity = 18`），限制单函数圈复杂度膨胀。
-- `tests/test_architecture_guard.py` 通过 14 项 AST / 静态守卫强制校验：
-  - `core/`、`auth/`、`targets/`、`media/`、`content/`、`client.py`、`__init__.py` 严禁导入 `click`、`rich`、`textual`、`prompt_toolkit`、`questionary`、`qrcode`、`starlette`、`uvicorn`、`bili_dl.cli`、`bili_dl.tui`、`bili_dl.web`。
+- `pyproject.toml` 启用 Ruff `C901`（`max-complexity = 18`），生产代码保持零 `# noqa: C901` 豁免。
+- `tests/test_architecture_guard.py` 通过 26 项 AST / 静态 / 契约守卫强制校验：
+  - `core/`、`auth/`、`targets/`、`media/`、`content/`、`client.py`、`__init__.py` 严禁导入 `click`、`rich`、`textual`、`prompt_toolkit`、`questionary`、`qrcode`、`starlette`、`uvicorn`、`webview`、`bili_dl.cli`、`bili_dl.tui`、`bili_dl.web`。
   - `yt_dlp` 与 `imageio_ffmpeg` 仅允许在 `media/` 中惰性导入，保证纯字幕/评论/认证/摘要 SDK 调用无媒体启动开销。
   - `tui/`、`web/` 严禁导入 `cli/` 或彼此内部模块；`cli/` 仅在入口惰性导入 `tui/` 与 `web/`；`core/` 严禁反向依赖上层领域包。
-  - 前端严禁直连底层 `*Service` 或手写 `"b23.tv"` 字符串判断，跨前端共享校验与派发统一收敛在 Core/SDK。
-  - 单函数直接嵌套定义不超过 4 个；`web/` 严禁使用 `BaseHTTPMiddleware`（改用纯 ASGI 中间件 + Starlette 原生 `exception_handlers`）；`tui/styles.tcss` 严禁通过 `*` 通配符覆写 `scrollbar-size`；`media/` 严禁导入 `yt_dlp.extractor` 或 Hook `add_info_extractor`。
+  - 前端严禁直连底层 `*Service`、直接构造 `*Request(`、自造 `TaskBusyError` 单槽调度或手写 `"b23.tv"` 字符串判断，跨前端共享校验、请求装配与调度统一收敛在 Core/SDK。
+  - 公开 SDK 契约快照（`bili_dl.__all__`、`BiliClient` 签名与公共 `StrEnum` 成员）、公开领域值对象 `frozen=True` 且暴露 `warnings`、生产代码禁运行时 `assert` 与异常文本分支、所有 `staging_dir()` / `atomic_publish()` 必须透传 `on_warning=` / `cancel=`、所有 `StageEvent` 字面量必须在 `STAGE_LABELS` 中注册、单函数嵌套定义上限 `<= 4`、`web/` 禁 `BaseHTTPMiddleware`、`tui/styles.tcss` 禁 `*` 覆写 `scrollbar-size`、`media/` 禁 Hook `yt_dlp` 内部提取器、以及 WBI 接口统一走 `get_signed_json()`。
 
 ## 执行模型、任务队列与事件契约
 
@@ -46,7 +46,7 @@ Core 全部为同步阻塞接口且无全局可变状态，通过 `CancelToken`�
 - **原生 UGC DASH 直线主链路**：
   - `media/playurl.py` 通过 `WbiSigner` 请求 `/x/player/wbi/playurl`，依据 `QualityPreference`、`VideoCodecPreference`、`AudioCodecPreference` 选出目标 DASH 视频流与音频流（支持普通音轨、Hi-Res FLAC 与杜比音轨），并交给纯函数策略模块 `media/cdn.py::rank_stream_urls()` 按「商业 UPOS → 其他非 PCDN → PCDN/MCDN」排序候选签名地址。
   - `media/stream.py` 经无 Cookie `http.public()` 流式拉取各候选节点，支持单流级 CDN 节点故障转移、HTTP `Range` 断点续传、协作取消与实时字节进度上报，并对诊断信息中的签名查询串脱敏。
-  - `media/ffmpeg.py::mux_dash_streams()` 将落入同卷隔离 `staging_dir` 的原始流与封面、元数据做单遍无重编码封装（FLAC 源头设 `-use_editlist 0` 避免尾包被编辑列表裁切；`mode=all` 直接复用 staging 原始音频流封装 `.m4a`），全部校验通过后由 `atomic_publish` 原子发布。
+  - `media/postprocess.py` 承载封面惰性缓存（cookie-less，流式 `max_bytes=20MiB` 截断）、FFmpeg 单遍无损封装（`media/ffmpeg.py::mux_dash_streams()`，FLAC 源头设 `-use_editlist 0`；`mode=all` 直接复用 staging 原始音频流封装 `.m4a`）与 `atomic_publish(cancel=...)` 原子发布；`media/service.py` 专注任务编排与跳过复用决策。
 - **纯公开 API 兼容层（`media/ytdlp_adapter.py`）**：
   - 严禁 Hook `yt-dlp` 内部提取器，仅用于显式 `--format` 自定义选择器、本地测试直链，以及原生 DASH 遇非标准/未知结构时的自动告警回退（发出 `native_dash_fallback` 警告）。项目仅支持普通投稿视频（BV/AV），不提供番剧/影视或付费课程下载。
 - **ISO BMFF 与 FFmpeg 工具层（`media/isobmff.py`、`media/ffmpeg.py`）**：
@@ -67,4 +67,4 @@ Core 全部为同步阻塞接口且无全局可变状态，通过 `CancelToken`�
 - `tests/conftest.py` 全局隔离宿主 `APPDATA` / `LOCALAPPDATA` / `XDG_*`（含 `XDG_STATE_HOME`）/`platformdirs` 与代理环境变量，确保单测绝不触碰宿主真实会话与配置。
 - HTTP、原生 DASH 与协议单测通过 `httpx.MockTransport` 注入确定响应，避免 monkeypatch 内部实现。
 - `tests/media/test_integration.py`（`uv run pytest -m media`）用内置 FFmpeg 生成 H.264/AAC/FLAC/ALAC/E-AC-3 样本，经本机 loopback 验证真实进程内媒体链路、单遍提取、FLAC 尾包与 AAC 延迟 PCM SHA-256、`proxy=""` 屏蔽环境代理、冲突策略、取消清理与内存 Cookie 作用域隔离。
-- 本地全量门禁与三平台 CI（`.github/workflows/ci.yml`）覆盖 `ruff check`、`ruff format --check`、`mypy --strict`、`scripts/release.py check`、`pytest`（Windows / macOS / Linux × Python 3.11 / 3.13 / 3.14）与覆盖率下限（`--fail-under=70`）。
+- 本地全量门禁与三平台 CI（`.github/workflows/ci.yml`）覆盖 `uv lock --check`、`ruff check`、`ruff format --check`、`mypy`、`scripts/release.py check`、`pytest`（Windows / macOS / Linux × Python 3.11 / 3.13 / 3.14）与覆盖率下限（`--fail-under=80`）。发版前可在本地宽带运行 `uv run python scripts/live_smoke.py` 对公开测试视频 `BV1ra411d7xU` 做只读真网协议冒烟。

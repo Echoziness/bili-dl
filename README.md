@@ -83,7 +83,7 @@ bili-dl comments BV1ra411d7xU --with-replies      # 导出主评论与完整楼�
 `bili-dl` 把同一套核心能力同时提供给**日常使用者**、**AI Agent / 自动化脚本**和 **Python 开发者**：
 
 ### 给人用：直观、省心、开箱整齐
-- **本地网页端（`bili-dl web`）**：打开浏览器即可上手，粘贴链接自动识别高清封面、分 P 与字幕状态，直接按「**视 · 音 · 文**」一键获取视频、音频、AI 摘要、字幕或评论；支持大号二维码扫码、合集/收藏夹批量提取队列、自动跟随系统亮/暗外观，也支持设置口令在局域网手机浏览器使用。
+- **本地网页端（`bili-dl web`）**：打开浏览器即可上手，粘贴链接自动识别高清封面、分 P 与字幕状态，直接按「**视 · 音 · 文**」一键获取视频、音频、AI 摘要、字幕或评论；内置 FIFO 任务队列与可展开队列抽屉（预览解析与下载排队互不阻塞），支持大号二维码扫码、合集/收藏夹批量提取、自动跟随系统亮/暗外观，也支持设置口令在局域网手机浏览器使用。
 - **全屏终端界面（`bili-dl`）**：打开即聚焦输入框，粘贴链接自动识别视频或列表；三行横向「视 · 音 · 文」动作区配单键直达（`v` 视频、`a` 音频、`d` AI 摘要），通过 `Ctrl+B / Ctrl+A / Ctrl+S` 按需呼出批量清单、全屏扫码与偏好设置，内置暗色 / 灰调 / 亮色 / 透明 4 套主题。
 - **下载稳健、落盘即整齐**：常规视频自动优选稳定线路并支持断点续传；MP4 与 M4A 默认自动写入标题、UP 主、简介与高清封面图，拖进播放器或媒体库直接整齐展示（不需要可加 `--no-metadata`）。
 - **安全省心、防误操作**：扫码后自动按需续期，不需要导出浏览器 Cookie；登录会话按系统级安全策略本机加密/隔离保存，退出登录同步吊销远端会话；默认跳过已存在文件，避免意外覆盖。
@@ -206,7 +206,7 @@ with BiliClient(credential=cred, proxy="socks5://127.0.0.1:1080") as client:
 
 ## 文档与许可
 
-- [详细使用说明](https://github.com/Echoziness/bili-dl/blob/main/docs/usage.md) · [从 0.5.x 升级到 1.0](https://github.com/Echoziness/bili-dl/blob/main/docs/usage.md#从-05x-升级到-10) · [更新记录](https://github.com/Echoziness/bili-dl/blob/main/CHANGELOG.md) · [问题反馈](https://github.com/Echoziness/bili-dl/issues)
+- [详细使用说明](https://github.com/Echoziness/bili-dl/blob/main/docs/usage.md) · [安全策略](https://github.com/Echoziness/bili-dl/blob/main/SECURITY.md) · [更新记录](https://github.com/Echoziness/bili-dl/blob/main/CHANGELOG.md) · [问题反馈](https://github.com/Echoziness/bili-dl/issues)
 - [开发说明](https://github.com/Echoziness/bili-dl/blob/main/docs/development.md) · [排障记录](https://github.com/Echoziness/bili-dl/blob/main/docs/troubleshooting.md) · [第三方组件说明](https://github.com/Echoziness/bili-dl/blob/main/docs/third-party.md)
 
 本项目基于 [MIT License](https://github.com/Echoziness/bili-dl/blob/main/LICENSE) 开源。仅面向普通用户投稿（BV/AV）的个人学习研究、离线归档与文本摘要整理；请尊重创作者著作权与平台服务条款，勿用于商业用途、未经授权的二次分发或受版权保护的番剧/付费内容。

@@ -54,7 +54,7 @@ bili-dl digest --batch playlist.txt
 Supported list URLs:
 - Collection / series: `space.bilibili.com/<uid>/channel/collectiondetail?sid=<id>`, `space.bilibili.com/<uid>/lists/<id>?type=season|series`
 - Favorite folder: `space.bilibili.com/<uid>/favlist?fid=<id>`, `bilibili.com/list/ml<id>`, or `ml<id>`
-- Watch later: `bilibili.com/watchlater`
+- Watch later: `bilibili.com/watchlater` or `bilibili.com/list/watchlater`
 - UP space: `space.bilibili.com/<uid>/video`
 
 ### Inspect metadata & parts quickly
@@ -96,3 +96,4 @@ bili-dl cover <URL_OR_BVID>      # High-res cover image
   - `3` — not logged in or session expired
   - `130` — cancelled
 - **Non-interactive safety**: Always pass an explicit subcommand or URL. Invoking bare `bili-dl` without a TTY exits with code `2`.
+- **Supported scope**: Regular user-submitted videos (`BV`/`AV`) and public lists only; bangumi/OGV and paid courses are intentionally unsupported and return a clean error.

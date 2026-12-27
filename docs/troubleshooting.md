@@ -1,6 +1,6 @@
 # 开发排障记录
 
-更新于 2026-12-26（对齐当前 v1.4+ 架构）。本文分为两部分：第一部分记录当前架构下仍需守卫的排障经验与外部边界；第二部分归档 `0.5.x` 历史故障及其在 v1 重构中的根因消除方式。未注明实测日期的案例仅保留历史背景，不视为当前环境结论。
+更新于 2026-12-27（对齐当前 v1.5+ 架构）。本文分为两部分：第一部分记录当前架构下仍需守卫的排障经验与外部边界；第二部分归档 `0.5.x` 历史故障及其在 v1 重构中的根因消除方式。未注明实测日期的案例仅保留历史背景，不视为当前环境结论。
 
 [开发说明](development.md) · [面向使用者的常见问题](usage.md#常见问题)
 
@@ -57,6 +57,11 @@
 - **处理方式**：属于正常的可靠回退行为；仅当常规 UGC 视频频繁触发该告警时，再核对 B 站 `/x/player/wbi/playurl` 返回字段变化。
 - **验证入口**：`tests/media/test_playurl_and_stream.py`。
 
+### 云机房 IP 匿名请求返回 `HTTP 412`
+
+- **范围与现象**：2026-12-27 在 GitHub Actions（Azure 机房 IP）实测无登录访问 `/x/web-interface/view` 时，B 站 WAF 直接返回 `HTTP 412` 拦截，而普通家庭宽带网络下同一只读探针全部通过。
+- **处理方式**：不在免费云 CI 跑无登录定时 B 站真网探测；真网只读协议探针统一通过本地脚本 `uv run python scripts/live_smoke.py` 在发版前执行。
+
 ### Git 状态显示修改而内容 diff 为空
 
 - **范围与现象**：v0.3.0 原 Windows 工作区；`autocrlf` 与工作区 / index 的行尾及 stat 缓存不一致。
@@ -71,9 +76,3 @@
 - **`urllib` 栈下的 `nav` HTTP 412 降级与 `correspond` gzip 未解压（v0.4.1）**：旧版手写 `urllib` 传输层缺自动解压、连接池与 SOCKS5 支持。v1.0 统一迁移至 `core/http.py::BiliHttpClient`（`httpx[socks]`），自动处理标准压缩与 HTTP 状态分类（见 `tests/core/test_http_and_wbi.py::test_http_client_requests_error_classification_and_secret_redaction`、`tests/auth/test_qr_and_renewal.py::test_auth_service_qr_login_requires_online_verification_and_preserves_old_session`）。
 - **Python 3.14 下 `argparse` 裸 `%` 触发 help 崩溃（v0.4.5）**：v1.0 CLI 迁至 Click，并继续由 `tests/cli/test_dispatch_and_exit_codes.py::test_every_cli_command_formats_help_and_version_cleanly` 与 CI Python 3.14 矩阵共同守卫。
 - **交互界面缩放错位（v0.5.0）**：旧版基于 `prompt_toolkit` 内部对象魔改全屏布局并叠加独立 `ui.py`。v1.0 删除 `ui.py` 与全屏魔改，改为独立全屏 Textual 交互工作台 `tui/`（见 `tests/tui/`）。
-
-## 网络与工具链的旧环境记录
-
-原记录中，某 WSL 开发环境曾因 SteamTools 中间人代理导致 GitHub TLS 失败，另有 SSH 22 连接受限、镜像发布延迟。这些记录未注明日期，未在当前环境复测，不能当作仓库或其他机器的默认网络状态。
-
-再次遇到问题时记录当时的代理、证书 issuer、端点、错误和工具版本；检查仓库实际 remote 与工具所在环境。不要沿用关闭 TLS 校验或添加 `trusted-host` 作为默认解决办法。项目开发工具由 `uv sync` 安装到 `.venv`，避免 `uv run` 意外找到全局旧工具。

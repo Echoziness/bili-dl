@@ -25,7 +25,7 @@ FFmpeg 二进制由 imageio-ffmpeg 的平台 wheel 提供；bili-dl 的 wheel / 
 
 ### Windows 便携桌面包（GitHub Releases）
 
-`packaging/build_windows.py` 生成的 Windows 免安装便携包（`bili-dl-v*-windows-x64.zip`）在打包阶段**显式排除 `imageio-ffmpeg`**，转而从 [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) 拉取纯 LGPL 构建（`win64-lgpl` 单文件 `ffmpeg.exe`，自动化校验不包含 `--enable-gpl` / `--enable-nonfree`），并在 `_internal/THIRD-PARTY-LICENSES/` 中附带项目 MIT 许可证、上游 LGPL 许可证原文及构建来源说明（`FFMPEG-SOURCE.txt`）。用户可随时自由替换 `_internal/bin/ffmpeg.exe`。
+`packaging/build_windows.py` 生成的 Windows 免安装便携包（`bili-dl-v*-windows-x64.zip`）在打包阶段**显式排除 `imageio-ffmpeg`**，转而拉取固定版本与 SHA-256 校验的 [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) 纯 LGPL 构建（`win64-lgpl` 单文件 `ffmpeg.exe`，默认优先从本仓库长期非 Latest 归档 Release `deps-ffmpeg-8.1` 拉取并在失败时回退上游地址，自动化校验哈希一致且不包含 `--enable-gpl` / `--enable-nonfree`），并在 `_internal/THIRD-PARTY-LICENSES/` 中附带项目 MIT 许可证、上游 LGPL 许可证原文及构建来源说明（`FFMPEG-SOURCE.txt`）。用户可随时自由替换 `_internal/bin/ffmpeg.exe`。
 
 ## 其他 Python 依赖
 
