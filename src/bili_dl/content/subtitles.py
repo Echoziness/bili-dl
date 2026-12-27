@@ -28,6 +28,7 @@ from ..core.events import (
 )
 from ..core.fs import (
     DEFAULT_MULTI_TEMPLATE,
+    DEFAULT_SINGLE_TEMPLATE,
     atomic_publish,
     atomic_write_text,
     render_output_path,
@@ -97,7 +98,7 @@ def _format_timestamp(seconds: int | float) -> str:
 
 
 def parse_subtitle_cues(body: Any) -> list[tuple[float, float, str]]:
-    """Strictly validate every subtitle cue and return ``(start, end, text)`` tuples."""
+    """Validate subtitle cues, skipping blank clearing entries, and return ``(start, end, text)``."""
     if not isinstance(body, list) or not body:
         raise ContentError(ErrorCode.SUBTITLE_ERROR, "字幕轨内容为空或格式异常")
     cues: list[tuple[float, float, str]] = []
@@ -115,11 +116,14 @@ def parse_subtitle_cues(body: Any) -> list[tuple[float, float, str]]:
             or start < 0
             or end < start
             or not isinstance(content, str)
-            or not content.strip()
         ):
             raise ContentError(ErrorCode.SUBTITLE_ERROR, f"第 {index} 条字幕的时间戳或正文异常")
         text = "\n".join(line for line in content.splitlines() if line.strip())
+        if not text:
+            continue
         cues.append((float(start), float(end), text))
+    if not cues:
+        raise ContentError(ErrorCode.SUBTITLE_ERROR, "字幕轨内容为空或格式异常")
     return cues
 
 
@@ -263,10 +267,13 @@ class SubtitleService:
                     languages=languages,
                     all_tracks=request.all_tracks,
                 )
+                default_template = (
+                    DEFAULT_MULTI_TEMPLATE if len(meta.pages) > 1 else DEFAULT_SINGLE_TEMPLATE
+                )
                 base_template = (
                     request.filename_template
                     or self.config.download.filename_template
-                    or DEFAULT_MULTI_TEMPLATE
+                    or default_template
                 )
 
                 for track in selected:

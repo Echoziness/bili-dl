@@ -330,3 +330,26 @@ def test_real_ffmpeg_cover_prepare_and_attached_pic_embedding(tmp_path: Path) ->
     assert "(attached pic)" in mux_probe
     assert "封面测试" in mux_probe
     assert isobmff.has_flac_sample_entry(muxed_flac) is True
+
+
+def test_run_ffmpeg_isolates_stdin_and_sets_no_window_on_win32(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorded: dict[str, object] = {}
+
+    def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        recorded["cmd"] = cmd
+        recorded["kwargs"] = kwargs
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(ff.subprocess, "run", fake_run)
+    monkeypatch.setattr(ff.sys, "platform", "win32")
+    monkeypatch.setattr(ff.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+
+    rc, _stderr = ff._run_ffmpeg(["ffmpeg.exe", "-y", "-i", "a.mp4", "b.mp4"])
+    assert rc == 0
+    assert recorded["cmd"] == ["ffmpeg.exe", "-nostdin", "-y", "-i", "a.mp4", "b.mp4"]
+    kwargs = recorded["kwargs"]
+    assert isinstance(kwargs, dict)
+    assert kwargs["stdin"] == subprocess.DEVNULL
+    assert kwargs["creationflags"] == 0x08000000

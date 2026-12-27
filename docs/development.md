@@ -23,7 +23,7 @@
 
 ## 执行模型与事件契约
 
-Core 全部为同步阻塞接口且无全局可变状态，通过 `CancelToken`（`threading.Event`）支持即时协作取消，通过 `EventSink` 发出不可变事件（`StageEvent`、`ProgressEvent`、`WarningEvent`、`ArtifactEvent`），所有错误收口为 display-safe 的 `BiliError` 异常树（`ErrorCode`）。异步 TUI / Web / 未来桌面端可直接在工作线程中运行 `BiliClient` 并将回调转发回 UI 线程；`web/app.py::prepare_web_server()` 提供可复用的无 CLI 副作用服务装配入口。
+Core 全部为同步阻塞接口且无全局可变状态，通过 `CancelToken`（`threading.Event`）支持即时协作取消，通过 `EventSink` 发出不可变事件（`StageEvent`、`ProgressEvent`、`WarningEvent`、`ArtifactEvent`），所有错误收口为 display-safe 的 `BiliError` 异常树（`ErrorCode`）。异步 TUI、本地 Web 端及 Windows WebView2 桌面壳（`web/desktop.py`）均直接在工作线程中运行 `BiliClient` 并将回调转发回 UI 层；`web/app.py::prepare_web_server()` 提供可复用的无 CLI 副作用服务装配入口。
 
 ## 认证与会话事务（`auth/`）
 
@@ -49,7 +49,7 @@ Core 全部为同步阻塞接口且无全局可变状态，通过 `CancelToken`�
   - 严禁 Hook `yt-dlp` 内部提取器，仅用于番剧、显式 `--format` 自定义选择器、本地测试直链，以及原生 DASH 遇非标准/未知结构时的自动告警回退（发出 `native_dash_fallback` 警告）。
 - **ISO BMFF 与 FFmpeg 工具层（`media/isobmff.py`、`media/ffmpeg.py`）**：
   - `media/isobmff.py` 提供有边界的纯 Python ISO BMFF box 解析（不依赖 `ffprobe`），检查 `stsd` 中的 `fLaC` sample entry。
-  - `find_ffmpeg()` 优先严格验证 `IMAGEIO_FFMPEG_EXE`（`-version`，5s 超时，无效不静默回退），其次由 `imageio-ffmpeg` 解析包内/Conda/PATH，并在无预编译二进制的平台（如 Termux / Alpine）自动回退 `shutil.which("ffmpeg")`，同一路径传入 `yt-dlp` 的 `ffmpeg_location`。捕获 stderr 固定 UTF-8 + `errors="replace"`。
+  - `find_ffmpeg()` 优先严格验证 `IMAGEIO_FFMPEG_EXE`（`-version`，5s 超时，无效不静默回退），其次在冻结便携包环境下探测 `_internal/bin/ffmpeg.exe`（`sys._MEIPASS/bin/` 与同级 `bin/`），再由 `imageio-ffmpeg` 解析包内/Conda/PATH，并在无预编译二进制的平台（如 Termux / Alpine）自动回退 `shutil.which("ffmpeg")`，同一路径传入 `yt-dlp` 的 `ffmpeg_location`。Windows 下调用统一附加 `CREATE_NO_WINDOW`、`stdin=DEVNULL` 与 `-nostdin`，捕获 stderr 固定 UTF-8 + `errors="replace"`。
   - `mux_dash_streams()`、`repair_audio_container()`、单遍 `extract_audio_single_pass()`、`repair_flac_video_container()` 与 `embed_media_metadata()` 均通过临时 `-f ffmetadata` 文件 + `-c copy -movflags +faststart` 写入公开容器元数据，并支持同步内嵌 `attached_pic` 高清封面（JPEG/PNG 零重编码直通，WebP 自动转单帧 JPEG；单次任务经 cookie-less `http.public()` 惰性缓存复用，失败软降级告警，可通过 `--no-metadata` / `embed_metadata=False` 统一关闭），仅为 `fLaC` 设 `-use_editlist 0`（保留 AAC 编码延迟处理）。
   - `all` 模式搭配 `ConflictPolicy.SKIP` 时，若本地目标视频已存在且非空而音频缺失，直接复用本地视频执行单遍音频提取，不重复触发下载。
   - 后处理失败保留已落盘视频并返回 `TaskStatus.PARTIAL`（退出码 `1`），不再伪装为成功。

@@ -88,6 +88,10 @@ class QrLoginModal(ModalScreen[Optional[LoginResult]]):
     def on_mount(self) -> None:
         self._start_qr_flow()
 
+    def on_unmount(self) -> None:
+        self._done = True
+        self._cancel.cancel()
+
     def on_resize(self, _event: events.Resize) -> None:
         if self._last_url and not self._done:
             self._render_qr_for_viewport(self._last_url)

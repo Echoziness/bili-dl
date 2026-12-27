@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Web input re-resolution & partial/batch status reporting** (`web/static/app.js`, `web/runtime.py`): Fixed `submitOmni` using `&&` instead of `||` (which silently re-downloaded the previously resolved video after editing the input box), read `data.video.url` instead of the nonexistent `canonical_url`, explicitly rendered `partial` task status instead of showing "任务已完成", and surfaced the first failing item's error message on failed/partial batch runs.
+- **Windows portable FFmpeg console flash & WebView2 fallback crash** (`media/ffmpeg.py`, `web/desktop.py`): Added `CREATE_NO_WINDOW`, `stdin=DEVNULL`, and `-nostdin` to FFmpeg invocations so windowless portable builds never flash black console windows or read accidental terminal input; fixed missing-WebView2 browser fallback to catch `webview.errors.WebViewException` and bind a fresh server socket instead of reusing the closed socket.
+- **Clean shutdown on Ctrl+C, desktop window close, and TUI QR quit** (`web/app.py`, `tui/widgets/qr_modal.py`): Made `PreparedWebServer.request_shutdown()` and Uvicorn's `handle_exit` immediately call `runtime.shutdown()` (waking open SSE streams and cancelling active tasks) with `timeout_graceful_shutdown=2`; added `QrLoginModal.on_unmount` to cancel background QR polling immediately when quitting the TUI.
+- **CLI short-link shortcut & `--json` usage errors** (`cli/app.py`, `cli/presenter.py`): Switched `DefaultDownloadGroup` shortcut detection to `validate_video_target()` so `bili-dl https://b23.tv/...` routes to `download`, and made `CliPresenter.error()` emit structured NDJSON `{"event": "error", ...}` lines under `--json` instead of empty output.
+- **Single-part subtitle naming & blank subtitle cues** (`content/subtitles.py`): Aligned default single-part subtitle filenames with `DEFAULT_SINGLE_TEMPLATE` (omitting ` p1` so media players auto-load matching `.srt` files) and skipped empty/whitespace clearing cues instead of failing the whole track.
+
 ## [1.5.0] - 2026-12-26
 
 ### Added

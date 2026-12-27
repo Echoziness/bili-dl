@@ -118,6 +118,12 @@ def _find_frozen_ffmpeg() -> Optional[str]:
     return None
 
 
+def _windows_creationflags() -> int:
+    if sys.platform == "win32":
+        return int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return 0
+
+
 def find_ffmpeg() -> Optional[str]:
     """Resolve explicit ``IMAGEIO_FFMPEG_EXE``, frozen bundled binary, imageio-ffmpeg, or PATH.
 
@@ -132,8 +138,10 @@ def find_ffmpeg() -> Optional[str]:
         try:
             result = subprocess.run(
                 [executable, "-version"],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 timeout=5,
+                creationflags=_windows_creationflags(),
             )
         except (OSError, subprocess.SubprocessError):
             return None
@@ -153,14 +161,19 @@ def find_ffmpeg() -> Optional[str]:
 
 
 def _run_ffmpeg(args: list[str]) -> tuple[int, str]:
-    """Run FFmpeg with UTF-8 diagnostic decoding (safe on Windows CP936 Unicode paths)."""
+    """Run FFmpeg with UTF-8 diagnostic decoding, isolated stdin, and no console flash."""
+    cmd = list(args)
+    if cmd and "-nostdin" not in cmd:
+        cmd.insert(1, "-nostdin")
     try:
         result = subprocess.run(
-            args,
+            cmd,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
+            creationflags=_windows_creationflags(),
         )
     except OSError as exc:
         return 1, str(exc)

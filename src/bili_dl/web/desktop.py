@@ -216,7 +216,14 @@ def _write_crash_log(detail: str) -> Path:
     return log_path
 
 
-def _fallback_to_browser(prepared: PreparedWebServer) -> int:
+def _fallback_to_browser(
+    *,
+    config: AppConfig,
+    config_path: Optional[Path],
+    session_dir: Optional[Path],
+    proxy: Optional[str],
+    preferred_port: Optional[int],
+) -> int:
     """Offer opening the local Web UI in the default browser if WebView2 Runtime is missing."""
     choice = _message_box(
         _WINDOW_TITLE,
@@ -226,10 +233,38 @@ def _fallback_to_browser(prepared: PreparedWebServer) -> int:
     )
     if choice != _IDYES:
         return 1
-    webbrowser.open(prepared.launch_url)
+    try:
+        fresh = prepare_web_server(
+            config=config,
+            config_path=config_path,
+            session_dir=session_dir,
+            proxy=proxy,
+            host="127.0.0.1",
+            port=preferred_port,
+            password=None,
+        )
+    except OSError:
+        fresh = prepare_web_server(
+            config=config,
+            config_path=config_path,
+            session_dir=session_dir,
+            proxy=proxy,
+            host="127.0.0.1",
+            port=None,
+            password=None,
+        )
+    webbrowser.open(fresh.launch_url)
     with contextlib.suppress(KeyboardInterrupt):
-        prepared.serve()
+        fresh.serve()
     return 0
+
+
+def _webview_exception_types(webview_mod: Any) -> tuple[type[BaseException], ...]:
+    errors_mod = getattr(webview_mod, "errors", None)
+    exc_cls = getattr(errors_mod, "WebViewException", None)
+    if isinstance(exc_cls, type) and issubclass(exc_cls, BaseException):
+        return (exc_cls,)
+    return ()
 
 
 def _import_webview() -> Any:
@@ -313,19 +348,19 @@ def run_desktop(
     with contextlib.suppress(OSError):
         storage_dir.mkdir(parents=True, exist_ok=True)
 
+    wv_errors = _webview_exception_types(webview_mod)
     try:
         _run_webview_loop(webview_mod, prepared, bridge, storage_dir)
     except ConfigError:
-        _release_single_instance(mutex_handle)
         raise
-    except Exception as exc:
-        if "webview2" in str(exc).lower() or "edge" in str(exc).lower():
-            try:
-                return _fallback_to_browser(prepared)
-            finally:
-                _release_single_instance(mutex_handle)
-        _release_single_instance(mutex_handle)
-        raise
+    except wv_errors:
+        return _fallback_to_browser(
+            config=config,
+            config_path=config_path,
+            session_dir=session_dir,
+            proxy=proxy,
+            preferred_port=prepared.port,
+        )
     finally:
         _release_single_instance(mutex_handle)
     return 0

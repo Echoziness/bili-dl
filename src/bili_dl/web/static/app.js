@@ -14,6 +14,7 @@ const state = {
   themeChoice: "system",
   resolved: null,
   resolvedTarget: "",
+  resolvedInput: "",
   parts: new Set(),
   hasSubtitles: false,
   digestCache: null,
@@ -154,6 +155,7 @@ function setStageActive(active) {
   if (!active) {
     state.resolved = null;
     state.resolvedTarget = "";
+    state.resolvedInput = "";
     state.digestCache = null;
     $("digest-drawer").classList.add("hidden");
   }
@@ -287,6 +289,10 @@ function renderDock() {
   if (running && task.progress?.total > 0) {
     pct = Math.min(100, Math.round((task.progress.completed / task.progress.total) * 100));
     sub = `${task.progress.label || stage} · ${pct}%`;
+  } else if (!running && task.status === "partial") {
+    const reason = task.error?.message ? `：${task.error.message}` : "";
+    const saved = task.artifacts?.length ? `已保存 ${task.artifacts.length} 个文件，部分项失败` : "部分项未完成";
+    sub = `${saved}${reason}`;
   } else if (!running && task.error?.message) {
     sub = `失败：${task.error.message}`;
   } else if (!running && task.artifacts?.[0]?.path) {
@@ -378,7 +384,8 @@ async function resolveVideo(target) {
   try {
     const data = await postJson("/api/resolve", { target: clean });
     state.resolved = data;
-    state.resolvedTarget = data.video.canonical_url || clean;
+    state.resolvedTarget = data.video.url || clean;
+    state.resolvedInput = clean;
     state.parts = new Set(data.video.selected_parts || [1]);
     state.digestCache = null;
     $("digest-drawer").classList.add("hidden");
@@ -499,6 +506,8 @@ function startSse() {
         $("list-stats").textContent = `${l.title || "视频清单"} · 有效 ${l.valid_count} 条${l.invalid_count ? ` · 失效 ${l.invalid_count} 条` : ""}`;
         $("list-content").textContent = l.manifest || "";
         toast(`清单提取完成（${l.valid_count} 条有效）`);
+      } else if (t.status === "partial") {
+        toast(t.error?.message ? `部分完成：${t.error.message}` : "任务部分完成，请检查失败项", true);
       } else if (t.status === "failed") {
         toast(t.error?.message || "任务失败", true);
       } else if (t.status === "cancelled") {
@@ -587,7 +596,7 @@ function bind() {
     if (info.kind === "empty") return toast("请先粘贴视频链接或 BV 号", true);
     if (info.kind === "list") return $("smart-banner-action").click();
     if (info.kind === "batch") return $("smart-banner-action").click();
-    if (!document.body.classList.contains("has-video") && state.resolvedTarget !== info.target) {
+    if (!document.body.classList.contains("has-video") || state.resolvedInput !== info.target) {
       resolveVideo(info.target);
     } else if (state.quickMode === "digest") {
       runDigestPreview();

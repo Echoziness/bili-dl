@@ -138,3 +138,47 @@ def test_cli_json_mode_emits_valid_ndjson_per_line(
     lines = [json.loads(line) for line in res.stdout.strip().splitlines()]
     assert [line.get("event") for line in lines[:-1]] == ["stage", "progress", "artifact"]
     assert lines[-1]["status"] == "succeeded"
+
+
+def test_default_download_group_routes_b23_short_link(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str] = []
+
+    class StubClient:
+        def __init__(self, **_kw: Any) -> None:
+            pass
+
+        def __enter__(self) -> StubClient:
+            return self
+
+        def __exit__(self, *_a: Any) -> None:
+            return None
+
+        def download_media(self, target: str, *_a: Any, **_kw: Any) -> TaskResult:
+            seen.append(target)
+            return TaskResult(target=target, status=TaskStatus.SUCCEEDED)
+
+    monkeypatch.setattr("bili_dl.cli.context.BiliClient", StubClient)
+    runner = CliRunner()
+    res = runner.invoke(cli, ["https://b23.tv/abc123"])
+    assert res.exit_code == 0, res.output
+    assert seen == ["https://b23.tv/abc123"]
+
+    bad = runner.invoke(cli, ["comment"])
+    assert bad.exit_code == 2
+    assert "No such command" in bad.output
+
+
+def test_cli_json_mode_emits_structured_error_on_usage_failure() -> None:
+    runner = CliRunner()
+    res = runner.invoke(cli, ["--json", "download"])
+    assert res.exit_code == 2
+    payload = json.loads(res.stdout.strip())
+    assert payload["event"] == "error"
+    assert payload["code"] == "config_invalid"
+    assert payload["message"]
+
+    res2 = runner.invoke(cli, ["--json", "web", "--app", "--no-open"])
+    assert res2.exit_code == 2
+    payload2 = json.loads(res2.stdout.strip())
+    assert payload2["event"] == "error"
+    assert payload2["code"] == "config_invalid"

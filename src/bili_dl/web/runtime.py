@@ -244,7 +244,19 @@ class WebRuntime:
                 if isinstance(tr.get("artifacts"), list):
                     final_artifacts = tr["artifacts"]
             elif isinstance(data, dict) and isinstance(data.get("batch_result"), dict):
-                status = str(data["batch_result"].get("status", "succeeded"))
+                br = data["batch_result"]
+                status = str(br.get("status", "succeeded"))
+                if status in {"failed", "partial"} and isinstance(br.get("items"), list):
+                    first_err = next(
+                        (
+                            item.get("error")
+                            for item in br["items"]
+                            if isinstance(item, dict) and isinstance(item.get("error"), dict)
+                        ),
+                        None,
+                    )
+                    if first_err is not None:
+                        error = first_err
         except CancelledError as exc:
             status, error = "cancelled", exc.to_info().to_dict()
         except BiliError as exc:

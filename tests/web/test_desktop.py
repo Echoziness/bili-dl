@@ -192,3 +192,138 @@ def test_cli_web_app_rejects_incompatible_flags() -> None:
     ):
         result = runner.invoke(cli, ["web", "--app", *extra])
         assert result.exit_code == 2, extra
+
+
+def test_prepared_server_request_shutdown_wakes_sse_and_cancels_tasks(tmp_path: Path) -> None:
+    import asyncio
+
+    from bili_dl.web.app import prepare_web_server
+
+    prepared = prepare_web_server(
+        config=AppConfig(),
+        config_path=tmp_path / "config.toml",
+        session_dir=tmp_path,
+    )
+    try:
+
+        async def check() -> None:
+            q = prepared.app.state.runtime.bus.subscribe()
+            prepared.request_shutdown()
+            item = await asyncio.wait_for(q.get(), timeout=1.0)
+            assert item is None
+
+        asyncio.run(check())
+    finally:
+        prepared.sock.close()
+
+
+def test_desktop_webview_exception_falls_back_with_fresh_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from bili_dl.web import desktop as desktop_mod
+
+    class FakeWebViewError(Exception):
+        pass
+
+    class FakeEvents:
+        def __init__(self) -> None:
+            self.closing: list[object] = []
+            self.closed: list[object] = []
+            self.shown: list[object] = []
+
+    class _EventSlot:
+        def __iadd__(self, _fn: object) -> _EventSlot:
+            return self
+
+    class FakeWindow:
+        def __init__(self) -> None:
+            self.events = SimpleNamespace(
+                closing=_EventSlot(), closed=_EventSlot(), shown=_EventSlot()
+            )
+
+    fake_wv = SimpleNamespace(
+        errors=SimpleNamespace(WebViewException=FakeWebViewError),
+        create_window=lambda *a, **kw: FakeWindow(),
+        start=lambda **kw: (_ for _ in ()).throw(FakeWebViewError("WebView2 missing")),
+    )
+
+    served_urls: list[str] = []
+
+    def fake_browser_open(url: str) -> bool:
+        served_urls.append(url)
+        return True
+
+    original_prepare = desktop_mod.prepare_web_server
+    prepared_socks_open: list[bool] = []
+
+    def tracking_prepare(*args: object, **kwargs: object) -> object:
+        srv = original_prepare(*args, **kwargs)  # type: ignore[arg-type]
+        if kwargs.get("desktop") is None:
+            # Verify fallback creates a fresh, open socket rather than reusing the closed one.
+            prepared_socks_open.append(srv.sock.fileno() != -1)
+            monkeypatch.setattr(srv, "serve", lambda **_kw: srv.sock.close())
+        return srv
+
+    monkeypatch.setattr(desktop_mod, "_import_webview", lambda: fake_wv)
+    monkeypatch.setattr(desktop_mod, "prepare_web_server", tracking_prepare)
+    monkeypatch.setattr(desktop_mod, "_message_box", lambda *a, **kw: desktop_mod._IDYES)
+    monkeypatch.setattr(desktop_mod.webbrowser, "open", fake_browser_open)
+
+    rc = desktop_mod.run_desktop(
+        config=AppConfig(),
+        config_path=tmp_path / "config.toml",
+        session_dir=tmp_path,
+        single_instance=False,
+    )
+    assert rc == 0
+    assert prepared_socks_open == [True]
+    assert len(served_urls) == 1 and "token=" in served_urls[0]
+
+
+def test_web_runtime_extracts_first_batch_error_for_failed_and_partial() -> None:
+    import threading
+
+    from bili_dl.web.runtime import WebRuntime
+
+    class DummyClient:
+        def __enter__(self) -> DummyClient:
+            return self
+
+        def __exit__(self, *_a: object) -> None:
+            return None
+
+    rt = WebRuntime(lambda: DummyClient())  # type: ignore[arg-type, return-value]
+    done = threading.Event()
+    finished: list[dict[str, object]] = []
+
+    orig_publish = rt.bus.publish
+
+    def capture(etype: str, data: dict[str, object]) -> None:
+        if etype == "task_finished":
+            finished.append(data)
+            done.set()
+        orig_publish(etype, data)
+
+    rt.bus.publish = capture  # type: ignore[method-assign]
+
+    rt.start_task(
+        "batch",
+        "批量",
+        lambda _c, _e, _k: {
+            "batch_result": {
+                "status": "partial",
+                "items": [
+                    {"status": "succeeded", "error": None},
+                    {
+                        "status": "failed",
+                        "error": {"code": "auth_not_logged_in", "message": "请先登录"},
+                    },
+                ],
+            }
+        },
+    )
+    assert done.wait(timeout=2.0)
+    assert finished[0]["status"] == "partial"
+    assert finished[0]["error"] == {"code": "auth_not_logged_in", "message": "请先登录"}

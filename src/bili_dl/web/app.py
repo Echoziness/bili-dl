@@ -771,6 +771,18 @@ def create_app(
     return app
 
 
+class _GracefulUvicornServer(uvicorn.Server):
+    """Cancel active tasks and close SSE streams immediately on Ctrl+C / SIGTERM."""
+
+    def __init__(self, config: uvicorn.Config, on_exit: Callable[[], None]) -> None:
+        super().__init__(config)
+        self._on_exit = on_exit
+
+    def handle_exit(self, sig: int, frame: Any) -> None:
+        self._on_exit()
+        super().handle_exit(sig, frame)
+
+
 @dataclass
 class PreparedWebServer:
     """Bound socket + ASGI app + launch URLs shared by CLI ``run_web`` and desktop launchers."""
@@ -785,6 +797,8 @@ class PreparedWebServer:
     _server_ref: dict[str, uvicorn.Server]
 
     def request_shutdown(self) -> None:
+        # Wake all active SSE streams and cancel running tasks before asking Uvicorn to exit.
+        self.app.state.runtime.shutdown()
         if "srv" in self._server_ref:
             self._server_ref["srv"].should_exit = True
 
@@ -798,8 +812,15 @@ class PreparedWebServer:
         return False
 
     def serve(self, *, log_level: str = "warning") -> None:
-        uv_server = uvicorn.Server(
-            uvicorn.Config(self.app, host=self.host, port=self.port, log_level=log_level)
+        uv_server = _GracefulUvicornServer(
+            uvicorn.Config(
+                self.app,
+                host=self.host,
+                port=self.port,
+                log_level=log_level,
+                timeout_graceful_shutdown=2,
+            ),
+            on_exit=self.app.state.runtime.shutdown,
         )
         self._server_ref["srv"] = uv_server
         try:

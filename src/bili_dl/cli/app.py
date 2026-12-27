@@ -11,7 +11,7 @@ import click
 
 from .. import __version__
 from ..core.errors import BiliError, InvalidReferenceError, UnsupportedTargetError
-from ..targets import parse_reference
+from ..targets import validate_video_target
 from .commands.auth import auth_group
 from .commands.comments import comments_cmd
 from .commands.config import config_group
@@ -65,7 +65,7 @@ class DefaultDownloadGroup(click.Group):
         if token.startswith("-"):
             return True
         try:
-            parse_reference(token)
+            validate_video_target(token)
             return True
         except UnsupportedTargetError:
             return True

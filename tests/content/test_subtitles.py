@@ -38,6 +38,22 @@ def test_cues_to_srt_formats_timestamps_and_rejects_inverted_range() -> None:
         cues_to_srt([{"from": 2.0, "to": 1.0, "content": "bad"}])
 
 
+def test_cues_to_srt_skips_blank_clearing_cues_and_rejects_all_blank() -> None:
+    srt = cues_to_srt(
+        [
+            {"from": 0.0, "to": 1.0, "content": "开头"},
+            {"from": 1.0, "to": 1.5, "content": ""},
+            {"from": 1.5, "to": 2.0, "content": "   \n  "},
+            {"from": 2.0, "to": 3.0, "content": "结尾"},
+        ]
+    )
+    assert srt == (
+        "1\n00:00:00,000 --> 00:00:01,000\n开头\n\n2\n00:00:02,000 --> 00:00:03,000\n结尾\n\n"
+    )
+    with pytest.raises(ContentError):
+        cues_to_srt([{"from": 0.0, "to": 1.0, "content": "  "}])
+
+
 def test_select_tracks_default_all_and_language_matching() -> None:
     tracks = (
         SubtitleTrack("ai-zh", "中文（自动）", "https://aisubtitle.hdslb.com/1.json", is_ai=True),
@@ -130,6 +146,8 @@ def test_subtitle_service_uses_wbi_signing_drops_cdn_cookies_and_writes_bom_crlf
 
     assert res.status == TaskStatus.SUCCEEDED
     assert len(res.artifacts) == 2
+    assert res.artifacts[0].path.name == f"字幕演示 [{BV}].ai-zh.srt"
+    assert " p1" not in res.artifacts[0].path.name
     assert "w_rid" in player_params[0] and "wts" in player_params[0]
     assert cdn_cookies == ["", ""]
     raw_bytes = res.artifacts[0].path.read_bytes()
@@ -147,3 +165,66 @@ def test_subtitle_service_uses_wbi_signing_drops_cdn_cookies_and_writes_bom_crlf
         )
     assert res2.status == TaskStatus.SKIPPED
     assert cdn_cookies == []
+
+
+def test_subtitle_service_includes_part_suffix_for_multi_part_video(tmp_path: Path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/x/web-interface/nav":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "wbi_img": {
+                            "img_url": f"https://i0.hdslb.com/bfs/wbi/{IMG_KEY}.png",
+                            "sub_url": f"https://i0.hdslb.com/bfs/wbi/{SUB_KEY}.png",
+                        }
+                    },
+                },
+            )
+        if request.url.path == "/x/web-interface/view":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "aid": 12345,
+                        "bvid": BV,
+                        "title": "多P演示",
+                        "owner": {"name": "作者"},
+                        "pages": [
+                            {"page": 1, "cid": 111, "part": "上"},
+                            {"page": 2, "cid": 222, "part": "下"},
+                        ],
+                    },
+                },
+            )
+        if request.url.path == "/x/player/wbi/v2":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "subtitle": {
+                            "subtitles": [
+                                {
+                                    "lan": "ai-zh",
+                                    "lan_doc": "中文",
+                                    "subtitle_url": "https://aisubtitle.hdslb.com/zh.json",
+                                }
+                            ]
+                        }
+                    },
+                },
+            )
+        if request.url.host == "aisubtitle.hdslb.com":
+            return httpx.Response(200, json={"body": [{"from": 0.0, "to": 1.0, "content": "hi"}]})
+        return httpx.Response(404)
+
+    svc = SubtitleService(AppConfig())
+    with BiliHttpClient(transport=httpx.MockTransport(handler)) as http:
+        res = svc.download(
+            http, WbiSigner(http), BV, SubtitleRequest(output_dir=tmp_path, parts="2")
+        )
+    assert res.status == TaskStatus.SUCCEEDED
+    assert res.artifacts[0].path.name == f"多P演示 [{BV}] p2.ai-zh.srt"

@@ -186,9 +186,11 @@ class CliPresenter:
         if not self.json_mode:
             self.console.print(Text(message, style="yellow"))
 
-    def error(self, message: str) -> None:
-        if not self.json_mode:
-            self.console.print(Text(message, style="red"))
+    def error(self, message: str, *, code: str = "config_invalid") -> None:
+        if self.json_mode:
+            self.emit_json({"event": "error", "code": code, "message": message})
+            return
+        self.console.print(Text(message, style="red"))
 
     @contextlib.contextmanager
     def progress_scope(self) -> Iterator[None]:

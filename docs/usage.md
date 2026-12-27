@@ -9,9 +9,12 @@
 需要 Python 3.11+，推荐使用 `uv tool` 或 `pipx`：
 
 ```bash
-uv tool install bili-dl       # 或 pipx install bili-dl
-uv tool upgrade bili-dl       # 或 pipx upgrade bili-dl
+uv tool install bili-dl             # 或 pipx install bili-dl
+uv tool install "bili-dl[desktop]"  # 可选：增加本地独立桌面窗口模式（Windows WebView2）
+uv tool upgrade bili-dl             # 或 pipx upgrade bili-dl
 ```
+
+Windows 非技术用户也可直接前往 GitHub Releases 下载免安装便携包 `bili-dl-v*-windows-x64.zip`，右键「全部解压缩」后双击 `bili-dl.exe` 即可运行（内置纯 LGPL FFmpeg，无需安装 Python）。
 
 `yt-dlp` 与平台内置 FFmpeg（经 `imageio-ffmpeg`）随依赖自动安装；Windows 原生 ARM64、Alpine/musl、Android Termux 等未提供内置二进制的平台会自动回退查找系统 `PATH` 中的 `ffmpeg`，也可通过 `IMAGEIO_FFMPEG_EXE` 指定可执行文件路径。
 
@@ -99,13 +102,14 @@ bili-dl digest --batch urls.txt
 
 ```bash
 bili-dl web                                                # 默认仅监听本机 127.0.0.1 随机空闲端口
+bili-dl web --app                                          # 以独立桌面窗口运行（需安装 [desktop] 可选依赖）
 bili-dl web --port 8765 --no-open                          # 指定端口且不自动弹出浏览器
 bili-dl web --host 0.0.0.0 --password "your-pass"          # 局域网手机访问（必须设置访问口令）
 ```
 
 - **贴链接即识别，主线直达视 · 音 · 文**：首屏聚焦单一输入框，粘贴单视频自动展现高清封面、分 P 芯片与字幕状态，直接点击「下载视频 MP4」「提取音频 M4A」「生成 AI 摘要 / 下载字幕 / 导出评论」；粘贴合集、收藏夹、UP 主链接或多行 BV 号时自动提示进入「批量与清单」浮层。
 - **AI 摘要即读即复制**：摘要直接在当前页展开，支持实时切换评论采样深度（不含/精简/标准/深度）与格式（Markdown / JSON），一键复制给 AI 或复用内存结果直接落盘（不重复抓取 B 站）。
-- **大号矢量扫码与渐进浮层**：右上角分别收纳「批量与清单」、大号 SVG 二维码登录与 `⚙` 偏好面板（画质、冲突策略、目录、浅色/深色/跟随系统三态外观、环境信息与退出服务）。
+- **大号矢量扫码、偏好持久化与渐进浮层**：右上角分别收纳「批量与清单」、大号 SVG 二维码登录与 `⚙` 偏好面板（本机模式下修改画质、冲突策略与保存目录会自动持久化到 `config.toml`；桌面壳模式额外提供原生目录「浏览…」与「打开文件夹」高亮定位）。
 - **严格安全边界**：本机模式使用进程级随机启动令牌换取 `HttpOnly; SameSite=Strict` 会话并立即从地址栏清除令牌，且强制校验 Host（防 DNS Rebinding）与同源 CSRF；局域网模式强制要求 `--password` 或环境变量 `BILI_DL_WEB_PASSWORD`，自动锁定默认输出目录防路径穿越，并禁用远程关服（局域网默认明文 HTTP，仅建议在可信内网使用）。
 
 ## 全屏交互界面
@@ -185,7 +189,7 @@ with BiliClient(credential=Credential(sessdata="...", bili_jct="...")) as client
 
 ### Windows 受控文件夹访问（CFA）拦截 FFmpeg
 
-开启 Windows Defender「受控文件夹访问」时，未获放行的 FFmpeg 可能无法写入视频或音乐库，表现为 `No such file or directory` 或 `Bad file descriptor`。请在 **Windows 安全中心 → 勒索软件防护 → 受控文件夹访问 → 允许应用** 中放行 `imageio-ffmpeg` 安装目录内的 FFmpeg 程序（或外部指定的 FFmpeg）。
+开启 Windows Defender「受控文件夹访问」时，未获放行的 FFmpeg 可能无法写入视频或音乐库，表现为 `No such file or directory` 或 `Bad file descriptor`。请在 **Windows 安全中心 → 勒索软件防护 → 受控文件夹访问 → 允许应用** 中放行对应的 FFmpeg 程序：Python/CLI 安装位于 `imageio-ffmpeg` 安装目录内，Windows 便携包位于解压目录下的 `_internal\bin\ffmpeg.exe`（或外部 `IMAGEIO_FFMPEG_EXE` 指定的路径）。
 
 ### Hi-Res / 杜比与音频编码
 

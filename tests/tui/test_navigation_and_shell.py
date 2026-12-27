@@ -117,3 +117,43 @@ def test_long_input_does_not_render_horizontal_scrollbar(tmp_path: Path) -> None
             assert "space.bilibili.com" in batch_svg or "extra=abcdefghijklm" in batch_svg
 
     asyncio.run(scenario())
+
+
+def test_qr_modal_unmount_cancels_polling_token(tmp_path: Path) -> None:
+    """Quitting the TUI while QrLoginModal is open must cancel its background polling token."""
+    import threading
+
+    from bili_dl.tui.widgets.qr_modal import QrLoginModal
+
+    started = threading.Event()
+    cancelled = threading.Event()
+
+    class BlockingQrClient:
+        def __enter__(self) -> BlockingQrClient:
+            return self
+
+        def __exit__(self, *_a: object) -> None:
+            return None
+
+        def login_qr(self, *, cancel: object = None, **_kw: object) -> object:
+            from bili_dl.core.errors import CancelledError
+
+            started.set()
+            assert cancel is not None
+            token = cancel
+            while not getattr(token, "is_cancelled", False):
+                threading.Event().wait(0.02)
+            cancelled.set()
+            raise CancelledError("cancelled")
+
+    async def scenario() -> None:
+        app = BiliTuiApp(config=AppConfig(), session_dir=tmp_path)
+        async with app.run_test(size=(100, 30)) as pilot:
+            modal = QrLoginModal(lambda: BlockingQrClient())  # type: ignore[arg-type, return-value]
+            app.push_screen(modal)
+            await pilot.pause()
+            assert started.wait(timeout=2.0)
+            app.exit()
+        assert cancelled.wait(timeout=2.0)
+
+    asyncio.run(scenario())
