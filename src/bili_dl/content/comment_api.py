@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import json
 import re
-import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -18,7 +17,7 @@ from ..core.errors import (
     NetworkError,
     RateLimitedError,
 )
-from ..core.events import CancelToken
+from ..core.events import CancelToken, sleep_or_cancel
 from ..core.http import DEFAULT_TIMEOUT, BiliHttpClient, unwrap_api_data
 from ..core.models import CommentFields, CommentSort
 from ..core.wbi import WbiSigner
@@ -163,14 +162,6 @@ def _unwrap_comment_data(payload: dict[str, Any]) -> dict[str, Any]:
         raise CommentProtocolError(exc.message) from exc
 
 
-def _sleep_cancelable(delay: float, cancel: Optional[CancelToken]) -> None:
-    if cancel is not None:
-        if cancel.wait(delay):
-            cancel.raise_if_cancelled()
-    else:
-        time.sleep(delay)
-
-
 def _retry(
     operation: Callable[[], T],
     *,
@@ -198,8 +189,8 @@ def _retry(
                 if isinstance(exc, RateLimitedError):
                     raise
                 raise CommentProtocolError(f"获取评论失败：{exc.message}") from exc
-            _sleep_cancelable(COMMENT_RETRY_DELAYS[attempt], cancel)
-    raise AssertionError("unreachable")
+            sleep_or_cancel(COMMENT_RETRY_DELAYS[attempt], cancel)
+    raise CommentProtocolError("获取评论失败")
 
 
 @dataclass(frozen=True)

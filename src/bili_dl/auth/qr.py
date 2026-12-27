@@ -11,7 +11,7 @@ from typing import Any, Optional
 import httpx
 
 from ..core.errors import AuthError, ErrorCode, QrExpiredError
-from ..core.events import CancelToken
+from ..core.events import CancelToken, sleep_or_cancel
 from ..core.http import BiliHttpClient
 from .credential import CookieRecord, Credential, is_bili_domain
 
@@ -165,13 +165,6 @@ def poll_qr_login(
             if on_scanned is not None:
                 on_scanned()
 
-        if poll_interval > 0:
-            if cancel is not None:
-                if cancel.wait(poll_interval):
-                    cancel.raise_if_cancelled("登录已取消")
-            else:
-                import time
-
-                time.sleep(poll_interval)
+        sleep_or_cancel(poll_interval, cancel, message="登录已取消")
 
     raise QrExpiredError("等待扫码超时，请重新发起登录")

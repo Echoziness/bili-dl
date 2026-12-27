@@ -280,6 +280,17 @@ class _Job:
         )
 
 
+@dataclass(frozen=True)
+class _PopOutcome:
+    """Structured result of popping the next unit of work on a worker thread."""
+
+    job: Optional[_Job] = None
+    started: Optional[TaskSnapshot] = None
+    pre_cancelled: Optional[TaskSnapshot] = None
+    generation: int = 0
+    executor: Optional[TaskExecutor] = None
+
+
 class TaskQueue:
     """Thread-safe FIFO / bounded-concurrency scheduler unifying single and batch execution."""
 
@@ -579,11 +590,7 @@ class TaskQueue:
             with contextlib.suppress(Exception):
                 executor.close()
 
-    def _pop_next_job(
-        self, executor: Optional[TaskExecutor]
-    ) -> tuple[
-        Optional[_Job], Optional[TaskSnapshot], Optional[TaskSnapshot], int, Optional[TaskExecutor]
-    ]:
+    def _pop_next_job(self, executor: Optional[TaskExecutor]) -> _PopOutcome:
         with self._cond:
             while not self._pending and not self._shutdown:
                 if executor is not None:
@@ -597,7 +604,7 @@ class TaskQueue:
                 self._cond.wait()
 
             if self._shutdown and not self._pending:
-                return None, None, None, 0, executor
+                return _PopOutcome(executor=executor)
 
             job = self._pending.popleft()
             gen = self._executor_generation
@@ -605,23 +612,34 @@ class TaskQueue:
                 snap = self._finalize_job_locked(
                     job, JobState.CANCELLED, error=CancelledError().to_info()
                 )
-                return None, None, snap, gen, executor
+                return _PopOutcome(
+                    pre_cancelled=snap,
+                    generation=gen,
+                    executor=executor,
+                )
 
             job.state, job.stage = JobState.RUNNING, "starting"
             self._running[job.id] = job
-            return job, job.snapshot(), None, gen, executor
+            return _PopOutcome(
+                job=job,
+                started=job.snapshot(),
+                generation=gen,
+                executor=executor,
+            )
 
     def _worker_loop(self) -> None:
         executor: Optional[TaskExecutor] = None
         executor_gen = -1
         try:
             while True:
-                job, started, pre_cancelled, gen, executor = self._pop_next_job(executor)
-                if pre_cancelled is not None:
-                    self._emit(QueueEvent(kind="task_finished", task=pre_cancelled))
+                popped = self._pop_next_job(executor)
+                executor = popped.executor
+                if popped.pre_cancelled is not None:
+                    self._emit(QueueEvent(kind="task_finished", task=popped.pre_cancelled))
                     continue
-                if job is None or started is None:
+                if popped.job is None or popped.started is None:
                     break
+                job, started, gen = popped.job, popped.started, popped.generation
 
                 self._emit(QueueEvent(kind="task_started", task=started))
 

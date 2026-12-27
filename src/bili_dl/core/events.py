@@ -162,13 +162,18 @@ def emit_event(sink: Optional[EventSink], event: Event) -> None:
         sink(event)
 
 
-def sleep_or_cancel(delay: float, cancel: Optional[CancelToken] = None) -> None:
+def sleep_or_cancel(
+    delay: float,
+    cancel: Optional[CancelToken] = None,
+    *,
+    message: str = "操作已取消",
+) -> None:
     """Sleep up to *delay* seconds while honoring cooperative cancellation."""
     if delay <= 0:
         return
     if cancel is not None:
         if cancel.wait(delay):
-            cancel.raise_if_cancelled()
+            cancel.raise_if_cancelled(message)
         return
     time.sleep(delay)
 
