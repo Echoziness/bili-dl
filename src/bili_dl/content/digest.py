@@ -320,6 +320,9 @@ def _raw_reply_count(item: dict[str, Any]) -> int:
     return raw if type(raw) is int and raw > 0 else 0
 
 
+MAX_DIGEST_COMMENT_LIMIT = 2000
+
+
 class DigestService:
     """Orchestrate metadata, subtitles, and bounded comments into one compact digest."""
 
@@ -339,9 +342,14 @@ class DigestService:
     @staticmethod
     def _validate_request(request: DigestRequest) -> None:
         if request.comment_limit is not None and (
-            isinstance(request.comment_limit, bool) or request.comment_limit < 0
+            type(request.comment_limit) is not int
+            or request.comment_limit < 0
+            or request.comment_limit > MAX_DIGEST_COMMENT_LIMIT
         ):
-            raise ConfigError(ErrorCode.CONFIG_INVALID, "评论上限必须是非负整数")
+            raise ConfigError(
+                ErrorCode.CONFIG_INVALID,
+                f"摘要评论上限必须是 0 到 {MAX_DIGEST_COMMENT_LIMIT} 之间的整数",
+            )
 
     def _collect_subtitles(
         self,

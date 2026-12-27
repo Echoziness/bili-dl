@@ -94,3 +94,44 @@ def test_cover_service_fails_cleanly_when_video_has_no_cover_url(tmp_path: Path)
         res = svc.download(http, BV, CoverRequest(output_dir=tmp_path))
     assert res.status == TaskStatus.FAILED
     assert res.error is not None and res.error.code == ErrorCode.VIDEO_META_ERROR
+
+
+def test_cover_skip_hits_cached_mime_extension_when_url_suffix_differs(tmp_path: Path) -> None:
+    cover_downloads = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal cover_downloads
+        if request.url.path == "/x/web-interface/view":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "aid": 1,
+                        "bvid": BV,
+                        "title": "封面后缀",
+                        "owner": {"name": "UP"},
+                        "pic": "https://i0.hdslb.com/bfs/archive/cover.jpg",
+                        "pages": [{"cid": 11, "page": 1, "part": "P1"}],
+                    },
+                },
+            )
+        if request.url.host == "i0.hdslb.com":
+            cover_downloads += 1
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "image/webp"},
+                content=b"RIFFxxxxWEBP",
+            )
+        return httpx.Response(404)
+
+    svc = CoverService(AppConfig())
+    with BiliHttpClient(transport=httpx.MockTransport(handler)) as http:
+        first = svc.download(http, BV, CoverRequest(output_dir=tmp_path))
+        second = svc.download(http, BV, CoverRequest(output_dir=tmp_path))
+
+    assert first.status == TaskStatus.SUCCEEDED
+    assert first.artifacts[0].path.suffix == ".webp"
+    assert second.status == TaskStatus.SKIPPED
+    assert second.artifacts[0].path == first.artifacts[0].path
+    assert cover_downloads == 1

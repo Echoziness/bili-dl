@@ -421,3 +421,50 @@ def test_classify_input_handles_mobile_share_commented_single_and_quotes() -> No
     ):
         assert extract_reference_text(wrapped) == f"https://www.bilibili.com/video/{BV1}"
         assert classify_input(wrapped) == "video"
+
+
+def test_list_truncated_handles_filtered_duplicates_and_mid_page_cap() -> None:
+    def handler(req: httpx.Request) -> httpx.Response:
+        url = str(req.url)
+        if url.startswith(FAVORITE_LIST_API):
+            # total=3 but 1 duplicate -> reaches end naturally with 2 unique items: NOT truncated.
+            return _resp(
+                {
+                    "code": 0,
+                    "data": {
+                        "info": {"title": "去重收藏", "media_count": 3},
+                        "has_more": False,
+                        "medias": [
+                            {"bvid": BV1, "title": "v1", "type": 2, "attr": 0},
+                            {"bvid": BV1, "title": "dup", "type": 2, "attr": 0},
+                            {"bvid": BV2, "title": "v2", "type": 2, "attr": 0},
+                        ],
+                    },
+                }
+            )
+        if url.startswith(WATCHLATER_API):
+            # total absent (None) and page has 3 items while max_items=2 -> MUST mark truncated.
+            return _resp(
+                {
+                    "code": 0,
+                    "data": {
+                        "list": [
+                            {"bvid": BV1, "title": "w1"},
+                            {"bvid": BV2, "title": "w2"},
+                            {"bvid": BV3, "title": "w3"},
+                        ],
+                    },
+                }
+            )
+        return httpx.Response(404)
+
+    svc = ListService(AppConfig(), page_delay=0.0)
+    with BiliHttpClient(transport=httpx.MockTransport(handler)) as http:
+        wbi = WbiSigner(http)
+        fav = svc.fetch(http, wbi, "ml123456", ListRequest(max_items=10))
+        assert len(fav.items) == 2 and fav.truncated is False
+
+        wl = svc.fetch(
+            http, wbi, "https://www.bilibili.com/list/watchlater", ListRequest(max_items=2)
+        )
+        assert len(wl.items) == 2 and wl.truncated is True

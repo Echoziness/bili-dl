@@ -384,8 +384,9 @@ def test_sdk_domain_value_objects_are_frozen_and_carry_uniform_warnings() -> Non
     import dataclasses
 
     from bili_dl import TaskResult, VideoDigest, VideoInspection, VideoList, VideoMeta
+    from bili_dl.targets import ClassifiedInput
 
-    for cls in (VideoMeta, VideoInspection, VideoDigest, VideoList, TaskResult):
+    for cls in (VideoMeta, VideoInspection, VideoDigest, VideoList, TaskResult, ClassifiedInput):
         assert dataclasses.is_dataclass(cls), f"{cls.__name__} must be a dataclass"
         params = getattr(cls, "__dataclass_params__", None)
         assert params is not None and params.frozen, f"{cls.__name__} must be frozen=True"
@@ -403,3 +404,150 @@ def test_top_level_package_never_exports_low_level_services() -> None:
 
     leaked = [name for name in bili_dl.__all__ if name.endswith("Service")]
     assert not leaked, f"Top-level bili_dl.__all__ leaks low-level Services: {leaked}"
+
+
+def test_public_sdk_contract_snapshot() -> None:
+    """Detect accidental breaking changes to ``bili_dl.__all__`` or ``BiliClient`` signatures."""
+    import inspect
+
+    import bili_dl
+
+    expected_exports = {
+        "COMMENT_DEPTH_PRESETS",
+        "DEFAULT_COMMENT_LIMIT",
+        "DEFAULT_LIST_MAX_ITEMS",
+        "DEFAULT_REPLY_LIMIT",
+        "DIGEST_SCHEMA_VERSION",
+        "MAX_LIST_LIMIT",
+        "STAGE_LABELS",
+        "AppConfig",
+        "Artifact",
+        "ArtifactEvent",
+        "ArtifactKind",
+        "AudioCodecPreference",
+        "AuthError",
+        "AuthLockError",
+        "AuthStatus",
+        "BatchResult",
+        "BiliClient",
+        "BiliError",
+        "CancelToken",
+        "CancelledError",
+        "CommentDefaults",
+        "CommentDepth",
+        "CommentDepthBudget",
+        "CommentFields",
+        "CommentProtocolError",
+        "CommentRequest",
+        "CommentSort",
+        "ConfigError",
+        "ConflictPolicy",
+        "ContentError",
+        "CookieRecord",
+        "CoverRequest",
+        "Credential",
+        "DependencyMissingError",
+        "DigestFormat",
+        "DigestRequest",
+        "DownloadDefaults",
+        "ErrorCode",
+        "ErrorInfo",
+        "Event",
+        "EventSink",
+        "FileConflictError",
+        "FileSessionStore",
+        "HttpStatusError",
+        "InvalidReferenceError",
+        "ListItem",
+        "ListKind",
+        "ListRequest",
+        "LoginResult",
+        "LogoutResult",
+        "MediaError",
+        "MediaMode",
+        "MediaRequest",
+        "MemorySessionStore",
+        "NetworkConfig",
+        "NetworkError",
+        "NotLoggedInError",
+        "PageMeta",
+        "ParsedListReference",
+        "ParsedReference",
+        "PartNotFoundError",
+        "PartSelector",
+        "PathsConfig",
+        "PostProcessError",
+        "ProgressEvent",
+        "QrExpiredError",
+        "QrSession",
+        "QualityPreference",
+        "RateLimitedError",
+        "RenewalState",
+        "RequestDefaults",
+        "SessionExpiredError",
+        "SessionSnapshot",
+        "SessionStore",
+        "StageEvent",
+        "SubtitleDefaults",
+        "SubtitleNotFoundError",
+        "SubtitleRequest",
+        "SubtitleTrack",
+        "TargetError",
+        "TargetKind",
+        "TaskRequest",
+        "TaskResult",
+        "TaskStatus",
+        "UnsupportedTargetError",
+        "VideoCodecPreference",
+        "VideoDigest",
+        "VideoInspection",
+        "VideoList",
+        "VideoMeta",
+        "VideoStats",
+        "WarningEvent",
+        "WarningInfo",
+        "WbiError",
+        "__version__",
+        "classify_input",
+        "format_digest",
+        "load_config",
+        "parse_batch_text",
+        "parse_list_reference",
+        "render_batch_manifest",
+        "render_digest_markdown",
+        "write_config",
+    }
+    assert set(bili_dl.__all__) == expected_exports, (
+        "Public bili_dl.__all__ changed; update SemVer, CHANGELOG, and this snapshot deliberately."
+    )
+
+    expected_methods = {
+        "auth_status": ["self"],
+        "build_digest": ["self", "target", "request", "on_event", "cancel"],
+        "close": ["self"],
+        "download_comments": ["self", "target", "request", "on_event", "cancel"],
+        "download_cover": ["self", "target", "request", "on_event", "cancel"],
+        "download_digest": ["self", "target", "request", "on_event", "cancel"],
+        "download_media": ["self", "target", "request", "on_event", "cancel"],
+        "download_subtitles": ["self", "target", "request", "on_event", "cancel"],
+        "export_list": ["self", "target", "request", "on_event", "cancel"],
+        "fetch_list": ["self", "target", "request", "on_event", "cancel"],
+        "from_default_config": ["config_path", "proxy", "session_dir", "ffmpeg_bin"],
+        "inspect_video": ["self", "target", "parts", "probe_subtitles", "cancel"],
+        "list_subtitles": ["self", "target", "parts"],
+        "login_qr": ["self", "on_session", "on_scanned", "cancel"],
+        "logout": ["self"],
+        "resolve_video": ["self", "target", "parts"],
+        "run": ["self", "target", "request", "on_event", "cancel"],
+        "run_batch": ["self", "targets", "request", "on_event", "cancel"],
+        "save_digest": ["self", "digest", "request", "target", "on_event"],
+        "save_list": ["self", "vlist", "request", "target", "on_event"],
+    }
+    actual_methods = {
+        name: list(inspect.signature(getattr(bili_dl.BiliClient, name)).parameters)
+        for name in dir(bili_dl.BiliClient)
+        if not name.startswith("_") and callable(getattr(bili_dl.BiliClient, name))
+    }
+    assert actual_methods == expected_methods, (
+        "Public BiliClient method contract changed; update SemVer, CHANGELOG, and this snapshot."
+    )

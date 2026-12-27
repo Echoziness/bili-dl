@@ -47,6 +47,7 @@ _EXT_FROM_MIME: dict[str, str] = {
     "image/webp": "webp",
     "image/gif": "gif",
 }
+_KNOWN_COVER_EXTS: tuple[str, ...] = ("jpg", "png", "webp", "gif")
 
 
 def _infer_ext_from_url(url: str) -> Optional[str]:
@@ -103,15 +104,24 @@ class CoverService:
             }
 
             url_ext = _infer_ext_from_url(meta.cover_url)
-            if url_ext is not None and policy == ConflictPolicy.SKIP:
-                candidate = render_output_path(
-                    output_dir, template, variables, extension=url_ext, fallback_stem="cover"
-                )
-                resolved, should_skip = resolve_destination(candidate, policy)
-                if should_skip:
-                    art = Artifact(ArtifactKind.COVER, resolved, skipped=True)
-                    emit_event(on_event, ArtifactEvent(task_id=task_id, artifact=art))
-                    return TaskResult(target=target, status=TaskStatus.SKIPPED, artifacts=(art,))
+            if policy == ConflictPolicy.SKIP:
+                check_exts: list[str] = []
+                if url_ext is not None:
+                    check_exts.append(url_ext)
+                for known_ext in _KNOWN_COVER_EXTS:
+                    if known_ext not in check_exts:
+                        check_exts.append(known_ext)
+                for cand_ext in check_exts:
+                    candidate = render_output_path(
+                        output_dir, template, variables, extension=cand_ext, fallback_stem="cover"
+                    )
+                    resolved, should_skip = resolve_destination(candidate, policy)
+                    if should_skip:
+                        art = Artifact(ArtifactKind.COVER, resolved, skipped=True)
+                        emit_event(on_event, ArtifactEvent(task_id=task_id, artifact=art))
+                        return TaskResult(
+                            target=target, status=TaskStatus.SKIPPED, artifacts=(art,)
+                        )
 
             if cancel is not None:
                 cancel.raise_if_cancelled()

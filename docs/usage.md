@@ -110,7 +110,7 @@ bili-dl web --host 0.0.0.0 --password "your-pass"          # 局域网手机访�
 - **贴链接即识别，主线直达视 · 音 · 文**：首屏聚焦单一输入框，粘贴单视频自动展现高清封面、分 P 芯片与字幕状态，直接点击「下载视频 MP4」「提取音频 M4A」「生成 AI 摘要 / 下载字幕 / 导出评论」；粘贴合集、收藏夹、UP 主链接或多行 BV 号时自动提示进入「批量与清单」浮层。
 - **AI 摘要即读即复制**：摘要直接在当前页展开，支持实时切换评论采样深度（不含/精简/标准/深度）与格式（Markdown / JSON），一键复制给 AI 或复用内存结果直接落盘（不重复抓取 B 站）。
 - **大号矢量扫码、偏好持久化与渐进浮层**：右上角分别收纳「批量与清单」、大号 SVG 二维码登录与 `⚙` 偏好面板（本机模式下修改画质、冲突策略与保存目录会自动持久化到 `config.toml`；桌面壳模式额外提供原生目录「浏览…」与「打开文件夹」高亮定位）。
-- **严格安全边界**：本机模式使用进程级随机启动令牌换取 `HttpOnly; SameSite=Strict` 会话并立即从地址栏清除令牌，且强制校验 Host（防 DNS Rebinding）与同源 CSRF；局域网模式强制要求 `--password` 或环境变量 `BILI_DL_WEB_PASSWORD`，自动锁定默认输出目录防路径穿越，并禁用远程关服（局域网默认明文 HTTP，仅建议在可信内网使用）。
+- **严格安全边界**：本机模式使用进程级随机启动令牌换取 `HttpOnly; SameSite=Strict` 会话并立即从地址栏清除令牌，且强制校验 Host（防 DNS Rebinding）与同源 CSRF；局域网模式强制要求 `--password` 或环境变量 `BILI_DL_WEB_PASSWORD`，自动锁定默认输出目录防路径穿越，并禁用远程关服（局域网默认明文 HTTP，仅建议在可信内网使用；**严禁使用 `ngrok` / `frp` / 反向代理将默认 `127.0.0.1` 模式直接暴露到公网**）。
 
 ## 全屏交互界面
 
@@ -134,7 +134,7 @@ audio_dir = "~/Music/bilibili_audio"
 # session_dir = "~/.local/state/bili-dl"
 
 [network]
-proxy = ""          # 空串显式直连；省略时读取环境代理；支持 http/https/socks4/socks5/socks5h
+proxy = ""          # 空串显式直连；省略时读取环境代理；支持 http/https/socks5/socks5h
 timeout = 15
 
 [download]

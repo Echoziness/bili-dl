@@ -9,7 +9,7 @@ import shutil
 import string
 import tempfile
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Optional
 
@@ -226,8 +226,49 @@ def resolve_destination(target: Path, policy: ConflictPolicy) -> tuple[Path, boo
     return _next_renamed_path(target), False
 
 
+_WIN_REPLACE_DELAYS = (0.05, 0.1, 0.2, 0.4)
+_MAX_RENAME_ATTEMPTS = 1000
+
+
+def _replace_with_retry(src: Path, dst: Path) -> None:
+    """Replace *dst* with *src*, retrying briefly on Windows AV/Explorer locks."""
+    if os.name != "nt":
+        os.replace(src, dst)
+        return
+    for delay in _WIN_REPLACE_DELAYS:
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            time.sleep(delay)
+    os.replace(src, dst)
+
+
+def _link_without_overwrite(src: Path, dst: Path) -> bool:
+    """Atomically create *dst* without overwriting an existing file when hardlinks work.
+
+    Returns ``True`` if published via hardlink, or ``False`` if hardlinks are
+    unsupported on this filesystem (caller may fall back to ``os.replace``).
+    Raises :class:`FileExistsError` if *dst* already exists.
+    """
+    try:
+        os.link(src, dst)
+    except FileExistsError:
+        raise
+    except OSError:
+        return False
+    with contextlib.suppress(OSError):
+        src.unlink(missing_ok=True)
+    return True
+
+
 @contextlib.contextmanager
-def staging_dir(root_dir: Path, *, prefix: str = ".bili-dl-stage-") -> Iterator[Path]:
+def staging_dir(
+    root_dir: Path,
+    *,
+    prefix: str = ".bili-dl-stage-",
+    on_warning: Optional[Callable[[str, str], None]] = None,
+) -> Iterator[Path]:
     """Create a same-volume hidden staging directory and always remove it afterwards."""
     try:
         root_dir.mkdir(parents=True, exist_ok=True)
@@ -237,17 +278,36 @@ def staging_dir(root_dir: Path, *, prefix: str = ".bili-dl-stage-") -> Iterator[
     try:
         yield path
     finally:
+        cleanup_err: Optional[OSError] = None
         for attempt in range(3):
             try:
                 shutil.rmtree(path, ignore_errors=False)
+                cleanup_err = None
                 break
             except FileNotFoundError:
+                cleanup_err = None
                 break
-            except OSError:
+            except OSError as exc:
+                cleanup_err = exc
                 if attempt == 2:
                     shutil.rmtree(path, ignore_errors=True)
                 else:
                     time.sleep(0.05)
+        if cleanup_err is not None and path.exists() and on_warning is not None:
+            on_warning("staging_cleanup_failed", f"临时目录清理失败，可手动删除：{path}")
+
+
+def _publish_rename(staged_file: Path, destination: Path) -> Path:
+    candidate = _next_renamed_path(destination) if destination.exists() else destination
+    for _ in range(_MAX_RENAME_ATTEMPTS):
+        try:
+            if _link_without_overwrite(staged_file, candidate):
+                return candidate
+            _replace_with_retry(staged_file, candidate)
+            return candidate
+        except FileExistsError:
+            candidate = _next_renamed_path(destination)
+    raise MediaError(ErrorCode.FILESYSTEM_ERROR, f"无法为输出文件分配唯一重命名路径：{destination}")
 
 
 def atomic_publish(
@@ -275,7 +335,20 @@ def atomic_publish(
         return final_path, True
     try:
         final_path.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(staged_file, final_path)
+        if policy == ConflictPolicy.RENAME:
+            return _publish_rename(staged_file, destination), False
+        if policy == ConflictPolicy.SKIP:
+            try:
+                if _link_without_overwrite(staged_file, final_path):
+                    return final_path, False
+            except FileExistsError:
+                if _is_non_empty_file(final_path):
+                    with contextlib.suppress(OSError):
+                        staged_file.unlink(missing_ok=True)
+                    return final_path, True
+            _replace_with_retry(staged_file, final_path)
+            return final_path, False
+        _replace_with_retry(staged_file, final_path)
     except OSError as exc:
         raise MediaError(
             ErrorCode.FILESYSTEM_ERROR, f"无法发布输出文件 {final_path}: {exc}"
@@ -320,7 +393,7 @@ def atomic_write_text(
                 with contextlib.suppress(OSError):
                     os.chmod(temp_path, target_mode)
             stream.write(content)
-        os.replace(temp_path, path)
+        _replace_with_retry(temp_path, path)
         temp_path = None
     except OSError as exc:
         raise MediaError(ErrorCode.FILESYSTEM_ERROR, f"无法写入文件 {path}: {exc}") from exc

@@ -422,3 +422,25 @@ def test_digest_exact_reply_limit_not_marked_truncated() -> None:
     item = digest.payload["comments"]["items"][0]
     assert len(item["replies"]) == 5
     assert "replies_truncated" not in item
+
+
+def test_digest_rejects_excessive_or_non_int_comment_limit() -> None:
+    from bili_dl.content.digest import MAX_DIGEST_COMMENT_LIMIT
+    from bili_dl.core.errors import ConfigError
+
+    svc = DigestService(AppConfig(), page_delay=0.0)
+    with BiliHttpClient(proxy="", transport=_build_transport()) as http:
+        with pytest.raises(ConfigError):
+            svc.build(
+                http,
+                WbiSigner(http),
+                BV,
+                DigestRequest(comment_limit=MAX_DIGEST_COMMENT_LIMIT + 1),
+            )
+        with pytest.raises(ConfigError):
+            svc.build(
+                http,
+                WbiSigner(http),
+                BV,
+                DigestRequest(comment_limit=1.5),  # type: ignore[arg-type]
+            )

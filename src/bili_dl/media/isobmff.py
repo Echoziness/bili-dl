@@ -39,8 +39,9 @@ def iter_boxes(stream: BinaryIO, start: int, end: int) -> Iterator[tuple[bytes, 
         pos += size
 
 
-def has_flac_sample_entry(path: Path) -> bool:
-    """Return True if *path* is an ISO BMFF file containing an ``fLaC`` sample entry."""
+def audio_sample_entries(path: Path) -> set[bytes]:
+    """Return sample-entry fourccs found inside ``stsd`` boxes (e.g. ``b'fLaC'``, ``b'mp4a'``)."""
+    found: set[bytes] = set()
     try:
         file_size = path.stat().st_size
         with path.open("rb") as stream:
@@ -52,13 +53,16 @@ def has_flac_sample_entry(path: Path) -> bool:
                         pending.append((payload, box_end))
                     elif kind == b"stsd":
                         # FullBox version/flags (4B) + entry_count (4B).
-                        if any(
-                            tag == b"fLaC" for tag, _, _ in iter_boxes(stream, payload + 8, box_end)
-                        ):
-                            return True
+                        for tag, _, _ in iter_boxes(stream, payload + 8, box_end):
+                            found.add(tag)
     except OSError:
-        return False
-    return False
+        return set()
+    return found
+
+
+def has_flac_sample_entry(path: Path) -> bool:
+    """Return True if *path* is an ISO BMFF file containing an ``fLaC`` sample entry."""
+    return b"fLaC" in audio_sample_entries(path)
 
 
 def has_audio_track(path: Path) -> Optional[bool]:

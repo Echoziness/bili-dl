@@ -429,6 +429,16 @@ class WebRuntime:
         cancel.cancel()
         return True
 
+    def reset_qr_state(self) -> None:
+        """Cancel any active QR attempt and reset shared QR state to ``idle``."""
+        with self._lock:
+            cancel = self._qr_cancel
+            self._qr_cancel = None
+            self._qr_state = {"status": "idle"}
+        if cancel is not None:
+            cancel.cancel()
+        self.bus.publish("qr_state", {"status": "idle"})
+
     def shutdown(self) -> None:
         self.cancel_active_task()
         self.cancel_qr_login()

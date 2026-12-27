@@ -33,7 +33,18 @@ _UPOS_DOMAIN_SUFFIXES: tuple[str, ...] = (
 _XY_PCDN_LABEL_RE = re.compile(r"^xy\d+x\d+x\d+x\d+xy$")
 _HTTP_URL_RE = re.compile(r"https?://[^\s'\"<>]+")
 _SENSITIVE_QUERY_KEYS = frozenset(
-    {"upsig", "sign", "auth_key", "deadline", "trid", "sessdata", "bili_jct", "token"}
+    {
+        "upsig",
+        "sign",
+        "auth_key",
+        "deadline",
+        "trid",
+        "sessdata",
+        "bili_jct",
+        "token",
+        "hdnts",
+        "w_rid",
+    }
 )
 
 

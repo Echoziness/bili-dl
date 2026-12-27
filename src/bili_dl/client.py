@@ -12,6 +12,7 @@ SDK contract:
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -88,6 +89,10 @@ class VideoInspection:
         }
 
 
+_SESSION_CACHE_TTL_SECONDS = 60.0
+_DEFAULT_SUBTITLE_PROBE_DELAY = 0.15
+
+
 class BiliClient:
     """Thread-safe, zero-UI SDK facade shared by CLI, TUI, GUI, and third-party callers."""
 
@@ -139,6 +144,11 @@ class BiliClient:
         self._http: Optional[BiliHttpClient] = None
         self._http_fingerprint: Optional[str] = None
         self._wbi: Optional[WbiSigner] = None
+        self._verified_fingerprint: Optional[str] = None
+        self._verified_at: float = 0.0
+        self._subtitle_probe_delay = (
+            _DEFAULT_SUBTITLE_PROBE_DELAY if page_delay is None else max(0.0, page_delay)
+        )
 
     @classmethod
     def from_default_config(
@@ -163,6 +173,8 @@ class BiliClient:
             self._http = None
             self._http_fingerprint = None
             self._wbi = None
+            self._verified_fingerprint = None
+            self._verified_at = 0.0
         if http is not None:
             http.close()
 
@@ -184,11 +196,26 @@ class BiliClient:
         credential: Optional[Credential] = None,
     ) -> tuple[Credential, BiliHttpClient, WbiSigner]:
         if credential is None:
-            credential = self.auth.ensure_session(
-                on_warning=lambda warn: emit_event(
-                    on_event, WarningEvent(task_id="auth", code=warn.code, message=warn.message)
+            cached: Optional[Credential] = None
+            with self._lock:
+                v_fp = self._verified_fingerprint
+                v_at = self._verified_at
+            if v_fp is not None and (time.monotonic() - v_at) < _SESSION_CACHE_TTL_SECONDS:
+                snapshot = self.session_store.load()
+                if snapshot is not None and snapshot.credential.fingerprint == v_fp:
+                    cached = snapshot.credential
+            if cached is not None:
+                credential = cached
+            else:
+                credential = self.auth.ensure_session(
+                    on_warning=lambda warn: emit_event(
+                        on_event,
+                        WarningEvent(task_id="auth", code=warn.code, message=warn.message),
+                    )
                 )
-            )
+                with self._lock:
+                    self._verified_fingerprint = credential.fingerprint
+                    self._verified_at = time.monotonic()
         old_http: Optional[BiliHttpClient] = None
         with self._lock:
             http = self._http
@@ -253,20 +280,29 @@ class BiliClient:
         *,
         parts: Optional[str] = None,
         probe_subtitles: bool = True,
+        cancel: Optional[CancelToken] = None,
     ) -> VideoInspection:
         """Resolve video metadata and optionally probe subtitles (soft-failing on subtitle errors)."""
+        if cancel is not None:
+            cancel.raise_if_cancelled()
         _cred, http, wbi = self._ensure_http()
         meta = resolve_video_meta(http, target, parts=parts)
         if not probe_subtitles:
             return VideoInspection(meta=meta)
-        probe_parts = parts
-        if probe_parts is None and meta.selected_parts:
-            probe_parts = str(meta.selected_parts[0].part)
         try:
             tracks = tuple(
-                self.subtitles.list_tracks(http, wbi, meta.canonical_url, parts=probe_parts)
+                self.subtitles.list_tracks(
+                    http,
+                    wbi,
+                    meta.canonical_url,
+                    meta=meta,
+                    cancel=cancel,
+                    page_delay=self._subtitle_probe_delay,
+                )
             )
             return VideoInspection(meta=meta, subtitles=tracks, subtitle_probed=True)
+        except CancelledError:
+            raise
         except BiliError as exc:
             return VideoInspection(meta=meta, subtitle_probed=False, subtitle_warning=exc.message)
 
@@ -487,14 +523,12 @@ class BiliClient:
             )
 
         results: list[TaskResult] = []
-        for target in targets:
+        cancelled_info = CancelledError().to_info()
+        for idx, target in enumerate(targets):
             if cancel is not None and cancel.is_cancelled:
-                results.append(
-                    TaskResult(
-                        target=target,
-                        status=TaskStatus.CANCELLED,
-                        error=CancelledError().to_info(),
-                    )
+                results.extend(
+                    TaskResult(target=rest, status=TaskStatus.CANCELLED, error=cancelled_info)
+                    for rest in targets[idx:]
                 )
                 break
             res = self._dispatch_request(
@@ -502,5 +536,9 @@ class BiliClient:
             )
             results.append(res)
             if res.status == TaskStatus.CANCELLED:
+                results.extend(
+                    TaskResult(target=rest, status=TaskStatus.CANCELLED, error=cancelled_info)
+                    for rest in targets[idx + 1 :]
+                )
                 break
         return BatchResult(items=tuple(results))

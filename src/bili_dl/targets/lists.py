@@ -28,7 +28,7 @@ _SPACE_FAV_RE = re.compile(r"/([0-9]{1,20})/favlist/?$")
 _MAIN_FAV_RE = re.compile(r"/(?:medialist/detail|list)/ml([0-9]{1,20})/?$", flags=re.IGNORECASE)
 _MAIN_LIST_RE = re.compile(r"/list/([0-9]{1,20})/?$")
 _MOBILE_SPACE_RE = re.compile(r"/space/([0-9]{1,20})/?$")
-_WATCHLATER_RE = re.compile(r"/watchlater/?$")
+_WATCHLATER_RE = re.compile(r"/(?:list/)?watchlater/?$")
 
 
 @dataclass(frozen=True)
@@ -125,7 +125,12 @@ def parse_list_reference(raw: str) -> ParsedListReference:
                 _pos_int(m.group(1), "UP 主 UID"),
                 _pos_int(_qget(query, "sid"), "列表 ID (sid)"),
             )
-            is_series = (_qget(query, "type") or "season").lower() == "series"
+            raw_type = (_qget(query, "type") or "season").lower()
+            if raw_type not in {"season", "series"}:
+                raise UnsupportedTargetError(
+                    "暂不支持该列表类型，仅支持合集 (season) 或系列 (series)"
+                )
+            is_series = raw_type == "series"
             kind = ListKind.SERIES if is_series else ListKind.COLLECTION
             suffix = "&type=series" if is_series else ""
             return ParsedListReference(
@@ -159,34 +164,65 @@ def validate_list_target(raw: str) -> None:
         parse_list_reference(raw)
 
 
-def _classify_single(text: str) -> Literal["video", "list", "invalid"]:
+@dataclass(frozen=True)
+class ClassifiedInput:
+    """Parsed user input classification with cleaned target / batch items."""
+
+    kind: Literal["empty", "video", "list", "batch", "invalid"]
+    target: str = ""
+    items: tuple[str, ...] = ()
+
+    @property
+    def count(self) -> int:
+        if self.kind == "batch":
+            return len(self.items)
+        return 1 if self.kind in {"video", "list"} else 0
+
+
+def _classify_single(text: str) -> tuple[Literal["video", "list", "invalid"], str]:
     try:
         parse_list_reference(text)
-        return "list"
+        return "list", extract_reference_text(text)
     except BiliError:
         pass
     if is_short_link(text):
-        return "video"
+        return "video", extract_reference_text(text)
     try:
         parse_reference(text)
-        return "video"
+        return "video", extract_reference_text(text)
     except BiliError:
-        return "invalid"
+        return "invalid", ""
+
+
+def parse_user_input(raw: str) -> ClassifiedInput:
+    """Parse arbitrary user input into cleaned video, list, multi-line batch, empty, or invalid."""
+    trimmed = raw.strip()
+    if not trimmed:
+        return ClassifiedInput(kind="empty")
+    if "\n" in trimmed:
+        lines = parse_batch_text(trimmed)
+        if not lines:
+            return ClassifiedInput(kind="invalid")
+        valid: list[tuple[Literal["video", "list"], str]] = []
+        for line in lines:
+            kind, clean = _classify_single(line)
+            if kind != "invalid":
+                valid.append((kind, clean))
+        if len(valid) > 1:
+            return ClassifiedInput(kind="batch", items=tuple(clean for _, clean in valid))
+        if len(valid) == 1:
+            kind, clean = valid[0]
+            return ClassifiedInput(kind=kind, target=clean, items=(clean,))
+        return ClassifiedInput(kind="invalid")
+    kind, clean = _classify_single(trimmed)
+    if kind == "invalid":
+        return ClassifiedInput(kind="invalid")
+    return ClassifiedInput(kind=kind, target=clean, items=(clean,))
 
 
 def classify_input(raw: str) -> Literal["video", "list", "batch", "invalid"]:
     """Classify arbitrary user input into single video, list URL, multi-line batch, or invalid."""
-    trimmed = raw.strip()
-    if not trimmed:
+    parsed = parse_user_input(raw)
+    if parsed.kind == "empty":
         return "invalid"
-    if "\n" in trimmed:
-        lines = parse_batch_text(trimmed)
-        if not lines:
-            return "invalid"
-        valid_kinds = [kind for line in lines if (kind := _classify_single(line)) != "invalid"]
-        if len(valid_kinds) > 1:
-            return "batch"
-        if len(valid_kinds) == 1:
-            return valid_kinds[0]
-        return "invalid"
-    return _classify_single(trimmed)
+    return parsed.kind

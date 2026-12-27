@@ -199,3 +199,41 @@ def test_read_batch_file(tmp_path: Path) -> None:
 
     with pytest.raises(ConfigError):
         read_batch_file(tmp_path / "missing.txt")
+
+
+def test_parse_user_input_and_extract_reference_text_multiline_seam() -> None:
+    from bili_dl.core import ListKind, PartNotFoundError, UnsupportedTargetError
+    from bili_dl.targets import (
+        PageMeta,
+        PartSelector,
+        extract_reference_text,
+        parse_list_reference,
+        parse_reference,
+        parse_user_input,
+    )
+
+    manifest_single = "# 来源: https://www.bilibili.com/list/ml123456\nBV1ra411d7xU\n"
+    parsed1 = parse_user_input(manifest_single)
+    assert parsed1.kind == "video" and parsed1.target == "BV1ra411d7xU"
+    assert extract_reference_text(manifest_single) == "BV1ra411d7xU"
+    assert parse_reference(manifest_single).bvid == "BV1ra411d7xU"
+
+    share_bare_bv = "【超长视频标题】\nBV1ra411d7xU"
+    parsed2 = parse_user_input(share_bare_bv)
+    assert parsed2.kind == "video" and parsed2.target == "BV1ra411d7xU"
+    assert extract_reference_text(share_bare_bv) == "BV1ra411d7xU"
+    assert parse_reference(share_bare_bv).bvid == "BV1ra411d7xU"
+
+    assert parse_list_reference("https://www.bilibili.com/list/watchlater").kind == (
+        ListKind.WATCHLATER
+    )
+    with pytest.raises(UnsupportedTargetError):
+        parse_list_reference("https://www.bilibili.com/list/14710405?sid=99&type=unknown")
+
+    sparse_pages = (
+        PageMeta(part=2, cid=202, title="P2"),
+        PageMeta(part=5, cid=505, title="P5"),
+    )
+    assert PartSelector.parse("5").select_pages(sparse_pages) == (sparse_pages[1],)
+    with pytest.raises(PartNotFoundError):
+        PartSelector.parse("1").select_pages(sparse_pages)

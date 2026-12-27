@@ -583,11 +583,14 @@ class BiliTuiApp(App[int]):
         )
         if not confirmed:
             return
+        self._set_busy(True)
         try:
             result = await asyncio.to_thread(self._logout_sync)
         except BiliError as exc:
             self.notify(exc.message, severity="error")
             return
+        finally:
+            self._set_busy(False)
         self._auth_status = AuthStatus(logged_in=False, online_verified=False)
         self._refresh_account_indicators()
         dock = self.query_one("#task-dock", TaskDock)

@@ -31,7 +31,7 @@ _MAX_METADATA_DESC_CHARS = 4000
 
 
 def _escape_ffmetadata(value: str) -> str:
-    cleaned = value.replace("\r\n", "\n").replace("\r", "\n")
+    cleaned = value.replace("\x00", "").replace("\r\n", "\n").replace("\r", "\n")
     out: list[str] = []
     for ch in cleaned:
         if ch in {"\\", "=", ";", "#", "\n"}:

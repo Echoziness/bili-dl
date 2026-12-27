@@ -155,7 +155,7 @@ class HelpModal(ModalScreen[None]):
 
         body.append("\n常用命令行快捷方式\n", style="bold cyan")
         cmds = [
-            ("bili-dl <URL>", "默认下载视频（自动写入容器元数据与封面）"),
+            ("bili-dl <URL>", "默认下载视频 + 独立音频（自动写入容器元数据与封面）"),
             ("bili-dl -a/-v/-s <URL>", "仅音频 / 仅视频 / 仅字幕"),
             ("bili-dl digest <URL>", "导出单文件结构化 AI 摘要（Markdown / JSON）"),
             ("bili-dl list <URL>", "提取合集 / 收藏夹 / UP 空间为批量清单"),

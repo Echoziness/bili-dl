@@ -19,6 +19,7 @@ from ..core.paths import expand_path
 SESSION_COOKIE_NAME = "bili_dl_web_session"
 MAX_JSON_BODY_BYTES = 256 * 1024
 _MAX_SESSIONS = 16
+_MAX_FAILED_TRACKED_IPS = 1024
 _MAX_FAILED_ATTEMPTS = 5
 _LOCKOUT_BASE_SECONDS = 2.0
 _MAX_LOCKOUT_SECONDS = 30.0
@@ -139,6 +140,14 @@ class SecurityManager:
             return PasswordCheckResult(ok=True)
 
         with self._lock:
+            if client_ip not in self._failed and len(self._failed) >= _MAX_FAILED_TRACKED_IPS:
+                expired = [
+                    ip for ip, (_cnt, until) in self._failed.items() if until > 0.0 and now >= until
+                ]
+                for ip in expired:
+                    self._failed.pop(ip, None)
+                if len(self._failed) >= _MAX_FAILED_TRACKED_IPS:
+                    self._failed.pop(next(iter(self._failed)), None)
             attempts, _ = self._failed.get(client_ip, (0, 0.0))
             attempts += 1
             delay = 0.0

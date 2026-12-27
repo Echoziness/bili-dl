@@ -383,18 +383,19 @@ def test_resolve_digest_cache_list_and_unified_batch_run(tmp_path: Path) -> None
         assert tc.post("/api/tasks/list/save", json={"cache_id": list_id}).status_code == 200
         assert fake.saved_list_calls == 1
 
-        # /api/classify delegates to Core targets.classify_input (no hand-rolled JS regex).
+        # /api/classify delegates to Core targets.parse_user_input (no hand-rolled JS regex).
         assert tc.post("/api/classify", json={"text": ""}).json()["kind"] == "empty"
-        assert (
-            tc.post("/api/classify", json={"text": "【分享标题】\nhttps://b23.tv/abc123"}).json()[
-                "kind"
-            ]
-            == "video"
-        )
-        assert (
-            tc.post("/api/classify", json={"text": "# 标题\nBV1ra411d7xU\n"}).json()["kind"]
-            == "video"
-        )
+        share_cls = tc.post(
+            "/api/classify", json={"text": "【分享标题】\nhttps://b23.tv/abc123"}
+        ).json()
+        assert share_cls["kind"] == "video" and share_cls["target"] == "https://b23.tv/abc123"
+        manifest_cls = tc.post(
+            "/api/classify",
+            json={"text": "# 来源: https://www.bilibili.com/list/ml123456\nBV1ra411d7xU\n"},
+        ).json()
+        assert manifest_cls["kind"] == "video" and manifest_cls["target"] == "BV1ra411d7xU"
+        # Seam check: cleaned target from /api/classify passes directly into /api/resolve.
+        assert tc.post("/api/resolve", json={"target": manifest_cls["target"]}).status_code == 200
         assert tc.post("/api/classify", json={"text": "ml123456"}).json()["kind"] == "list"
         batch_cls = tc.post(
             "/api/classify", json={"text": "# head\nBV1ra411d7xU\nBV1Got26ZE5K\n"}
@@ -446,6 +447,10 @@ def test_single_task_busy_conflict_cancel_and_qr(tmp_path: Path) -> None:
                 break
             time.sleep(0.01)
         assert app.state.runtime.snapshot()["qr"]["status"] == "succeeded"
+
+        # Logout resets QR state back to idle so stale "succeeded" banner never lingers.
+        assert tc.post("/api/auth/logout", json={}).status_code == 200
+        assert app.state.runtime.snapshot()["qr"]["status"] == "idle"
 
 
 def test_lan_password_sandbox_and_cli_validation(tmp_path: Path) -> None:

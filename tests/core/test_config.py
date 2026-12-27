@@ -148,3 +148,17 @@ def test_validate_proxy_rejects_unsupported_scheme_and_invalid_ports(bad_proxy: 
     with pytest.raises(ConfigError) as exc_info:
         validate_proxy(bad_proxy)
     assert exc_info.value.code == ErrorCode.CONFIG_INVALID
+
+
+def test_config_rejects_non_finite_timeout_and_escapes_del_in_toml(tmp_path: Path) -> None:
+    from bili_dl.core.config import _toml_str
+
+    for bad in ("nan", "inf", "-inf"):
+        cfg_file = tmp_path / f"bad_{bad}.toml"
+        cfg_file.write_text(f"version = 1\n\n[network]\ntimeout = {bad}\n", encoding="utf-8")
+        with pytest.raises(ConfigError) as exc_info:
+            load_config(cfg_file)
+        assert exc_info.value.code == ErrorCode.CONFIG_INVALID
+
+    escaped = _toml_str("a\x7fb")
+    assert "\x7f" not in escaped and "\\u007f" in escaped

@@ -81,7 +81,7 @@ def exit_code_for_result(result: TaskResult | BatchResult) -> int:
 
     if result.ok:
         return EXIT_OK
-    if result.cancelled and not result.failed and not result.partial:
+    if result.status == TaskStatus.CANCELLED:
         return EXIT_CANCELLED
     first_err = next((item.error for item in result.items if item.error is not None), None)
     if first_err is not None and first_err.code in _AUTH_EXIT_CODES:

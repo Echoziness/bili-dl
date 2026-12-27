@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Optional
@@ -500,6 +500,26 @@ class ListService:
             return
         time.sleep(self.page_delay)
 
+    @staticmethod
+    def _append_page_items(
+        items: list[ListItem],
+        seen: set[str],
+        page_items: Sequence[ListItem],
+        max_items: int,
+    ) -> tuple[int, bool]:
+        added = 0
+        for idx, entry in enumerate(page_items):
+            if len(items) >= max_items:
+                hit_limit = any(not tail.bvid or tail.bvid not in seen for tail in page_items[idx:])
+                return added, hit_limit
+            if entry.bvid:
+                if entry.bvid in seen:
+                    continue
+                seen.add(entry.bvid)
+            items.append(entry)
+            added += 1
+        return added, False
+
     def fetch(
         self,
         http: BiliHttpClient,
@@ -536,6 +556,9 @@ class ListService:
         owner, owner_mid = "", ref.mid
         total: Optional[int] = None
         truncated = False
+        reached_end = False
+        hit_limit = False
+        raw_seen = 0
         pn, ps = 1, min(source.page_cap, request.max_items)
 
         while len(items) < request.max_items:
@@ -561,18 +584,11 @@ class ListService:
             owner_mid = owner_mid if owner_mid is not None else page.owner_mid
             total = total if total is not None else page.total
             if page.raw_count == 0:
+                reached_end = True
                 break
+            raw_seen += page.raw_count
 
-            added = 0
-            for entry in page.items:
-                if len(items) >= request.max_items:
-                    break
-                if entry.bvid:
-                    if entry.bvid in seen:
-                        continue
-                    seen.add(entry.bvid)
-                items.append(entry)
-                added += 1
+            added, hit_limit = self._append_page_items(items, seen, page.items, request.max_items)
 
             emit_event(
                 on_event,
@@ -584,15 +600,22 @@ class ListService:
                     unit="items",
                 ),
             )
-            if page.has_more is False or added == 0:
+            if hit_limit:
                 break
-            if total is not None and len(items) >= total:
+            if page.has_more is False:
+                reached_end = True
+                break
+            if total is not None and raw_seen >= total:
+                reached_end = True
                 break
             if page.has_more is None and total is None and page.raw_count < ps:
+                reached_end = True
+                break
+            if added == 0:
                 break
             pn += 1
 
-        if total is not None and len(items) < total:
+        if hit_limit or (not reached_end and len(items) >= request.max_items):
             truncated = True
         if source.title_from_owner and owner:
             title = f"{owner} 的投稿"

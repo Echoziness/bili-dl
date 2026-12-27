@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Optional, TypeVar
 
 from ..core.errors import (
@@ -96,7 +97,8 @@ def _lean_comment(value: dict[str, Any], rpid: str) -> dict[str, Any]:
         "ctime": ctime,
     }
     if ctime:
-        record["time"] = datetime.fromtimestamp(ctime).strftime("%Y-%m-%d %H:%M")
+        with contextlib.suppress(OverflowError, OSError, ValueError):
+            record["time"] = datetime.fromtimestamp(ctime, tz=UTC).strftime("%Y-%m-%d %H:%M UTC")
     record["like"] = _non_negative_int(value.get("like"))
     record["rcount"] = _non_negative_int(value.get("rcount"))
     record["member"] = lean_member

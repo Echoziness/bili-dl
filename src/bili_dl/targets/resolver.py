@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import urllib.parse
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -28,6 +29,10 @@ _URL_IN_TEXT = re.compile(r"https?://[^\s<>]+")
 _TRAILING_PUNCT = "，。；！）】),.;!]\"'”’》」』"
 _BV_RE = re.compile(r"BV[0-9A-Za-z]{10}")
 _AV_RE = re.compile(r"av([0-9]{1,20})", flags=re.IGNORECASE)
+_BARE_ID_RE = re.compile(
+    r"^(?:BV[0-9A-Za-z]{10}|av[0-9]{1,20}|(?:ep|ss|ml)[0-9]{1,20})$",
+    flags=re.IGNORECASE,
+)
 _VIDEO_PATH_RE = re.compile(r"/video/([^/]+)/?")
 _BANGUMI_PATH_RE = re.compile(r"/bangumi/play/((?:ep|ss)[0-9]{1,20})/?", flags=re.IGNORECASE)
 
@@ -95,6 +100,23 @@ class PartSelector:
         if missing:
             raise PartNotFoundError(f"请求的分 P {missing[0]} 不存在（当前视频共 {total_parts} P）")
         return self.indices
+
+    def select_pages(self, pages: Sequence[PageMeta]) -> tuple[PageMeta, ...]:
+        """Select matching :class:`PageMeta` entries by their ``part`` field."""
+        if not pages:
+            raise PartNotFoundError("视频缺少有效分 P 信息")
+        if self.all_parts:
+            return tuple(pages)
+        if not self.indices:
+            return (pages[0],)
+        by_part = {page.part: page for page in pages}
+        selected: list[PageMeta] = []
+        for idx in self.indices:
+            page = by_part.get(idx)
+            if page is None:
+                raise PartNotFoundError(f"请求的分 P {idx} 不存在（当前视频共 {len(pages)} P）")
+            selected.append(page)
+        return tuple(selected)
 
 
 @dataclass(frozen=True)
@@ -205,13 +227,23 @@ def extract_reference_text(raw: str) -> str:
     text = raw.strip()
     if not text:
         raise InvalidReferenceError("视频链接或 BV/AV 号不能为空")
+    if "\n" in text:
+        lines = parse_batch_text(text)
+        if not lines:
+            raise InvalidReferenceError("视频链接或 BV/AV 号不能为空")
+        for line in lines:
+            match = _URL_IN_TEXT.search(line)
+            if match:
+                return match.group(0).rstrip(_TRAILING_PUNCT)
+        if len(lines) == 1:
+            return lines[0]
+        id_matches = [line for line in lines if _BARE_ID_RE.fullmatch(line)]
+        if len(id_matches) == 1:
+            return id_matches[0]
+        return text
     match = _URL_IN_TEXT.search(text)
     if match:
         return match.group(0).rstrip(_TRAILING_PUNCT)
-    if "\n" in text:
-        lines = parse_batch_text(text)
-        if len(lines) == 1:
-            return lines[0]
     return text
 
 
@@ -415,14 +447,14 @@ def resolve_video_meta(
         pages.append(PageMeta(part=page_num, cid=cid, title=part_title, duration_seconds=duration))
 
     if parts is None:
-        selector = PartSelector.single(ref.default_part)
+        if ref.default_part == 1 and all(page.part != 1 for page in pages):
+            selected: tuple[PageMeta, ...] = (pages[0],)
+        else:
+            selected = PartSelector.single(ref.default_part).select_pages(pages)
     elif isinstance(parts, str):
-        selector = PartSelector.parse(parts)
+        selected = PartSelector.parse(parts).select_pages(pages)
     else:
-        selector = parts
-
-    chosen_indices = selector.resolve(len(pages))
-    selected = tuple(pages[idx - 1] for idx in chosen_indices)
+        selected = parts.select_pages(pages)
     return VideoMeta(
         aid=aid,
         bvid=bvid,

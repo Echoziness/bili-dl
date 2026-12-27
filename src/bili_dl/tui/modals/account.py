@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import ClassVar, Optional
 
@@ -48,12 +49,22 @@ class AccountModal(ModalScreen[None]):
         self._busy = busy
 
     def compose(self) -> ComposeResult:
+        storage_brief = (
+            "Windows DPAPI 加密 session.json"
+            if sys.platform == "win32"
+            else "单一 0o600 session.json"
+        )
+        storage_note = (
+            "· 登录凭证使用 Windows 当前用户 DPAPI 加密存入 session.json，磁盘绝不写明文 Cookie。\n"
+            if sys.platform == "win32"
+            else "· 登录凭证仅保存在 0o600 权限的 session.json，磁盘绝不写明文 Cookie。\n"
+        )
         with Vertical(id="modal-box"):
             with Horizontal(classes="sheet-modal-header"):
                 yield Static(Text("账号与扫码"), classes="modal-title")
                 yield Button("×", id="btn-acc-close", compact=True, flat=True)
             yield Static(
-                Text("独立扫码登录 · 单一 0o600 session.json · 每日自动续期事务"),
+                Text(f"独立扫码登录 · {storage_brief} · 每日自动续期事务"),
                 classes="sheet-subtitle",
             )
 
@@ -69,7 +80,7 @@ class AccountModal(ModalScreen[None]):
 
             yield Static(
                 Text(
-                    "· 登录凭证仅保存在受限权限的 session.json，磁盘绝不写明文 Cookie。\n"
+                    f"{storage_note}"
                     "·「检查状态」严格只读，不会改动或刷新本地会话。\n"
                     "· 执行任务若未登录，将自动弹出全屏高清二维码并在登录后继续。",
                     style="dim",

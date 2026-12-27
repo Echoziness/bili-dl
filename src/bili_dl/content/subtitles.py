@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import time
 import urllib.parse
 import uuid
 from collections.abc import Sequence
@@ -45,7 +46,7 @@ from ..core.models import (
     TaskStatus,
 )
 from ..core.wbi import WbiSigner
-from ..targets.resolver import PageMeta, resolve_video_meta
+from ..targets.resolver import PageMeta, VideoMeta, resolve_video_meta
 
 PLAYER_INFO_API = "https://api.bilibili.com/x/player/wbi/v2"
 _SUBTITLE_HOSTS = ("hdslb.com", "bilibili.com")
@@ -223,11 +224,23 @@ class SubtitleService:
         target: str,
         *,
         parts: Optional[str] = None,
+        meta: Optional[VideoMeta] = None,
+        cancel: Optional[CancelToken] = None,
+        page_delay: float = 0.0,
     ) -> list[tuple[PageMeta, tuple[SubtitleTrack, ...]]]:
-        meta = resolve_video_meta(http, target, parts=parts)
-        return [
-            (page, fetch_part_tracks(signer, meta.aid, page.cid)) for page in meta.selected_parts
-        ]
+        resolved = meta if meta is not None else resolve_video_meta(http, target, parts=parts)
+        results: list[tuple[PageMeta, tuple[SubtitleTrack, ...]]] = []
+        for idx, page in enumerate(resolved.selected_parts):
+            if cancel is not None:
+                cancel.raise_if_cancelled()
+            if idx > 0 and page_delay > 0:
+                if cancel is not None:
+                    if cancel.wait(page_delay):
+                        cancel.raise_if_cancelled()
+                else:
+                    time.sleep(page_delay)
+            results.append((page, fetch_part_tracks(signer, resolved.aid, page.cid)))
+        return results
 
     def download(
         self,

@@ -164,3 +164,25 @@ def test_atomic_publish_honors_cancel_token_and_cleans_staged_file(tmp_path: Pat
         atomic_publish(staged, dest, ConflictPolicy.OVERWRITE, cancel=token)
     assert not dest.exists()
     assert not staged.exists()
+
+
+def test_staging_dir_emits_warning_when_cleanup_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import bili_dl.core.fs as fs_mod
+
+    warnings: list[tuple[str, str]] = []
+    real_rmtree = fs_mod.shutil.rmtree
+    created: list[Path] = []
+
+    def fail_rmtree(path: object, *_args: object, **_kwargs: object) -> None:
+        if _kwargs.get("ignore_errors"):
+            return
+        raise OSError("locked")
+
+    monkeypatch.setattr(fs_mod.shutil, "rmtree", fail_rmtree)
+    monkeypatch.setattr(fs_mod.time, "sleep", lambda _s: None)
+    with fs_mod.staging_dir(tmp_path, on_warning=lambda c, m: warnings.append((c, m))) as stage:
+        created.append(stage)
+    assert len(warnings) == 1 and warnings[0][0] == "staging_cleanup_failed"
+    real_rmtree(created[0])

@@ -55,10 +55,12 @@ class _RetryableStreamError(Exception):
         *,
         switch_url: bool = False,
         reset_file: bool = False,
+        slow_switch: bool = False,
     ) -> None:
         super().__init__(message)
         self.switch_url = switch_url
         self.reset_file = reset_file
+        self.slow_switch = slow_switch
 
 
 def _parse_total_bytes(
@@ -159,6 +161,7 @@ def _stream_attempt(
                                 raise _RetryableStreamError(
                                     f"当前节点速率过低（{window_speed / 1024:.0f} KiB/s），切换备用节点",
                                     switch_url=True,
+                                    slow_switch=True,
                                 )
                             window_start = now
                             window_bytes = 0
@@ -215,7 +218,7 @@ def _try_url(
     task_id: str,
     on_event: Optional[EventSink],
     cancel: Optional[CancelToken],
-) -> tuple[Optional[tuple[int, Optional[int]]], str]:
+) -> tuple[Optional[tuple[int, Optional[int]]], str, bool]:
     """Attempt downloading *url* with optional Range resume and clean reset fallback."""
     last_error = "未知下载错误"
     # If resuming a partial file from an earlier hop fails with reset_file, grant a clean
@@ -241,13 +244,89 @@ def _try_url(
                 on_event=on_event,
                 cancel=cancel,
             )
-            return result, ""
+            return result, "", False
         except _RetryableStreamError as exc:
             last_error = sanitize_diagnostic(str(exc))
             if exc.reset_file:
                 _reset_partial_file(dest, state)
             if exc.switch_url:
-                return None, last_error
+                return None, last_error, exc.slow_switch
+    return None, last_error, False
+
+
+def _finish_stream_result(
+    dest: Path,
+    outcome: tuple[int, Optional[int]],
+    *,
+    url_idx: int,
+    used_fallback: bool,
+    label: str,
+    task_id: str,
+    on_event: Optional[EventSink],
+) -> StreamDownloadResult:
+    written, total = outcome
+    emit_event(
+        on_event,
+        ProgressEvent(
+            task_id=task_id,
+            label=f"{label}完成",
+            completed=written,
+            total=total or written,
+            unit="bytes",
+        ),
+    )
+    return StreamDownloadResult(
+        path=dest,
+        bytes_written=written,
+        used_url_index=url_idx,
+        used_fallback_cdn=used_fallback,
+    )
+
+
+def _retry_slow_fallbacks(
+    public_http: BiliHttpClient,
+    fallbacks: list[tuple[int, str]],
+    dest: Path,
+    *,
+    state: _TransferState,
+    referer: str,
+    timeout: float,
+    label: str,
+    task_id: str,
+    on_event: Optional[EventSink],
+    cancel: Optional[CancelToken],
+) -> tuple[Optional[StreamDownloadResult], str]:
+    """Reuse healthy-but-slow non-PCDN nodes with slow-switch disabled before touching PCDN."""
+    last_error = ""
+    candidates = list(fallbacks)
+    fallbacks.clear()
+    for url_idx, url in candidates:
+        outcome, last_error, _ = _try_url(
+            public_http,
+            url,
+            dest,
+            state=state,
+            allow_slow_switch=False,
+            referer=referer,
+            timeout=timeout,
+            label=label,
+            task_id=task_id,
+            on_event=on_event,
+            cancel=cancel,
+        )
+        if outcome is not None:
+            return (
+                _finish_stream_result(
+                    dest,
+                    outcome,
+                    url_idx=url_idx,
+                    used_fallback=True,
+                    label=label,
+                    task_id=task_id,
+                    on_event=on_event,
+                ),
+                "",
+            )
     return None, last_error
 
 
@@ -270,12 +349,31 @@ def download_stream(
     public_http = http.public()
     state = _TransferState()
     last_error = "未知下载错误"
+    slow_fallbacks: list[tuple[int, str]] = []
 
     for url_idx, url in enumerate(urls):
+        if is_pcdn_url(url) and slow_fallbacks:
+            recovered, fallback_err = _retry_slow_fallbacks(
+                public_http,
+                slow_fallbacks,
+                dest,
+                state=state,
+                referer=referer,
+                timeout=timeout,
+                label=label,
+                task_id=task_id,
+                on_event=on_event,
+                cancel=cancel,
+            )
+            if recovered is not None:
+                return recovered
+            if fallback_err:
+                last_error = fallback_err
+
         # Only proactively switch away from a slow node when another non-PCDN mirror
         # remains; keep PCDN strictly as a hard-failure fallback.
         has_non_pcdn_backup = any(not is_pcdn_url(u) for u in urls[url_idx + 1 :])
-        outcome, last_error = _try_url(
+        outcome, last_error, was_slow_switch = _try_url(
             public_http,
             url,
             dest,
@@ -289,22 +387,34 @@ def download_stream(
             cancel=cancel,
         )
         if outcome is not None:
-            written, total = outcome
-            emit_event(
-                on_event,
-                ProgressEvent(
-                    task_id=task_id,
-                    label=f"{label}完成",
-                    completed=written,
-                    total=total or written,
-                    unit="bytes",
-                ),
+            return _finish_stream_result(
+                dest,
+                outcome,
+                url_idx=url_idx,
+                used_fallback=(url_idx > 0),
+                label=label,
+                task_id=task_id,
+                on_event=on_event,
             )
-            return StreamDownloadResult(
-                path=dest,
-                bytes_written=written,
-                used_url_index=url_idx,
-                used_fallback_cdn=(url_idx > 0),
-            )
+        if was_slow_switch and not is_pcdn_url(url):
+            slow_fallbacks.append((url_idx, url))
+
+    if slow_fallbacks:
+        recovered, fallback_err = _retry_slow_fallbacks(
+            public_http,
+            slow_fallbacks,
+            dest,
+            state=state,
+            referer=referer,
+            timeout=timeout,
+            label=label,
+            task_id=task_id,
+            on_event=on_event,
+            cancel=cancel,
+        )
+        if recovered is not None:
+            return recovered
+        if fallback_err:
+            last_error = fallback_err
 
     raise MediaError(ErrorCode.DOWNLOAD_FAILED, f"{label}下载失败：{last_error}")

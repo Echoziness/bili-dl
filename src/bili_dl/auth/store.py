@@ -175,7 +175,7 @@ class MemorySessionStore:
 
 
 def _ensure_private_dir(directory: Path) -> None:
-    directory.mkdir(parents=True, exist_ok=True)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     with contextlib.suppress(OSError):
         os.chmod(directory, 0o700)
 
@@ -288,7 +288,7 @@ class FileSessionStore:
     def lock(self, timeout: float = DEFAULT_LOCK_TIMEOUT) -> Iterator[None]:
         try:
             _ensure_private_dir(self.directory)
-            file_lock = FileLock(self.lock_path, timeout=timeout)
+            file_lock = FileLock(self.lock_path, timeout=timeout, mode=0o600)
             file_lock.acquire()
             with contextlib.suppress(OSError):
                 os.chmod(self.lock_path, 0o600)

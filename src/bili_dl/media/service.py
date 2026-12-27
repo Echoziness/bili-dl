@@ -7,7 +7,7 @@ import functools
 import tempfile
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Optional, TypeVar
@@ -41,6 +41,7 @@ from ..core.http import DEFAULT_TIMEOUT, BiliHttpClient
 from ..core.models import (
     Artifact,
     ArtifactKind,
+    AudioCodecPreference,
     ConflictPolicy,
     MediaMode,
     MediaRequest,
@@ -54,7 +55,24 @@ from . import ffmpeg as ff
 from . import isobmff, playurl, stream, ytdlp_adapter
 
 _MAX_EMBED_COVER_BYTES = 20 * 1024 * 1024
+_MP4_AUDIO_EXTS = frozenset({"m4a", "mp4", "m4s"})
+_ACODEC_FOURCCS: dict[AudioCodecPreference, frozenset[bytes]] = {
+    AudioCodecPreference.FLAC: frozenset({b"fLaC"}),
+    AudioCodecPreference.AAC: frozenset({b"mp4a"}),
+}
 _T = TypeVar("_T")
+
+
+def _acodec_matches_local_video(video_path: Path, pref: AudioCodecPreference) -> bool:
+    if pref == AudioCodecPreference.ANY:
+        return True
+    expected = _ACODEC_FOURCCS.get(pref)
+    if not expected:
+        return True
+    entries = isobmff.audio_sample_entries(video_path)
+    if not entries:
+        return True
+    return bool(entries & expected)
 
 
 def _run_with_cover_fallback(
@@ -72,8 +90,13 @@ def _run_with_cover_fallback(
     if cover_path is not None:
         try:
             return op(*args, **base_kwargs, cover_path=cover_path)
-        except PostProcessError as exc:
-            add_warning("cover_embed_skipped", f"{label}封面内嵌失败，已跳过封面：{exc.message}")
+        except PostProcessError as cover_exc:
+            result = op(*args, **base_kwargs)
+            add_warning(
+                "cover_embed_skipped",
+                f"{label}封面内嵌失败，已跳过封面：{cover_exc.message}",
+            )
+            return result
     return op(*args, **base_kwargs)
 
 
@@ -464,6 +487,8 @@ class MediaService:
 
         if ctx.cancel is not None:
             ctx.cancel.raise_if_cancelled()
+        if not _acodec_matches_local_video(resolved_v, ctx.request.acodec):
+            return None
         extracted, extract_err = self._publish_audio_from_source(
             resolved_v,
             candidate_audio,
@@ -477,7 +502,7 @@ class MediaService:
             artifacts_out.append(extracted)
         return artifacts_out, extract_err
 
-    def _download_one(
+    def _download_entry_streams(
         self,
         entry: _PlannedEntry,
         *,
@@ -486,12 +511,6 @@ class MediaService:
         get_cover: Callable[[], Optional[Path]],
         ctx: _EntryRunContext,
     ) -> tuple[list[Artifact], Optional[BiliError]]:
-        skipped = self._check_skip_fast_path(
-            entry.variables, template, container_metadata, get_cover, ctx
-        )
-        if skipped is not None:
-            return skipped
-
         if (
             entry.bvid is not None
             and entry.cid is not None
@@ -518,6 +537,65 @@ class MediaService:
                 ctx.add_warning("native_dash_fallback", f"{exc}，已自动回退兼容下载器")
 
         return self._download_via_ytdlp(
+            entry,
+            template=template,
+            container_metadata=container_metadata,
+            get_cover=get_cover,
+            ctx=ctx,
+        )
+
+    def _download_one(
+        self,
+        entry: _PlannedEntry,
+        *,
+        template: str,
+        container_metadata: Optional[ff.ContainerMetadata],
+        get_cover: Callable[[], Optional[Path]],
+        ctx: _EntryRunContext,
+    ) -> tuple[list[Artifact], Optional[BiliError]]:
+        if (
+            entry.variables is not None
+            and ctx.request.conflict == ConflictPolicy.SKIP
+            and ctx.request.mode == MediaMode.ALL
+            and ctx.request.acodec != AudioCodecPreference.ANY
+        ):
+            cand_v = render_output_path(
+                ctx.output_dir, template, entry.variables, extension="mp4", fallback_stem="video"
+            )
+            resolved_v, skip_v = resolve_destination(cand_v, ctx.request.conflict)
+            cand_a = render_output_path(
+                ctx.audio_dir, template, entry.variables, extension="m4a", fallback_stem="audio"
+            )
+            _resolved_a, skip_a = resolve_destination(cand_a, ctx.request.conflict)
+            if (
+                skip_v
+                and not skip_a
+                and not _acodec_matches_local_video(resolved_v, ctx.request.acodec)
+            ):
+                v_art = Artifact(ArtifactKind.VIDEO, resolved_v, skipped=True)
+                emit_event(ctx.on_event, ArtifactEvent(task_id=ctx.task_id, artifact=v_art))
+                audio_req = replace(ctx.request, mode=MediaMode.AUDIO)
+                audio_ctx = replace(
+                    ctx,
+                    request=audio_req,
+                    format_selector=ytdlp_adapter.build_format_selector(audio_req),
+                )
+                audio_arts, audio_err = self._download_entry_streams(
+                    entry,
+                    template=template,
+                    container_metadata=container_metadata,
+                    get_cover=get_cover,
+                    ctx=audio_ctx,
+                )
+                return [v_art, *audio_arts], audio_err
+
+        skipped = self._check_skip_fast_path(
+            entry.variables, template, container_metadata, get_cover, ctx
+        )
+        if skipped is not None:
+            return skipped
+
+        return self._download_entry_streams(
             entry,
             template=template,
             container_metadata=container_metadata,
@@ -567,7 +645,7 @@ class MediaService:
         referer = f"https://www.bilibili.com/video/{bvid}"
 
         stage_root = ctx.audio_dir if ctx.request.mode == MediaMode.AUDIO else ctx.output_dir
-        with staging_dir(stage_root) as stage:
+        with staging_dir(stage_root, on_warning=ctx.add_warning) as stage:
             if plan.single_file_urls:
                 staged_file = stage / f"download.{plan.single_file_ext}"
                 self._pull_stream(
@@ -697,7 +775,7 @@ class MediaService:
         ctx: _EntryRunContext,
     ) -> tuple[list[Artifact], Optional[BiliError]]:
         stage_root = ctx.audio_dir if ctx.request.mode == MediaMode.AUDIO else ctx.output_dir
-        with staging_dir(stage_root) as stage:
+        with staging_dir(stage_root, on_warning=ctx.add_warning) as stage:
             staged = ytdlp_adapter.download_to_staging(
                 entry.url,
                 staging_path=stage,
@@ -757,29 +835,32 @@ class MediaService:
         ctx: _EntryRunContext,
     ) -> tuple[list[Artifact], Optional[BiliError]]:
         partial_error: Optional[BiliError] = None
-        if ctx.ffmpeg_bin is not None:
-            emit_event(
-                ctx.on_event,
-                StageEvent(task_id=ctx.task_id, stage="postprocessing", detail="repair_audio"),
-            )
-            try:
-                _run_with_cover_fallback(
-                    ff.repair_audio_container,
-                    staged_file,
-                    ctx.ffmpeg_bin,
-                    metadata=container_metadata,
-                    cover_path=cover_path,
-                    label="音频",
-                    add_warning=ctx.add_warning,
+        output_ext = ext
+        if ext.lower() in _MP4_AUDIO_EXTS:
+            if ctx.ffmpeg_bin is not None:
+                emit_event(
+                    ctx.on_event,
+                    StageEvent(task_id=ctx.task_id, stage="postprocessing", detail="repair_audio"),
                 )
-            except PostProcessError as exc:
-                ctx.add_warning("audio_repair_failed", exc.message)
-                partial_error = exc
-        else:
-            ctx.add_warning("ffmpeg_unavailable", "ffmpeg 不可用，跳过音频容器整理")
+                try:
+                    _run_with_cover_fallback(
+                        ff.repair_audio_container,
+                        staged_file,
+                        ctx.ffmpeg_bin,
+                        metadata=container_metadata,
+                        cover_path=cover_path,
+                        label="音频",
+                        add_warning=ctx.add_warning,
+                    )
+                    output_ext = "m4a"
+                except PostProcessError as exc:
+                    ctx.add_warning("audio_repair_failed", exc.message)
+                    partial_error = exc
+            else:
+                ctx.add_warning("ffmpeg_unavailable", "ffmpeg 不可用，跳过音频容器整理")
 
         dest = render_output_path(
-            ctx.audio_dir, template, variables, extension=ext, fallback_stem="audio"
+            ctx.audio_dir, template, variables, extension=output_ext, fallback_stem="audio"
         )
         emit_event(
             ctx.on_event, StageEvent(task_id=ctx.task_id, stage="publishing", detail=dest.name)
@@ -910,7 +991,7 @@ class MediaService:
             ctx.on_event, StageEvent(task_id=ctx.task_id, stage="postprocessing", detail=detail)
         )
         try:
-            with staging_dir(ctx.audio_dir) as audio_stage:
+            with staging_dir(ctx.audio_dir, on_warning=ctx.add_warning) as audio_stage:
                 staged_audio = audio_stage / "audio.m4a"
                 if is_raw_audio:
                     _run_with_cover_fallback(

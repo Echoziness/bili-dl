@@ -50,7 +50,6 @@ export function connectEvents(handlers) {
     "snapshot",
     "task_started",
     "sdk_event",
-    "task_cancelling",
     "task_finished",
     "qr_state",
   ];
@@ -64,6 +63,9 @@ export function connectEvents(handlers) {
       }
     });
   }
+  source.onopen = () => {
+    handlers.onOpen?.();
+  };
   source.onerror = () => {
     handlers.onError?.();
   };

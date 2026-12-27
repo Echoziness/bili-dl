@@ -45,7 +45,7 @@
 ## Quick Start
 
 ### Everyday Users: Windows Portable Bundle (Recommended)
-No Python or environment setup required. Download `bili-dl-v*-windows-x64.zip` from [GitHub Releases](https://github.com/Echoziness/bili-dl/releases/latest) → **right-click "Extract All"** → double-click **`bili-dl.exe`** (the extracted folder contains only `bili-dl.exe` and `_internal/`, with FFmpeg pre-bundled).
+No Python or environment setup required. Download `bili-dl-v*-windows-x64.zip` from [GitHub Releases](https://github.com/Echoziness/bili-dl/releases/latest) → **right-click "Extract All"** → double-click **`bili-dl.exe`** (the extracted folder contains only `bili-dl.exe`, `bili-dl.exe.config`, and `_internal/` — keep them together; FFmpeg is pre-bundled).
 
 > On first launch, Windows SmartScreen may warn because the open-source binary is unsigned — click **"More info → Run anyway"**.  
 > **Free & Open Source**: `bili-dl` is completely free under the MIT license. Official repository: `https://github.com/Echoziness/bili-dl`.

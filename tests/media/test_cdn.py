@@ -66,3 +66,16 @@ def test_rank_stream_urls_interleaves_distinct_hosts_within_tier() -> None:
     hw_b = "https://upos-sz-mirrorhw.bilivideo.com/1.m4s?n=2"
     hwb = "https://upos-sz-mirrorhwb.bilivideo.com/1.m4s?n=3"
     assert cdn.rank_stream_urls(hw_a, [hw_b, hwb]) == (hw_a, hwb, hw_b)
+
+
+def test_sanitize_diagnostic_redacts_hdnts_and_w_rid() -> None:
+    hdnts_clean = cdn.sanitize_diagnostic(
+        "GET https://upos-sz-mirrorhw.bilivideo.com/v.m4s?hdnts=exp=123~hmac=SECRET1 failed"
+    )
+    wrid_clean = cdn.sanitize_diagnostic(
+        "GET https://api.bilibili.com/x/player/wbi/playurl?w_rid=SECRET2&bvid=BV1 failed"
+    )
+    safe_clean = cdn.sanitize_diagnostic("GET https://upos-sz-mirrorhw.bilivideo.com/v.m4s?ok=1")
+    assert "SECRET1" not in hdnts_clean and "?..." in hdnts_clean
+    assert "SECRET2" not in wrid_clean and "?..." in wrid_clean
+    assert "ok=1" in safe_clean

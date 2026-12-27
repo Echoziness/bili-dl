@@ -540,3 +540,65 @@ def test_download_stream_never_slow_switches_from_upos_into_pcdn(
     assert res.bytes_written == total_size
     assert res.used_url_index == 0 and res.used_fallback_cdn is False
     assert seen_hosts == ["upos-sz-mirrorhw.bilivideo.com"]
+
+
+def test_download_stream_reuses_slow_healthy_upos_before_pcdn_when_backup_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chunk = b"D" * (64 * 1024)
+    total_size = 48 * len(chunk)  # 3 MiB
+    full_payload = chunk * 48
+    now = [0.0]
+    monkeypatch.setattr(stream.time, "monotonic", lambda: now[0])
+    seen_hosts: list[str] = []
+
+    class SlowChunkStream(httpx.SyncByteStream):
+        def __init__(self, start_offset: int) -> None:
+            self._start = start_offset
+
+        def __iter__(self):
+            pos = self._start
+            while pos < total_size:
+                now[0] += 1.0  # 64 KiB/s (< 512 KiB/s)
+                piece = full_payload[pos : pos + len(chunk)]
+                pos += len(piece)
+                yield piece
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        host = request.url.host or ""
+        seen_hosts.append(host)
+        if host == "upos-slow.bilivideo.com":
+            rng = request.headers.get("range")
+            if rng and rng.startswith("bytes="):
+                start = int(rng.split("=", 1)[1].split("-", 1)[0])
+                return httpx.Response(
+                    206,
+                    headers={"Content-Range": f"bytes {start}-{total_size - 1}/{total_size}"},
+                    stream=SlowChunkStream(start),
+                )
+            return httpx.Response(
+                200,
+                headers={"Content-Length": str(total_size)},
+                stream=SlowChunkStream(0),
+            )
+        if host == "upos-broken.bilivideo.com":
+            return httpx.Response(502)
+        raise AssertionError("PCDN must not be touched when healthy slow UPOS can finish")
+
+    dest = tmp_path / "recover_slow.m4s"
+    with BiliHttpClient(transport=httpx.MockTransport(handler)) as http:
+        res = stream.download_stream(
+            http,
+            [
+                "https://upos-slow.bilivideo.com/v.m4s",
+                "https://upos-broken.bilivideo.com/v.m4s",
+                "https://xy27x159x98x116xy.mcdn.bilivideo.cn/v.m4s",
+            ],
+            dest,
+        )
+
+    assert res.bytes_written == total_size
+    assert dest.read_bytes() == full_payload
+    assert seen_hosts[0] == "upos-slow.bilivideo.com"
+    assert "upos-broken.bilivideo.com" in seen_hosts
+    assert seen_hosts[-1] == "upos-slow.bilivideo.com"

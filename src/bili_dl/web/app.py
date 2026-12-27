@@ -54,7 +54,7 @@ from ..core.models import (
 )
 from ..core.paths import default_config_file, expand_path
 from ..core.requests import RequestDefaults
-from ..targets.lists import classify_input, validate_list_target
+from ..targets.lists import parse_user_input, validate_list_target
 from ..targets.resolver import PartSelector, parse_batch_text, validate_video_target
 from .runtime import ClientFactory, TaskBusyError, WebRuntime
 from .security import (
@@ -441,7 +441,7 @@ async def _post_qr_cancel(request: Request) -> Response:
 
 async def _post_logout(request: Request) -> Response:
     runtime = _ctx(request).runtime
-    runtime.cancel_qr_login()
+    runtime.reset_qr_state()
 
     def _do() -> dict[str, Any]:
         with runtime.open_client() as client:
@@ -461,19 +461,14 @@ async def _post_classify(request: Request) -> Response:
         raw = ""
     elif not isinstance(raw, str):
         raise ConfigError(ErrorCode.CONFIG_INVALID, "参数 text 必须是字符串。")
-    trimmed = raw.strip()
-    if not trimmed:
-        return JSONResponse({"kind": "empty", "target": "", "count": 0, "text": ""})
-    kind = classify_input(trimmed)
-    if kind == "batch":
-        lines = parse_batch_text(trimmed)
-        return JSONResponse({"kind": "batch", "target": "", "count": len(lines), "text": trimmed})
+    parsed = parse_user_input(raw)
+    text_out = "\n".join(parsed.items) if parsed.kind == "batch" else (parsed.target or raw.strip())
     return JSONResponse(
         {
-            "kind": kind,
-            "target": trimmed,
-            "count": 1 if kind in {"video", "list"} else 0,
-            "text": trimmed,
+            "kind": parsed.kind,
+            "target": parsed.target,
+            "count": parsed.count,
+            "text": text_out,
         }
     )
 
@@ -901,14 +896,15 @@ def prepare_web_server(
     desktop: Optional[DesktopBridge] = None,
 ) -> PreparedWebServer:
     """Bind a TCP socket and construct the configured Web UI server without CLI side effects."""
-    security = SecurityManager.for_bind(host, password=password)
-    effective_port = port if port is not None else (0 if is_loopback_host(host) else 8765)
+    bind_host = host.strip().strip("[]")
+    security = SecurityManager.for_bind(bind_host, password=password)
+    effective_port = port if port is not None else (0 if is_loopback_host(bind_host) else 8765)
     resolved_proxy = config.resolved_proxy(proxy)
 
-    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    family = socket.AF_INET6 if ":" in bind_host else socket.AF_INET
     sock = socket.socket(family, socket.SOCK_STREAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    sock.bind((host, effective_port))
+    sock.bind((bind_host, effective_port))
     bound_port = int(sock.getsockname()[1])
 
     handle = _ServerHandle(config)
@@ -929,7 +925,9 @@ def prepare_web_server(
     handle.bind_config_box(app.state.config_box)
 
     display_host = (
-        "127.0.0.1" if host in {"0.0.0.0", ""} else (f"[{host}]" if ":" in host else host)
+        "127.0.0.1"
+        if bind_host in {"0.0.0.0", ""}
+        else (f"[{bind_host}]" if ":" in bind_host else bind_host)
     )
     base_url = f"http://{display_host}:{bound_port}"
     launch_url = (
@@ -940,7 +938,7 @@ def prepare_web_server(
     return PreparedWebServer(
         app=app,
         sock=sock,
-        host=host,
+        host=bind_host,
         port=bound_port,
         security=security,
         base_url=base_url,

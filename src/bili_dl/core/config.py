@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import tempfile
 import tomllib
@@ -267,6 +268,7 @@ def load_config(path: Path) -> AppConfig:
     if (
         isinstance(timeout_raw, bool)
         or not isinstance(timeout_raw, (int, float))
+        or not math.isfinite(timeout_raw)
         or timeout_raw <= 0
     ):
         raise ConfigError(ErrorCode.CONFIG_INVALID, "配置项 network.timeout 必须是正数")
@@ -313,7 +315,7 @@ def load_config(path: Path) -> AppConfig:
 
 
 def _toml_str(value: str) -> str:
-    return json.dumps(value, ensure_ascii=False)
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
 
 
 def dump_config_toml(cfg: AppConfig, *, strip_proxy_auth: bool = True) -> str:

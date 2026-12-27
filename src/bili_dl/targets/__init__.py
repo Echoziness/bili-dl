@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from .lists import (
+    ClassifiedInput,
     ParsedListReference,
     classify_input,
     parse_list_reference,
+    parse_user_input,
     resolve_list_reference,
     validate_list_target,
 )
@@ -30,6 +32,7 @@ from .resolver import (
 
 __all__ = [
     "VIDEO_INFO_API",
+    "ClassifiedInput",
     "PageMeta",
     "ParsedListReference",
     "ParsedReference",
@@ -44,6 +47,7 @@ __all__ = [
     "parse_batch_text",
     "parse_list_reference",
     "parse_reference",
+    "parse_user_input",
     "read_batch_file",
     "resolve_list_reference",
     "resolve_target",

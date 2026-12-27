@@ -1,0 +1,395 @@
+"""Cross-layer handoff seam tests (fast, in-process, zero external network).
+
+Unlike isolated unit tests, each test here feeds the verbatim output of one
+layer directly into the next layer so format, parsing, warning, and security
+boundaries can never silently drift apart.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import Optional
+
+import httpx
+import pytest
+from starlette.testclient import TestClient
+
+from bili_dl import (
+    AppConfig,
+    BiliClient,
+    CommentDepth,
+    Credential,
+    DigestFormat,
+    MemorySessionStore,
+    SessionSnapshot,
+    TaskStatus,
+)
+from bili_dl.core.config import PathsConfig
+from bili_dl.core.http import BiliHttpClient
+from bili_dl.media import cdn, stream
+from bili_dl.targets import read_batch_file
+from bili_dl.web.app import create_app
+from bili_dl.web.security import SecurityManager
+
+BV1 = "BV1ra411d7xU"
+BV2 = "BV1Got26ZE5K"
+IMG_KEY = "7cd084941338484aae1ad9425b84077c"
+SUB_KEY = "4932caff0ff746eab6f01bf08b70ac45"
+
+
+def _make_seam_transport() -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        host = request.url.host or ""
+
+        if host == "b23.tv":
+            return httpx.Response(
+                302, headers={"Location": f"https://www.bilibili.com/video/{BV1}"}
+            )
+        if path == "/x/web-interface/nav":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "isLogin": True,
+                        "uname": "seam_user",
+                        "wbi_img": {
+                            "img_url": f"https://i0.hdslb.com/bfs/wbi/{IMG_KEY}.png",
+                            "sub_url": f"https://i0.hdslb.com/bfs/wbi/{SUB_KEY}.png",
+                        },
+                    },
+                },
+            )
+        if path == "/x/web-interface/view":
+            bvid = request.url.params.get("bvid", BV1)
+            aid = 1001 if bvid == BV1 else 1002
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "aid": aid,
+                        "bvid": bvid,
+                        "title": f"接缝视频_{bvid}",
+                        "owner": {"name": "接缝UP", "mid": 77},
+                        "pic": f"https://i0.hdslb.com/bfs/archive/{bvid}.jpg",
+                        "duration": 120,
+                        "pubdate": 1700000000,
+                        "pages": [{"cid": aid * 10, "page": 1, "part": "P1", "duration": 120}],
+                    },
+                },
+            )
+        if path == "/x/player/wbi/v2":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "subtitle": {
+                            "subtitles": [
+                                {
+                                    "lan": "zh-CN",
+                                    "lan_doc": "中文",
+                                    "subtitle_url": "//aisubtitle.hdslb.com/bfs/subtitle/seam.json",
+                                }
+                            ]
+                        }
+                    },
+                },
+            )
+        if host == "aisubtitle.hdslb.com":
+            return httpx.Response(
+                200, json={"body": [{"from": 1.0, "to": 3.0, "content": "接缝字幕"}]}
+            )
+        if host == "i0.hdslb.com":
+            return httpx.Response(
+                200, headers={"Content-Type": "image/jpeg"}, content=b"\xff\xd8\xff\xe0seamjpg"
+            )
+        if path == "/x/v2/reply/wbi/main":
+            return httpx.Response(200, json={"code": -352, "message": "风控拦截"})
+        if path == "/x/v3/fav/resource/list":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "info": {"title": "接缝收藏夹", "media_count": 3},
+                        "has_more": False,
+                        "medias": [
+                            {
+                                "bvid": BV1,
+                                "title": "有效视频1",
+                                "type": 2,
+                                "attr": 0,
+                                "duration": 60,
+                                "upper": {"name": "UP1"},
+                            },
+                            {
+                                "bvid": "BV1dead000000",
+                                "title": "已失效视频",
+                                "type": 2,
+                                "attr": 9,
+                                "upper": {"name": "UPX"},
+                            },
+                            {
+                                "bvid": BV2,
+                                "title": "有效视频2",
+                                "type": 2,
+                                "attr": 0,
+                                "duration": 90,
+                                "upper": {"name": "UP2"},
+                            },
+                        ],
+                    },
+                },
+            )
+        return httpx.Response(404)
+
+    return httpx.MockTransport(handler)
+
+
+def _make_client(tmp_path: Path) -> BiliClient:
+    cfg = AppConfig(paths=PathsConfig(output_dir=tmp_path / "out", audio_dir=tmp_path / "audio"))
+    store = MemorySessionStore(
+        SessionSnapshot(
+            credential=Credential(sessdata="s", bili_jct="j", dedeuserid="1"),
+            renewal=None,
+        )
+    )
+    return BiliClient(
+        config=cfg,
+        session_store=store,
+        proxy="",
+        transport=_make_seam_transport(),
+        page_delay=0.0,
+    )
+
+
+def _wait_web_idle(app: object, timeout: float = 3.0) -> None:
+    runtime = app.state.runtime  # type: ignore[attr-defined]
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if runtime.snapshot()["active_task"] is None:
+            return
+        time.sleep(0.01)
+    raise AssertionError("WebRuntime task did not finish within timeout")
+
+
+class _StubDesktop:
+    def __init__(self) -> None:
+        self.revealed: list[Path] = []
+
+    def pick_directory(self, initial_dir: Optional[Path] = None) -> Optional[Path]:
+        return initial_dir
+
+    def reveal_path(self, path: Path) -> bool:
+        self.revealed.append(path)
+        return True
+
+
+# ── Seam 1: Dirty Input -> /api/classify -> /api/resolve -> /api/tasks/run ──
+
+
+@pytest.mark.parametrize(
+    ("raw_input", "expected_bvid"),
+    [
+        (f"# 来源: https://www.bilibili.com/list/ml123456\n{BV1}\n", BV1),
+        (f"【手机分享标题】\n{BV1}", BV1),
+        ("【手机短链分享】\nhttps://b23.tv/abc123", BV1),
+        (f"《https://www.bilibili.com/video/{BV2}》", BV2),
+    ],
+)
+def test_seam_web_classify_to_resolve_and_run_pipeline(
+    tmp_path: Path, raw_input: str, expected_bvid: str
+) -> None:
+    cfg = AppConfig(paths=PathsConfig(output_dir=tmp_path / "out", audio_dir=tmp_path / "audio"))
+    sec = SecurityManager.for_bind("127.0.0.1")
+    app = create_app(
+        config=cfg,
+        config_path=tmp_path / "config.toml",
+        security=sec,
+        client_factory=lambda: _make_client(tmp_path),
+    )
+
+    with TestClient(app, base_url="http://127.0.0.1") as tc:
+        tc.get(f"/?token={sec.policy.launch_token}")
+
+        cls = tc.post("/api/classify", json={"text": raw_input}).json()
+        assert cls["kind"] == "video" and cls["target"]
+
+        resolved = tc.post("/api/resolve", json={"target": cls["target"]})
+        assert resolved.status_code == 200, resolved.text
+        resolved_url = resolved.json()["video"]["url"]
+        assert expected_bvid in resolved_url
+
+        run_resp = tc.post("/api/tasks/run", json={"action": "cover", "target": resolved_url})
+        assert run_resp.status_code == 202
+        _wait_web_idle(app)
+
+    saved_covers = list((tmp_path / "out").glob(f"*{expected_bvid}*.jpg"))
+    assert len(saved_covers) == 1
+
+
+# ── Seam 2: fetch_list -> save_list (.txt) -> read_batch_file -> run_batch ──
+
+
+def test_seam_list_export_to_batch_file_roundtrip_and_run_batch(tmp_path: Path) -> None:
+    list_file = tmp_path / "fav.txt"
+    cover_dir = tmp_path / "covers"
+    with _make_client(tmp_path) as client:
+        vlist = client.fetch_list("ml123456", client.defaults.list(max_items=10))
+        assert vlist.valid_count == 2 and vlist.invalid_count == 1
+
+        saved = client.save_list(vlist, client.defaults.list(output_file=list_file))
+        assert saved.status == TaskStatus.SUCCEEDED
+        assert saved.artifacts[0].path == list_file
+
+        # Round-trip the rendered manifest through read_batch_file() into run_batch().
+        targets = read_batch_file(saved.artifacts[0].path)
+        assert targets == [BV1, BV2]
+
+        batch = client.run_batch(targets, client.defaults.cover(output_dir=cover_dir))
+        assert batch.ok and batch.succeeded == 2
+        assert len(list(cover_dir.glob("*.jpg"))) == 2
+
+
+# ── Seam 3: build_digest (with warnings) -> save_digest (JSON & MD) ──
+
+
+def test_seam_build_digest_warnings_propagate_without_polluting_export_schema(
+    tmp_path: Path,
+) -> None:
+    with _make_client(tmp_path) as client:
+        digest = client.build_digest(
+            BV1,
+            client.defaults.digest(
+                comment_depth=CommentDepth.BRIEF,
+                output_format=DigestFormat.JSON,
+            ),
+        )
+        assert any(w.code == "comment_rate_limited" for w in digest.warnings)
+        # Domain warnings must NOT leak into the exported JSON schema payload.
+        assert "warnings" not in digest.payload
+
+        saved = client.save_digest(
+            digest,
+            client.defaults.digest(output_dir=tmp_path, output_format=DigestFormat.JSON),
+        )
+        assert saved.status == TaskStatus.SUCCEEDED
+        assert saved.warnings == digest.warnings
+        exported = json.loads(saved.artifacts[0].path.read_text(encoding="utf-8"))
+        assert "warnings" not in exported
+        assert exported["comments"]["status"] == "rate_limited"
+
+
+# ── Seam 4: WebRuntime task artifact -> /api/desktop/reveal allowlist ──
+
+
+def test_seam_web_task_artifact_passes_desktop_reveal_allowlist(tmp_path: Path) -> None:
+    cfg = AppConfig(paths=PathsConfig(output_dir=tmp_path / "out", audio_dir=tmp_path / "audio"))
+    sec = SecurityManager.for_bind("127.0.0.1")
+    desktop = _StubDesktop()
+    app = create_app(
+        config=cfg,
+        config_path=tmp_path / "config.toml",
+        security=sec,
+        client_factory=lambda: _make_client(tmp_path),
+        desktop=desktop,
+    )
+
+    custom_dir = tmp_path / "custom_out"
+    with TestClient(app, base_url="http://127.0.0.1") as tc:
+        tc.get(f"/?token={sec.policy.launch_token}")
+
+        resp = tc.post(
+            "/api/tasks/run",
+            json={"action": "cover", "target": BV1, "output_dir": str(custom_dir)},
+        )
+        assert resp.status_code == 202
+        _wait_web_idle(app)
+
+        produced = list(custom_dir.glob(f"*{BV1}*.jpg"))
+        assert len(produced) == 1
+        # Recorded artifact outside default output_dir MUST pass reveal allowlist.
+        reveal_ok = tc.post("/api/desktop/reveal", json={"path": str(produced[0])})
+        assert reveal_ok.status_code == 200 and reveal_ok.json()["opened"] is True
+        assert desktop.revealed == [produced[0].resolve()]
+
+        # Unrelated outside path and UNC path MUST still be blocked.
+        outside = tmp_path / "secret.txt"
+        outside.write_text("no", encoding="utf-8")
+        assert tc.post("/api/desktop/reveal", json={"path": str(outside)}).status_code == 403
+        assert (
+            tc.post("/api/desktop/reveal", json={"path": r"\\evil-host\share\a.mp4"}).status_code
+            == 403
+        )
+
+
+# ── Seam 5: rank_stream_urls -> download_stream slow failover & recovery ──
+
+
+def test_seam_cdn_ranking_into_stream_slow_failover_and_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ranked = cdn.rank_stream_urls(
+        "https://xy27x159x98x116xy.mcdn.bilivideo.cn/v.m4s?os=mcdn",
+        [
+            "https://upos-sz-mirrorhw.bilivideo.com/v1.m4s",
+            "https://upos-sz-mirrorhw.bilivideo.com/v2.m4s",
+            "https://upos-sz-mirrorcos.bilivideo.com/v3.m4s",
+        ],
+    )
+    # Interleaved distinct UPOS hosts come before PCDN.
+    assert ranked[0] == "https://upos-sz-mirrorhw.bilivideo.com/v1.m4s"
+    assert ranked[1] == "https://upos-sz-mirrorcos.bilivideo.com/v3.m4s"
+    assert ranked[-1].startswith("https://xy27x159x98x116xy.mcdn.bilivideo.cn/")
+
+    chunk = b"S" * (64 * 1024)
+    total_size = 48 * len(chunk)  # 3 MiB
+    full_payload = chunk * 48
+    now = [0.0]
+    monkeypatch.setattr(stream.time, "monotonic", lambda: now[0])
+    seen_paths: list[str] = []
+
+    class SlowResumeStream(httpx.SyncByteStream):
+        def __init__(self, start: int) -> None:
+            self._start = start
+
+        def __iter__(self):
+            pos = self._start
+            while pos < total_size:
+                now[0] += 1.0  # 64 KiB/s (< 512 KiB/s)
+                piece = full_payload[pos : pos + len(chunk)]
+                pos += len(piece)
+                yield piece
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_paths.append(f"{request.url.host}{request.url.path}")
+        if request.url.path == "/v1.m4s":
+            rng = request.headers.get("range")
+            if rng and rng.startswith("bytes="):
+                start = int(rng.split("=", 1)[1].split("-", 1)[0])
+                return httpx.Response(
+                    206,
+                    headers={"Content-Range": f"bytes {start}-{total_size - 1}/{total_size}"},
+                    stream=SlowResumeStream(start),
+                )
+            return httpx.Response(
+                200, headers={"Content-Length": str(total_size)}, stream=SlowResumeStream(0)
+            )
+        if request.url.path in {"/v2.m4s", "/v3.m4s"}:
+            return httpx.Response(502)
+        raise AssertionError("PCDN must never be used while healthy slow UPOS v1 can finish")
+
+    dest = tmp_path / "seam.m4s"
+    with BiliHttpClient(transport=httpx.MockTransport(handler)) as http:
+        res = stream.download_stream(http, ranked, dest)
+
+    assert res.bytes_written == total_size
+    assert dest.read_bytes() == full_payload
+    assert seen_paths[0] == "upos-sz-mirrorhw.bilivideo.com/v1.m4s"
+    assert "upos-sz-mirrorcos.bilivideo.com/v3.m4s" in seen_paths
+    assert seen_paths[-1] == "upos-sz-mirrorhw.bilivideo.com/v1.m4s"

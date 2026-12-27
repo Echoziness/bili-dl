@@ -137,3 +137,11 @@ def test_security_headers_include_csp_and_no_store() -> None:
     page_h = sec.response_headers(is_api=False)
     assert "script-src 'self'" in page_h["Content-Security-Policy"]
     assert "https://*.hdslb.com" in page_h["Content-Security-Policy"]
+
+
+def test_failed_password_tracking_is_bounded() -> None:
+    sec = SecurityManager.for_bind("0.0.0.0", password="secret")
+    for idx in range(1200):
+        res = sec.verify_password("wrong", f"192.0.2.{idx}")
+        assert res.ok is False
+    assert len(sec._failed) <= 1024

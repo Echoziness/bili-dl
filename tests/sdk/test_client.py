@@ -19,7 +19,9 @@ from bili_dl import (
     MediaMode,
     MediaRequest,
     MemorySessionStore,
+    SessionSnapshot,
     SubtitleRequest,
+    TaskResult,
     TaskStatus,
 )
 
@@ -243,3 +245,64 @@ def test_sdk_not_logged_in_returns_structured_auth_error(tmp_path: Path) -> None
         res = client.download_subtitles(BV1, SubtitleRequest(output_dir=tmp_path))
         assert res.status == TaskStatus.FAILED
         assert res.error is not None and res.error.code == ErrorCode.AUTH_NOT_LOGGED_IN
+
+
+def test_sdk_inspect_video_avoids_duplicate_view_and_mid_batch_cancel_keeps_length(
+    tmp_path: Path,
+) -> None:
+    from bili_dl.cli.presenter import EXIT_CANCELLED, exit_code_for_result
+    from bili_dl.core.models import BatchResult
+
+    view_calls = 0
+    base_handler = _sdk_transport().handler
+
+    def counting_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal view_calls
+        if request.url.path == "/x/web-interface/view":
+            view_calls += 1
+        return base_handler(request)
+
+    store = MemorySessionStore(
+        SessionSnapshot(
+            credential=Credential(sessdata="s", bili_jct="j", dedeuserid="1"),
+            renewal=None,
+        )
+    )
+    with BiliClient(
+        session_store=store,
+        proxy="",
+        transport=httpx.MockTransport(counting_handler),
+        page_delay=0.0,
+    ) as client:
+        inspected = client.inspect_video(BV1)
+        assert inspected.meta.bvid == BV1 and inspected.subtitle_probed is True
+        assert view_calls == 1
+
+        from bili_dl import ArtifactEvent
+
+        token = CancelToken()
+
+        def cancel_after_first(evt: object) -> None:
+            if isinstance(evt, ArtifactEvent):
+                token.cancel()
+
+        batch = client.run_batch(
+            [BV1, BV2, BV1],
+            client.defaults.cover(output_dir=tmp_path),
+            on_event=cancel_after_first,
+            cancel=token,
+        )
+        assert len(batch.items) == 3
+        assert batch.items[0].status == TaskStatus.SUCCEEDED
+        assert batch.items[1].status == TaskStatus.CANCELLED
+        assert batch.items[2].status == TaskStatus.CANCELLED
+        assert batch.status == TaskStatus.CANCELLED
+
+    # Batch with prior failure + subsequent cancel must still exit 130.
+    mixed = BatchResult(
+        items=(
+            TaskResult(target=BV1, status=TaskStatus.FAILED),
+            TaskResult(target=BV2, status=TaskStatus.CANCELLED),
+        )
+    )
+    assert exit_code_for_result(mixed) == EXIT_CANCELLED
