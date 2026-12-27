@@ -20,11 +20,9 @@ jobs:
       - run: uv run pytest
       - run: uv run python scripts/release.py check "$GITHUB_REF_NAME"
 
-  publish:
+  build-dist:
     needs: test
     runs-on: ubuntu-latest
-    permissions:
-      id-token: write
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -70,7 +68,11 @@ jobs:
           actual = os.environ["GITHUB_REF_NAME"]
           if actual != expected:
               raise SystemExit(f"tag {actual!r} does not match package version {expected!r}")
-      - uses: pypa/gh-action-pypi-publish@release/v1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-dist
+          path: dist/*
+          if-no-files-found: error
 
   build-windows:
     needs: test
@@ -101,6 +103,19 @@ jobs:
             dist/bili-dl-v*-windows-x64.zip
             dist/bili-dl-v*-windows-x64.zip.sha256
           if-no-files-found: error
+
+  publish:
+    # Only upload to PyPI once both Python distributions and Windows portable builds succeed.
+    needs: [build-dist, build-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
 
   release:
     needs: [publish, build-windows]
