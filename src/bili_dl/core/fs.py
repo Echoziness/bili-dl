@@ -143,6 +143,14 @@ def _render_segment_within_budget(
     return "".join(allocated.get(i, text) for i, (_, text) in enumerate(cleaned))
 
 
+def _canonical_path(path: Path) -> Path:
+    """Resolve *path* consistently, normalizing Windows extended-length ``\\\\?\\`` drive prefixes."""
+    raw = str(path.resolve())
+    if os.name == "nt" and raw.startswith("\\\\?\\") and len(raw) >= 6 and raw[5] == ":":
+        raw = raw[4:]
+    return Path(raw)
+
+
 def render_output_path(
     root_dir: Path,
     template: str,
@@ -182,8 +190,8 @@ def render_output_path(
                 sanitize_segment(rendered, max_bytes=_DIR_SEGMENT_MAX_BYTES, fallback="folder")
             )
 
-    resolved_root = root_dir.resolve()
-    candidate = resolved_root.joinpath(*sanitized).resolve()
+    resolved_root = _canonical_path(root_dir)
+    candidate = _canonical_path(resolved_root.joinpath(*sanitized))
     if not candidate.is_relative_to(resolved_root) or candidate == resolved_root:
         raise ConfigError(ErrorCode.CONFIG_INVALID, "文件名模板解析结果越界，已拒绝")
     return root_dir.joinpath(*sanitized)

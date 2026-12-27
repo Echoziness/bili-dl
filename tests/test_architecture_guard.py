@@ -383,10 +383,33 @@ def test_sdk_domain_value_objects_are_frozen_and_carry_uniform_warnings() -> Non
     """Public domain value objects must be frozen dataclasses, with uniform warnings on builders."""
     import dataclasses
 
-    from bili_dl import TaskResult, VideoDigest, VideoInspection, VideoList, VideoMeta
+    from bili_dl import (
+        ProgressSnapshot,
+        QueueEvent,
+        QueueSnapshot,
+        TaskResult,
+        TaskSnapshot,
+        TaskSpec,
+        VideoDigest,
+        VideoInspection,
+        VideoList,
+        VideoMeta,
+    )
     from bili_dl.targets import ClassifiedInput
 
-    for cls in (VideoMeta, VideoInspection, VideoDigest, VideoList, TaskResult, ClassifiedInput):
+    for cls in (
+        VideoMeta,
+        VideoInspection,
+        VideoDigest,
+        VideoList,
+        TaskResult,
+        ClassifiedInput,
+        TaskSpec,
+        ProgressSnapshot,
+        TaskSnapshot,
+        QueueSnapshot,
+        QueueEvent,
+    ):
         assert dataclasses.is_dataclass(cls), f"{cls.__name__} must be a dataclass"
         params = getattr(cls, "__dataclass_params__", None)
         assert params is not None and params.frozen, f"{cls.__name__} must be frozen=True"
@@ -404,6 +427,16 @@ def test_top_level_package_never_exports_low_level_services() -> None:
 
     leaked = [name for name in bili_dl.__all__ if name.endswith("Service")]
     assert not leaked, f"Top-level bili_dl.__all__ leaks low-level Services: {leaked}"
+
+
+def test_frontends_never_reimplement_single_slot_scheduler() -> None:
+    """Web and TUI must delegate task scheduling to Core TaskQueue rather than TaskBusyError."""
+    for pkg in ("web", "tui"):
+        for py_file in sorted((SRC_ROOT / pkg).rglob("*.py")):
+            source = py_file.read_text(encoding="utf-8")
+            assert "TaskBusyError" not in source, (
+                f"{py_file.relative_to(SRC_ROOT)} reintroduces private single-slot TaskBusyError"
+            )
 
 
 def test_public_sdk_contract_snapshot() -> None:
@@ -458,6 +491,7 @@ def test_public_sdk_contract_snapshot() -> None:
         "FileSessionStore",
         "HttpStatusError",
         "InvalidReferenceError",
+        "JobState",
         "ListItem",
         "ListKind",
         "ListRequest",
@@ -478,9 +512,12 @@ def test_public_sdk_contract_snapshot() -> None:
         "PathsConfig",
         "PostProcessError",
         "ProgressEvent",
+        "ProgressSnapshot",
         "QrExpiredError",
         "QrSession",
         "QualityPreference",
+        "QueueEvent",
+        "QueueSnapshot",
         "RateLimitedError",
         "RenewalState",
         "RequestDefaults",
@@ -494,8 +531,12 @@ def test_public_sdk_contract_snapshot() -> None:
         "SubtitleTrack",
         "TargetError",
         "TargetKind",
+        "TaskExecutor",
+        "TaskQueue",
         "TaskRequest",
         "TaskResult",
+        "TaskSnapshot",
+        "TaskSpec",
         "TaskStatus",
         "UnsupportedTargetError",
         "VideoCodecPreference",
@@ -525,6 +566,7 @@ def test_public_sdk_contract_snapshot() -> None:
         "auth_status": ["self"],
         "build_digest": ["self", "target", "request", "on_event", "cancel"],
         "close": ["self"],
+        "create_queue": ["self", "max_workers", "max_history", "max_queued"],
         "download_comments": ["self", "target", "request", "on_event", "cancel"],
         "download_cover": ["self", "target", "request", "on_event", "cancel"],
         "download_digest": ["self", "target", "request", "on_event", "cancel"],
@@ -539,7 +581,7 @@ def test_public_sdk_contract_snapshot() -> None:
         "logout": ["self"],
         "resolve_video": ["self", "target", "parts"],
         "run": ["self", "target", "request", "on_event", "cancel"],
-        "run_batch": ["self", "targets", "request", "on_event", "cancel"],
+        "run_batch": ["self", "targets", "request", "on_event", "cancel", "max_workers"],
         "save_digest": ["self", "digest", "request", "target", "on_event"],
         "save_list": ["self", "vlist", "request", "target", "on_event"],
     }
@@ -551,3 +593,36 @@ def test_public_sdk_contract_snapshot() -> None:
     assert actual_methods == expected_methods, (
         "Public BiliClient method contract changed; update SemVer, CHANGELOG, and this snapshot."
     )
+
+    expected_enums = {
+        "ArtifactKind": [
+            "video",
+            "audio",
+            "subtitle",
+            "comments",
+            "replies",
+            "cover",
+            "digest",
+            "list",
+        ],
+        "TargetKind": ["video"],
+        "JobState": [
+            "queued",
+            "running",
+            "succeeded",
+            "partial",
+            "skipped",
+            "cancelled",
+            "failed",
+        ],
+        "TaskStatus": ["succeeded", "partial", "skipped", "cancelled", "failed"],
+        "ListKind": ["collection", "series", "favorite", "space", "watchlater"],
+        "MediaMode": ["all", "video", "audio", "subtitle"],
+        "ConflictPolicy": ["skip", "overwrite", "rename"],
+    }
+    for enum_name, expected_values in expected_enums.items():
+        enum_cls = getattr(bili_dl, enum_name)
+        actual_values = [member.value for member in enum_cls]
+        assert actual_values == expected_values, (
+            f"Public enum {enum_name} members changed; update SemVer, CHANGELOG, and this snapshot."
+        )

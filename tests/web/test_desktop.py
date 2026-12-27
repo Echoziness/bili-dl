@@ -302,20 +302,28 @@ def test_desktop_webview_exception_falls_back_with_fresh_server(
     assert len(served_urls) == 1 and "token=" in served_urls[0]
 
 
-def test_web_runtime_extracts_first_batch_error_for_failed_and_partial() -> None:
-    import threading
-
+def test_web_runtime_publishes_partial_and_auth_short_circuit_events(tmp_path: Path) -> None:
+    from bili_dl.core import CoverRequest, ErrorCode, ErrorInfo, TaskResult, TaskSpec, TaskStatus
     from bili_dl.web.runtime import WebRuntime
 
     class DummyClient:
-        def __enter__(self) -> DummyClient:
-            return self
+        def run(self, target: str, _req: object, **_kw: object) -> TaskResult:
+            if target == "BV1":
+                return TaskResult(
+                    target,
+                    TaskStatus.PARTIAL,
+                    error=ErrorInfo(ErrorCode.POSTPROCESS_FAILED, "音频提取失败"),
+                )
+            return TaskResult(
+                target,
+                TaskStatus.FAILED,
+                error=ErrorInfo(ErrorCode.AUTH_NOT_LOGGED_IN, "请先登录"),
+            )
 
-        def __exit__(self, *_a: object) -> None:
+        def close(self) -> None:
             return None
 
     rt = WebRuntime(lambda: DummyClient())  # type: ignore[arg-type, return-value]
-    done = threading.Event()
     finished: list[dict[str, object]] = []
 
     orig_publish = rt.bus.publish
@@ -323,30 +331,20 @@ def test_web_runtime_extracts_first_batch_error_for_failed_and_partial() -> None
     def capture(etype: str, data: dict[str, object]) -> None:
         if etype == "task_finished":
             finished.append(data)
-            done.set()
         orig_publish(etype, data)
 
     rt.bus.publish = capture  # type: ignore[method-assign]
 
-    rt.start_task(
-        "batch",
-        "批量",
-        lambda _c, _e, _k: {
-            "batch_result": {
-                "status": "partial",
-                "items": [
-                    {"status": "succeeded", "error": None},
-                    {
-                        "status": "failed",
-                        "error": {"code": "auth_not_logged_in", "message": "请先登录"},
-                    },
-                ],
-            }
-        },
-    )
-    assert done.wait(timeout=2.0)
-    assert finished[0]["status"] == "partial"
-    assert finished[0]["error"] == {"code": "auth_not_logged_in", "message": "请先登录"}
+    req = CoverRequest(output_dir=tmp_path)
+    try:
+        rt.submit_tasks([TaskSpec("BV1", req), TaskSpec("BV2", req), TaskSpec("BV3", req)])
+        assert rt.queue.wait_idle(timeout=2.0)
+        assert [item["status"] for item in finished] == ["partial", "failed", "failed"]
+        assert finished[0]["error"] == {"code": "postprocess_failed", "message": "音频提取失败"}
+        assert finished[1]["error"] == {"code": "auth_not_logged_in", "message": "请先登录"}
+        assert finished[2]["error"] == {"code": "auth_not_logged_in", "message": "请先登录"}
+    finally:
+        rt.shutdown()
 
 
 def test_desktop_runtime_error_falls_back_with_fresh_server(

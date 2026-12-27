@@ -54,6 +54,7 @@ class ErrorCode(StrEnum):
 
     # Lifecycle
     CANCELLED = "cancelled"
+    INTERNAL_ERROR = "internal_error"
 
 
 @dataclass(frozen=True)

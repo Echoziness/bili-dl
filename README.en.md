@@ -209,4 +209,4 @@ Global options (`--config`, `--session-dir`, `--proxy`, `--no-color`, `-q/--quie
 - [Usage Guide (ZH)](https://github.com/Echoziness/bili-dl/blob/main/docs/usage.md) · [Upgrading from 0.5.x](https://github.com/Echoziness/bili-dl/blob/main/docs/usage.md#从-05x-升级到-10) · [Changelog](https://github.com/Echoziness/bili-dl/blob/main/CHANGELOG.md) · [Issues](https://github.com/Echoziness/bili-dl/issues)
 - [Development Guide (ZH)](https://github.com/Echoziness/bili-dl/blob/main/docs/development.md) · [Troubleshooting (ZH)](https://github.com/Echoziness/bili-dl/blob/main/docs/troubleshooting.md) · [Third-Party Notices](https://github.com/Echoziness/bili-dl/blob/main/docs/third-party.md)
 
-Released under the [MIT License](https://github.com/Echoziness/bili-dl/blob/main/LICENSE).
+Released under the [MIT License](https://github.com/Echoziness/bili-dl/blob/main/LICENSE). Intended strictly for personal study, offline archiving, and AI text summarization of regular user-submitted videos (BV/AV); please respect creator copyrights and platform terms of service, and do not use this tool for commercial redistribution or copyrighted OGV/paid content.

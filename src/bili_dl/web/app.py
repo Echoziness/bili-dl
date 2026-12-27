@@ -38,7 +38,7 @@ from .. import __version__
 from ..client import BiliClient
 from ..core.config import AppConfig, proxy_display_label, write_config
 from ..core.errors import BiliError, ConfigError, ErrorCode
-from ..core.events import STAGE_LABELS, CancelToken, EventSink
+from ..core.events import STAGE_LABELS
 from ..core.models import (
     DEFAULT_COMMENT_LIMIT,
     DEFAULT_LIST_MAX_ITEMS,
@@ -53,10 +53,11 @@ from ..core.models import (
     TaskRequest,
 )
 from ..core.paths import default_config_file, expand_path
+from ..core.queue import TaskSpec
 from ..core.requests import RequestDefaults
 from ..targets.lists import parse_user_input, validate_list_target
 from ..targets.resolver import PartSelector, parse_batch_text, validate_video_target
-from .runtime import ClientFactory, TaskBusyError, WebRuntime
+from .runtime import ClientFactory, WebRuntime
 from .security import (
     MAX_JSON_BODY_BYTES,
     SESSION_COOKIE_NAME,
@@ -305,10 +306,6 @@ class _SecurityMiddleware:
         await self._app(scope, receive, send_with_headers)
 
 
-def _handle_task_busy(_request: Request, exc: Exception) -> Response:
-    return _err(409, "TASK_BUSY", str(exc))
-
-
 def _handle_bili_error(_request: Request, exc: Exception) -> Response:
     if isinstance(exc, ConfigError):
         return _err(400, str(exc.code), exc.message)
@@ -448,6 +445,7 @@ async def _post_logout(request: Request) -> Response:
             return client.logout().to_dict()
 
     details = await asyncio.to_thread(_do)
+    runtime.invalidate_sessions()
     return JSONResponse({"logged_out": True, **details})
 
 
@@ -503,20 +501,13 @@ def _enqueue_task(
         validate_video_target(targets[0])
 
     req_obj = _build_request(ctx.config, ctx.security, action, body)
-    is_batch = raw_text is not None or len(targets) > 1
+    specs = [TaskSpec(target=t, request=req_obj, action=action) for t in targets]
+    tasks, queue_snap = ctx.runtime.submit_tasks(specs)
+    return JSONResponse({"tasks": tasks, "queue": queue_snap}, status_code=202)
 
-    def runner(client: BiliClient, on_event: EventSink, cancel: CancelToken) -> dict[str, Any]:
-        if is_batch:
-            br = client.run_batch(targets, req_obj, on_event=on_event, cancel=cancel)
-            return {"batch_result": br.to_dict()}
-        res = client.run(targets[0], req_obj, on_event=on_event, cancel=cancel)
-        return {"task_result": res.to_dict()}
 
-    label = f"批量 ({action} · {len(targets)} 项)" if is_batch else f"{action} · {targets[0]}"
-    return JSONResponse(
-        {"task": ctx.runtime.start_task("batch" if is_batch else action, label, runner)},
-        status_code=202,
-    )
+async def _get_tasks(request: Request) -> Response:
+    return JSONResponse({"queue": _ctx(request).runtime.queue.snapshot().to_dict()})
 
 
 async def _post_tasks_run(request: Request) -> Response:
@@ -532,14 +523,12 @@ async def _post_digest_preview(request: Request) -> Response:
     validate_video_target(target)
     req = _build_digest_request(ctx.config, ctx.security, body)
 
-    def runner(client: BiliClient, on_event: EventSink, cancel: CancelToken) -> dict[str, Any]:
-        digest = client.build_digest(target, req, on_event=on_event, cancel=cancel)
+    def _build() -> dict[str, Any]:
+        with ctx.runtime.open_client() as client:
+            digest = client.build_digest(target, req)
         return {"digest_preview": ctx.runtime.store_digest_preview(target, digest, req)}
 
-    return JSONResponse(
-        {"task": ctx.runtime.start_task("digest_preview", f"AI 摘要 · {target}", runner)},
-        status_code=202,
-    )
+    return JSONResponse(await asyncio.to_thread(_build))
 
 
 async def _post_digest_save(request: Request) -> Response:
@@ -589,13 +578,12 @@ async def _post_list(request: Request) -> Response:
         conflict=_opt_enum(body, "conflict", ConflictPolicy, ctx.config.download.conflict),
     )
 
-    def runner(client: BiliClient, on_event: EventSink, cancel: CancelToken) -> dict[str, Any]:
-        vlist = client.fetch_list(target, req, on_event=on_event, cancel=cancel)
+    def _fetch() -> dict[str, Any]:
+        with ctx.runtime.open_client() as client:
+            vlist = client.fetch_list(target, req)
         return {"list_preview": ctx.runtime.store_list_preview(target, vlist)}
 
-    return JSONResponse(
-        {"task": ctx.runtime.start_task("list", f"提取清单 · {target}", runner)}, status_code=202
-    )
+    return JSONResponse(await asyncio.to_thread(_fetch))
 
 
 async def _post_list_save(request: Request) -> Response:
@@ -647,6 +635,7 @@ async def _post_preferences(request: Request) -> Response:
     )
     await asyncio.to_thread(write_config, ctx.config_path, updated, overwrite=True)
     ctx.config_box.set(updated)
+    ctx.runtime.invalidate_sessions()
     return JSONResponse(
         {
             "saved": True,
@@ -716,7 +705,18 @@ async def _post_desktop_reveal(request: Request) -> Response:
 
 
 async def _post_cancel(request: Request) -> Response:
-    return JSONResponse({"cancelled": _ctx(request).runtime.cancel_active_task()})
+    ctx = _ctx(request)
+    body = await _read_json(request)
+    res = ctx.runtime.cancel_tasks(
+        task_id=_opt_str(body, "task_id"),
+        group_id=_opt_str(body, "group_id"),
+        cancel_all=bool(body.get("all", False)),
+    )
+    return JSONResponse({**res, "queue": ctx.runtime.queue.snapshot().to_dict()})
+
+
+async def _post_history_clear(request: Request) -> Response:
+    return JSONResponse({"queue": _ctx(request).runtime.clear_history()})
 
 
 async def _post_shutdown(request: Request) -> Response:
@@ -774,10 +774,12 @@ def create_app(
         Route("/api/resolve", _post_resolve, methods=["POST"]),
         Route("/api/digest/preview", _post_digest_preview, methods=["POST"]),
         Route("/api/digest/save", _post_digest_save, methods=["POST"]),
+        Route("/api/tasks", _get_tasks, methods=["GET"]),
         Route("/api/tasks/run", _post_tasks_run, methods=["POST"]),
         Route("/api/tasks/list", _post_list, methods=["POST"]),
         Route("/api/tasks/list/save", _post_list_save, methods=["POST"]),
         Route("/api/tasks/cancel", _post_cancel, methods=["POST"]),
+        Route("/api/tasks/history/clear", _post_history_clear, methods=["POST"]),
         Route("/api/shutdown", _post_shutdown, methods=["POST"]),
         Mount("/static", app=StaticFiles(directory=str(static_root)), name="static"),
     ]
@@ -785,7 +787,7 @@ def create_app(
         routes=routes,
         lifespan=_lifespan,
         middleware=[Middleware(_SecurityMiddleware, security=security, bound_port=bound_port)],
-        exception_handlers={TaskBusyError: _handle_task_busy, BiliError: _handle_bili_error},
+        exception_handlers={BiliError: _handle_bili_error},
     )
     app.state.ctx = _WebState(
         config_box=config_box,

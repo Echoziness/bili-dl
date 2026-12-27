@@ -60,7 +60,7 @@ bili-dl list "https://www.bilibili.com/list/ml123456" --stdout      # 直接输�
 bili-dl download --batch urls.txt --overwrite
 ```
 
-- **线路优选与断点续传**：普通 UGC 音视频默认直连官方播放流并优先选用商业 CDN 节点（避开不稳定 PCDN/MCDN），单流异常自动故障转移并支持 HTTP `Range` 断点续传；番剧、`--format` 自定义选择或非标准流自动回退兼容层处理。
+- **线路选择与断点续传**：普通投稿（BV/AV）音视频默认按官方返回的候选播放流地址顺序优先尝试稳定节点，单流异常自动故障转移并支持 HTTP `Range` 断点续传；显式 `--format` 自定义选择或非标准流自动回退兼容层处理（本项目仅支持普通投稿视频，不支持番剧/影视与付费课程）。
 - **原生容器元数据与封面内嵌**：下载 MP4 视频与 M4A 音频时默认通过 FFmpeg `-f ffmetadata` + `-c copy` 写入标题、UP 主、发布日期、分区、简介与规范链接，同时将高清封面原图以 `attached_pic` 嵌入容器（JPEG/PNG 零重编码直通，WebP 自动转单帧 JPEG；封面拉取异常自动软降级跳过，不影响主下载；可用 `--no-metadata` 统一关闭）。
 
 - **统一安全命名**：默认单 P 为 `{title} [{bvid}].ext`，多 P 自动带 `p{part}`（如 `标题 [BVxxx] p2.mp4`），避免同标题或多分 P 互相覆盖。

@@ -1,8 +1,8 @@
 """Clean, hook-free in-process yt-dlp compatibility adapter.
 
-Used exclusively for non-UGC targets (Bangumi/Cheese), explicit ``--format``
-yt-dlp selector overrides, loopback test URLs, and structural fallback when
-native WBI playurl lacks a directly supported DASH layout.
+Used exclusively for explicit ``--format`` yt-dlp selector overrides, loopback
+test URLs, and structural fallback when native WBI playurl lacks a directly
+supported DASH layout.
 
 Zero monkey-patching and zero subclassing of private ``yt_dlp`` internals:
 - Injects domain-scoped Bilibili cookies directly into ``ydl.cookiejar`` in memory.

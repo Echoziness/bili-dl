@@ -19,20 +19,21 @@
 - **顺应框架原生机制**：Starlette 使用原生 `exception_handlers` 与纯 ASGI 中间件（禁止 `BaseHTTPMiddleware`）；Textual 配色走 `Theme.variables`，样式做精确覆写（禁止 `*` 通配符覆写 `scrollbar-size`，且 Textual 的单边 `margin-*` 会重置四边，组合类必须用原子 `margin`）；Windows 便携包与 WebView2/.NET 依赖走微软官方原生配置（`bili-dl.exe.config`），不以未文档化环境变量或外围补丁掩盖根因。
 - **扁平、清晰、可审计**：拒绝巨型嵌套闭包工厂、用自然语言/异常文案做分支判断、以及运行时 `assert` 替代类型安全构造；错误与限流状态一律用结构化字段/错误码表达。
 - **克制膨胀、即刻清理与提交前自审**：不造平行轮子，改动落地时同步删除被替代的旧代码、僵尸参数与冗余辅助函数；每批改动跑绿测试后须自查 `git diff`，清理补丁式标志位与重复代码，让后续迭代更轻松而非更沉重。
-- **自动化门禁强制生效**：`pyproject.toml` 启用 Ruff `C901`（`max-complexity = 18`），`tests/test_architecture_guard.py` 强制校验分层依赖、前端禁直连底层 `*Service`、顶层 `bili_dl.__all__` 禁泄露 `*Service`、`BiliClient` 公开方法禁返裸 `dict`、公开领域值对象必须 `frozen=True` 且两段式构建产物与 `TaskResult` 统一暴露 `warnings`、前端禁直接构造 `*Request(`（统一经 `RequestDefaults`）、`src/` 禁运行时 `assert`、单函数嵌套定义上限（`<= 4`）、前端禁写 `"b23.tv"` 字符串比较、`web/` 禁 `BaseHTTPMiddleware`、`tui/styles.tcss` 禁 `*` 覆写 `scrollbar-size`、`media/` 禁 Hook `yt_dlp` 内部提取器、`src/` 禁异常文本 `in str(exc)` 分支、以及 WBI 接口统一走 `get_signed_json()`。
+- **自动化门禁强制生效**：`pyproject.toml` 启用 Ruff `C901`（`max-complexity = 18`），`tests/test_architecture_guard.py` 强制校验分层依赖、前端禁直连底层 `*Service`、顶层 `bili_dl.__all__` 禁泄露 `*Service`、`BiliClient` 公开方法禁返裸 `dict`、公开领域值对象必须 `frozen=True` 且两段式构建产物与 `TaskResult` 统一暴露 `warnings`、前端禁直接构造 `*Request(`（统一经 `RequestDefaults`）、前端禁自造 `TaskBusyError` 单槽调度（统一消费 Core `TaskQueue`）、`src/` 禁运行时 `assert`、单函数嵌套定义上限（`<= 4`）、前端禁写 `"b23.tv"` 字符串比较、`web/` 禁 `BaseHTTPMiddleware`、`tui/styles.tcss` 禁 `*` 覆写 `scrollbar-size`、`media/` 禁 Hook `yt_dlp` 内部提取器、`src/` 禁异常文本 `in str(exc)` 分支、以及 WBI 接口统一走 `get_signed_json()`。
 
 ## 架构与关键行为
 
 ### SDK、事件与展示
 
 - Core 全同步、线程安全（`BiliClient`/`BiliHttpClient`/`WbiSigner` 内置轻量 `RLock`）、无全局可变状态：查询/内存构建型方法（`resolve_video`/`list_subtitles`/`inspect_video`/`build_digest`→`VideoDigest`/`fetch_list`→`VideoList`）抛 `BiliError` 并通过不可变领域值对象承载 `.warnings`；执行/落盘型方法（`download_*`/`save_digest`/`save_list`/`export_list`/`run`/`run_batch`）返回类型化 `TaskResult`/`BatchResult`，配合 `CancelToken` 与 `EventSink` 直接运行在异步 TUI/GUI 工作线程。
+- **Core 统一任务调度（`core/queue.py::TaskQueue`）**：通过 `TaskExecutor` Protocol（`BiliClient` 天然结构匹配，零循环依赖）统一 Web、TUI 与 SDK 的任务排队与取消；单下（`submit`）与批量（`submit_many` + `group_id`）走同一执行通道，公开端默认严格 `max_workers=1`（FIFO 串行防风控），Core 与 `BiliClient.run_batch(..., max_workers=1)` / `create_queue(max_workers=...)` 一等保留并发扩展能力与按 `task_id` 隔离事件。Web 预览型请求（`/api/resolve`、`/api/digest/preview`、`/api/tasks/list`）与下载队列分离，互不阻塞。
 - CLI 人类消息发到 stderr，帮助、版本、`config show/path` 和 `--json` NDJSON 事件流发到 stdout；遵循 `--no-color`、`NO_COLOR`、`TERM=dumb`。
 - 规范子命令树：`download` / `comments` / `info` / `cover` / `digest` / `list` / `web` / `auth (login|status|logout)` / `config (init|show|path)` / `tui`；同时通过 `DefaultDownloadGroup` 支持 `bili-dl <URL>` / `bili-dl -a/-v/-s <URL>` 快捷直达。无参数且 stdin 为 TTY 时打开全屏 Textual 交互工作台，不预先探测网络、登录或媒体工具；非 TTY 或 `TERM=dumb` 直接报用法错误（退出码 `2`）。
 - 退出码契约：`0` 成功/跳过、`1` 失败或 `PARTIAL` 部分完成、`2` 参数/配置错误、`3` 未登录或会话失效、`130` 取消。
 
 ### 媒体与文件
 
-- 普通 UGC 音视频下载走原生直线主链路：`media/playurl.py`（WBI 签名 `/x/player/wbi/playurl` + 画质/编码选流 + `media/cdn.py::rank_stream_urls()` 商业 UPOS → 非 PCDN → PCDN 排序）→ `media/stream.py`（无 Cookie `http.public()` 流式下载、单流级节点故障转移与 `Range` 断点续传）→ `media/ffmpeg.py::mux_dash_streams()` 单遍无损封装（视+音+封面+元数据一次落盘，FLAC 源头 `-use_editlist 0`；`mode=ALL` 直接复用 staging 原始音频流封装 `.m4a`）。`media/ytdlp_adapter.py` 严禁 Hook `yt-dlp` 内部提取器，仅作为番剧、`--format` 自定义选择器、本地测试直链及非标准 DASH 流告警回退的纯公开 API 兼容层（登录凭证纯内存桥接 `ydl.cookiejar`，磁盘不写 Netscape 文件）。
+- 普通 UGC 音视频下载走原生直线主链路：`media/playurl.py`（WBI 签名 `/x/player/wbi/playurl` + 画质/编码选流 + `media/cdn.py::rank_stream_urls()` 官方候选流排序）→ `media/stream.py`（无 Cookie `http.public()` 流式下载、单流级节点故障转移与 `Range` 断点续传）→ `media/ffmpeg.py::mux_dash_streams()` 单遍无损封装（视+音+封面+元数据一次落盘，FLAC 源头 `-use_editlist 0`；`mode=ALL` 直接复用 staging 原始音频流封装 `.m4a`）。`media/ytdlp_adapter.py` 严禁 Hook `yt-dlp` 内部提取器，仅作为 `--format` 自定义选择器、本地测试直链及非标准 DASH 流告警回退的纯公开 API 兼容层（登录凭证纯内存桥接 `ydl.cookiejar`，磁盘不写 Netscape 文件）；项目仅支持普通投稿视频（BV/AV），明确不支持番剧/影视（OGV）与付费课程。
 - 所有写入（媒体、字幕、评论）先落同卷隔离 `staging_dir`，全部校验完成后经 `atomic_publish` 原子替换；默认冲突策略为 `skip`（支持 `overwrite`/`rename`），后处理失败返回 `TaskStatus.PARTIAL` 而非 `SUCCEEDED`。
 - FFmpeg 由 `media/ffmpeg.py::find_ffmpeg()` 惰性解析：`IMAGEIO_FFMPEG_EXE`（须通过 `-version` 校验）优先，其次冻结便携包 `_internal/bin/ffmpeg.exe`、imageio-ffmpeg 包内/Conda/PATH，并在无内置二进制平台（如 Termux / Alpine）自动回退 `shutil.which("ffmpeg")`；同一路径同时传给 `yt-dlp` 的 `ffmpeg_location` 和项目音频处理。捕获 FFmpeg 诊断固定 UTF-8 + `errors="replace"`，Windows 统一传 `CREATE_NO_WINDOW`、`stdin=DEVNULL` 与 `-nostdin`。
 - 音频提取（`extract_audio_single_pass`）与音频修复（`repair_audio_container`）均显式 `-f mp4 -movflags +faststart`，避免 `.m4a` 选中不支持 FLAC/E-AC-3 的 iPod 封装器；`media/isobmff.py` 通过有边界 ISO BMFF box 解析仅对 `fLaC` 设 `-use_editlist 0`，保留 AAC 编码延迟处理。

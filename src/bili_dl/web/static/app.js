@@ -2,8 +2,9 @@
 
 import {
   bootstrap,
-  cancelActiveTask,
   cancelQrLogin,
+  cancelTask,
+  clearTaskHistory,
   fetchList,
   handleSmartInput,
   onApiErr,
@@ -59,7 +60,11 @@ function initTheme() {
 // ── Store -> View Subscription ────────────────────────────────────
 
 function mountRenderer() {
-  const dockActions = { onCancelTask: cancelActiveTask, onRevealPath: revealPath };
+  const dockActions = {
+    onCancelTask: cancelTask,
+    onRevealPath: revealPath,
+    onClearHistory: clearTaskHistory,
+  };
   const qrActions = { onCancelQr: cancelQrLogin };
 
   subscribe((changed) => {
@@ -71,7 +76,12 @@ function mountRenderer() {
     if (changed.has("resolved") || changed.has("parts")) renderVideoCard();
     if (changed.has("digestCache")) renderDigestDrawer();
     if (changed.has("listCache")) renderListResult();
-    if (changed.has("activeTask") || changed.has("finishedTask") || changed.has("app")) {
+    if (
+      changed.has("queue") ||
+      changed.has("queueExpanded") ||
+      changed.has("dockDismissedId") ||
+      changed.has("app")
+    ) {
       renderDock(dockActions);
     }
     if (changed.has("qr")) renderQr(qrActions);

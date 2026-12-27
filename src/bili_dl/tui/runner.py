@@ -10,6 +10,7 @@ from textual.message import Message
 
 from ..core.errors import BiliError
 from ..core.events import Event
+from ..core.queue import QueueEvent
 from ..targets.lists import validate_list_target as _validate_core_list_target
 from ..targets.resolver import PartSelector
 
@@ -128,5 +129,13 @@ class SdkEventMessage(Message):
     """Bridges a Core SDK Event emitted on a worker thread back to the Textual event loop."""
 
     def __init__(self, event: Event) -> None:
+        super().__init__()
+        self.event = event
+
+
+class QueueEventMessage(Message):
+    """Bridges a Core TaskQueue QueueEvent emitted on a worker thread to the Textual loop."""
+
+    def __init__(self, event: QueueEvent) -> None:
         super().__init__()
         self.event = event

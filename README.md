@@ -209,4 +209,4 @@ with BiliClient(credential=cred, proxy="socks5://127.0.0.1:1080") as client:
 - [详细使用说明](https://github.com/Echoziness/bili-dl/blob/main/docs/usage.md) · [从 0.5.x 升级到 1.0](https://github.com/Echoziness/bili-dl/blob/main/docs/usage.md#从-05x-升级到-10) · [更新记录](https://github.com/Echoziness/bili-dl/blob/main/CHANGELOG.md) · [问题反馈](https://github.com/Echoziness/bili-dl/issues)
 - [开发说明](https://github.com/Echoziness/bili-dl/blob/main/docs/development.md) · [排障记录](https://github.com/Echoziness/bili-dl/blob/main/docs/troubleshooting.md) · [第三方组件说明](https://github.com/Echoziness/bili-dl/blob/main/docs/third-party.md)
 
-本项目基于 [MIT License](https://github.com/Echoziness/bili-dl/blob/main/LICENSE) 开源。
+本项目基于 [MIT License](https://github.com/Echoziness/bili-dl/blob/main/LICENSE) 开源。仅面向普通用户投稿（BV/AV）的个人学习研究、离线归档与文本摘要整理；请尊重创作者著作权与平台服务条款，勿用于商业用途、未经授权的二次分发或受版权保护的番剧/付费内容。

@@ -61,6 +61,23 @@ export async function resolveVideo(target) {
   }
 }
 
+function normalizeQueue(raw) {
+  return {
+    max_workers: raw?.max_workers || 1,
+    running: Array.isArray(raw?.running) ? raw.running : [],
+    queued: Array.isArray(raw?.queued) ? raw.queued : [],
+    history: Array.isArray(raw?.history) ? raw.history : [],
+  };
+}
+
+function upsertById(list, item) {
+  const idx = list.findIndex((x) => x.id === item.id);
+  if (idx === -1) return [...list, item];
+  const next = list.slice();
+  next[idx] = item;
+  return next;
+}
+
 export function runSingle(action, extra = {}) {
   const target = store.resolvedTarget || $("omni-input").value.trim();
   if (!target) return toast("请先粘贴视频链接或 BV 号", true);
@@ -73,21 +90,50 @@ export function runSingle(action, extra = {}) {
     parts: partsSpec(),
     output_dir,
     ...extra,
-  }).catch(onApiErr);
+  })
+    .then((res) => {
+      if (res.queue) {
+        const q = normalizeQueue(res.queue);
+        setState({ queue: q, dockDismissedId: "" });
+        if (q.queued.length > 0) {
+          toast(`已加入队列（当前排队 ${q.queued.length} 项）`);
+        }
+      }
+    })
+    .catch(onApiErr);
 }
 
-export function runDigestPreview() {
+export async function runDigestPreview() {
   const target = store.resolvedTarget || $("omni-input").value.trim();
   if (!target) return toast("请先粘贴视频链接或 BV 号", true);
   const { conflict, output_dir } = getPrefs();
-  postJson("/api/digest/preview", {
-    target,
-    comment_depth: $("digest-depth").value,
-    format: $("digest-format").value,
-    conflict,
-    parts: partsSpec(),
-    output_dir,
-  }).catch(onApiErr);
+  const btn = $("btn-digest-preview");
+  const regenBtn = $("digest-regen-btn");
+  const prevLabel = btn.textContent;
+  btn.disabled = true;
+  regenBtn.disabled = true;
+  btn.textContent = "正在生成…";
+  try {
+    const res = await postJson("/api/digest/preview", {
+      target,
+      comment_depth: $("digest-depth").value,
+      format: $("digest-format").value,
+      conflict,
+      parts: partsSpec(),
+      output_dir,
+    });
+    if (res.digest_preview) {
+      setState({ digestCache: res.digest_preview });
+      $("digest-drawer").scrollIntoView({ behavior: "smooth", block: "nearest" });
+      toast("AI 摘要已就绪，可直接一键复制给 AI");
+    }
+  } catch (err) {
+    onApiErr(err);
+  } finally {
+    btn.disabled = false;
+    regenBtn.disabled = false;
+    btn.textContent = prevLabel;
+  }
 }
 
 export async function handleSmartInput(raw, { autoResolve = false } = {}) {
@@ -146,11 +192,30 @@ export async function saveDigest() {
   }
 }
 
-export function fetchList() {
+export async function fetchList() {
   const target = $("list-input").value.trim();
   if (!target) return toast("请输入合集、收藏夹或 UP 主链接", true);
   const { output_dir } = getPrefs();
-  postJson("/api/tasks/list", { target, max_items: Number($("list-max").value), output_dir }).catch(onApiErr);
+  const btn = $("list-fetch-btn");
+  const prevLabel = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "提取中…";
+  try {
+    const res = await postJson("/api/tasks/list", {
+      target,
+      max_items: Number($("list-max").value),
+      output_dir,
+    });
+    if (res.list_preview) {
+      setState({ listCache: res.list_preview });
+      toast(`清单提取完成（${res.list_preview.valid_count} 条有效）`);
+    }
+  } catch (err) {
+    onApiErr(err);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = prevLabel;
+  }
 }
 
 export async function saveList() {
@@ -174,7 +239,16 @@ export function runBatch() {
   const [action, mode] = $("batch-action").value.split(":");
   const { quality, conflict, output_dir } = getPrefs();
   $("batch-dialog").close();
-  postJson("/api/tasks/run", { action, mode, text, quality, conflict, output_dir }).catch(onApiErr);
+  postJson("/api/tasks/run", { action, mode, text, quality, conflict, output_dir })
+    .then((res) => {
+      if (res.queue) {
+        const q = normalizeQueue(res.queue);
+        setState({ queue: q, dockDismissedId: "" });
+        const count = res.tasks?.length || 0;
+        if (count > 0) toast(`已将 ${count} 项任务加入队列`);
+      }
+    })
+    .catch(onApiErr);
 }
 
 export async function persistPrefs(extra = {}) {
@@ -216,11 +290,28 @@ export function revealPath(path) {
   postJson("/api/desktop/reveal", { path }).catch(onApiErr);
 }
 
-export function cancelActiveTask() {
-  return postJson("/api/tasks/cancel").catch((err) => {
-    onApiErr(err);
-    throw err;
-  });
+export function cancelTask({ taskId, groupId, all = false } = {}) {
+  const payload = {};
+  if (taskId) payload.task_id = taskId;
+  if (groupId) payload.group_id = groupId;
+  if (all) payload.all = true;
+  return postJson("/api/tasks/cancel", payload)
+    .then((res) => {
+      if (res.queue) setState({ queue: normalizeQueue(res.queue) });
+      return res;
+    })
+    .catch((err) => {
+      onApiErr(err);
+      throw err;
+    });
+}
+
+export function clearTaskHistory() {
+  return postJson("/api/tasks/history/clear")
+    .then((res) => {
+      if (res.queue) setState({ queue: normalizeQueue(res.queue), dockDismissedId: "" });
+    })
+    .catch(onApiErr);
 }
 
 export function cancelQrLogin() {
@@ -263,16 +354,41 @@ export function startSse() {
     },
     snapshot: (s) => {
       setState({
-        activeTask: s.active_task || null,
+        queue: normalizeQueue(s.queue),
         qr: s.qr || { status: "idle" },
       });
     },
+    queue_changed: (q) => {
+      setState({ queue: normalizeQueue(q) });
+    },
+    task_queued: (t) => {
+      const q = store.queue;
+      if (q.running.some((x) => x.id === t.id) || q.history.some((x) => x.id === t.id)) return;
+      setState({
+        queue: { ...q, queued: upsertById(q.queued, t) },
+        dockDismissedId: "",
+      });
+    },
     task_started: (t) => {
-      setState({ activeTask: t, finishedTask: null });
+      const q = store.queue;
+      setState({
+        queue: {
+          ...q,
+          queued: q.queued.filter((x) => x.id !== t.id),
+          running: upsertById(q.running, t),
+        },
+        dockDismissedId: "",
+      });
     },
     sdk_event: (evt) => {
-      if (!store.activeTask) return;
-      const next = { ...store.activeTask };
+      const q = store.queue;
+      if (!q.running.length) return;
+      const targetId = evt.task_id;
+      const idx = targetId
+        ? q.running.findIndex((x) => x.id === targetId)
+        : 0;
+      if (idx === -1) return;
+      const next = { ...q.running[idx] };
       if (evt.event === "stage") {
         next.stage = evt.stage;
         next.detail = evt.detail || "";
@@ -283,30 +399,28 @@ export function startSse() {
       } else if (evt.event === "artifact" && evt.artifact) {
         next.artifacts = [...(next.artifacts || []), evt.artifact];
       }
-      setState({ activeTask: next });
+      const running = q.running.slice();
+      running[idx] = next;
+      setState({ queue: { ...q, running } });
     },
     task_finished: (t) => {
-      const inline = t.status === "succeeded" && Boolean(t.data?.digest_preview || t.data?.list_preview);
-      const patch = { activeTask: null, finishedTask: inline ? null : t };
-      if (t.status === "succeeded" && t.data?.digest_preview) {
-        patch.digestCache = t.data.digest_preview;
-      } else if (t.status === "succeeded" && t.data?.list_preview) {
-        patch.listCache = t.data.list_preview;
-      }
-      setState(patch);
+      const q = store.queue;
+      const nextRunning = q.running.filter((x) => x.id !== t.id);
+      const nextQueued = q.queued.filter((x) => x.id !== t.id);
+      const nextHistory = [t, ...q.history.filter((x) => x.id !== t.id)].slice(0, 64);
+      setState({
+        queue: { ...q, running: nextRunning, queued: nextQueued, history: nextHistory },
+        dockDismissedId: "",
+      });
 
-      if (t.status === "succeeded" && t.data?.digest_preview) {
-        $("digest-drawer").scrollIntoView({ behavior: "smooth", block: "nearest" });
-        toast("AI 摘要已就绪，可直接一键复制给 AI");
-      } else if (t.status === "succeeded" && t.data?.list_preview) {
-        toast(`清单提取完成（${t.data.list_preview.valid_count} 条有效）`);
-      } else if (t.status === "partial") {
+      const quietRemaining = nextRunning.length > 0 || nextQueued.length > 0;
+      if (t.status === "partial") {
         toast(t.error?.message ? `部分完成：${t.error.message}` : "任务部分完成，请检查失败项", true);
       } else if (t.status === "failed") {
         toast(t.error?.message || "任务失败", true);
       } else if (t.status === "cancelled") {
-        toast("任务已取消");
-      } else {
+        if (!quietRemaining) toast("任务已取消");
+      } else if (!quietRemaining) {
         toast(t.status === "skipped" ? "目标文件已存在，已跳过" : "任务已完成");
       }
     },

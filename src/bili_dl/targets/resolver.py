@@ -30,16 +30,14 @@ _TRAILING_PUNCT = "，。；！）】),.;!]\"'”’》」』"
 _BV_RE = re.compile(r"BV[0-9A-Za-z]{10}")
 _AV_RE = re.compile(r"av([0-9]{1,20})", flags=re.IGNORECASE)
 _BARE_ID_RE = re.compile(
-    r"^(?:BV[0-9A-Za-z]{10}|av[0-9]{1,20}|(?:ep|ss|ml)[0-9]{1,20})$",
+    r"^(?:BV[0-9A-Za-z]{10}|av[0-9]{1,20}|ml[0-9]{1,20})$",
     flags=re.IGNORECASE,
 )
 _VIDEO_PATH_RE = re.compile(r"/video/([^/]+)/?")
-_BANGUMI_PATH_RE = re.compile(r"/bangumi/play/((?:ep|ss)[0-9]{1,20})/?", flags=re.IGNORECASE)
 
 
 class TargetKind(StrEnum):
     VIDEO = "video"
-    BANGUMI = "bangumi"
 
 
 @dataclass(frozen=True)
@@ -121,13 +119,12 @@ class PartSelector:
 
 @dataclass(frozen=True)
 class ParsedReference:
-    """Normalized Bilibili target reference parsed from URL, share text, or ID."""
+    """Normalized Bilibili UGC video reference parsed from URL, share text, or ID."""
 
     kind: TargetKind
     canonical_url: str
     bvid: Optional[str] = None
     aid: Optional[int] = None
-    bangumi_id: Optional[str] = None
     default_part: int = 1
 
 
@@ -285,7 +282,7 @@ def validate_video_target(raw: str) -> None:
 
 
 def parse_reference(raw: str) -> ParsedReference:
-    """Parse a BV/AV ID, regular video URL, bangumi URL, or share text."""
+    """Parse a BV/AV ID, regular UGC video URL, or share text."""
     value = extract_reference_text(raw)
     default_part = 1
     if "://" in value:
@@ -294,18 +291,12 @@ def parse_reference(raw: str) -> ParsedReference:
         if parsed.scheme not in {"http", "https"} or host not in _BILI_HOSTS:
             raise InvalidReferenceError("请提供 B 站视频链接、b23.tv 短链或 BV/AV 号")
 
-        bangumi_match = _BANGUMI_PATH_RE.fullmatch(parsed.path)
-        if bangumi_match:
-            bid = bangumi_match.group(1).lower()
-            return ParsedReference(
-                kind=TargetKind.BANGUMI,
-                canonical_url=f"https://www.bilibili.com/bangumi/play/{bid}",
-                bangumi_id=bid,
-            )
+        if parsed.path.lower().startswith("/bangumi/"):
+            raise UnsupportedTargetError("暂不支持番剧/影视链接，仅支持 B 站普通投稿视频（BV/AV）")
 
         video_match = _VIDEO_PATH_RE.fullmatch(parsed.path)
         if not video_match:
-            raise UnsupportedTargetError("暂不支持该 B 站链接类型，请提供普通投稿或番剧播放页链接")
+            raise UnsupportedTargetError("暂不支持该 B 站链接类型，请提供普通投稿视频链接（BV/AV）")
 
         raw_part = urllib.parse.parse_qs(parsed.query).get("p", ["1"])[0]
         if not (raw_part.isascii() and raw_part.isdigit()) or int(raw_part) < 1:

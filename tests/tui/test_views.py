@@ -18,7 +18,6 @@ from bili_dl.core import (
     Artifact,
     ArtifactEvent,
     ArtifactKind,
-    BatchResult,
     BiliHttpClient,
     CancelToken,
     CommentRequest,
@@ -285,13 +284,17 @@ def test_stage_single_part_without_subtitles_disables_subtitle_action(tmp_path: 
 
 def test_list_url_routes_to_batch_modal_reuses_manifest_save_and_retry(tmp_path: Path) -> None:
     calls: list[str] = []
-    batch_runs: list[tuple[str, list[str]]] = []
+    run_calls: list[tuple[str, str]] = []
+    failed_once = {"done": False}
 
     class FakeClient:
         def __enter__(self) -> FakeClient:
             return self
 
         def __exit__(self, *_a: Any) -> None:
+            return None
+
+        def close(self) -> None:
             return None
 
         def auth_status(self) -> AuthStatus:
@@ -318,25 +321,21 @@ def test_list_url_routes_to_batch_modal_reuses_manifest_save_and_retry(tmp_path:
                 artifacts=(Artifact(ArtifactKind.LIST, tmp_path / "fav.txt"),),
             )
 
-        def run_batch(self, targets: list[str], req: TaskRequest, **_kw: Any) -> BatchResult:
+        def run(self, target: str, req: TaskRequest, **_kw: Any) -> TaskResult:
             kind = "digest" if isinstance(req, DigestRequest) else "other"
-            batch_runs.append((kind, list(targets)))
-            if len(batch_runs) == 1:
-                return BatchResult(
-                    (
-                        TaskResult(
-                            targets[0],
-                            TaskStatus.SUCCEEDED,
-                            artifacts=(Artifact(ArtifactKind.DIGEST, tmp_path / "1.md"),),
-                        ),
-                        TaskResult(
-                            targets[1],
-                            TaskStatus.FAILED,
-                            error=ErrorInfo(ErrorCode.DOWNLOAD_FAILED, "network error"),
-                        ),
-                    )
+            run_calls.append((kind, target))
+            if target == "BV1xx411c7mD" and not failed_once["done"]:
+                failed_once["done"] = True
+                return TaskResult(
+                    target,
+                    TaskStatus.FAILED,
+                    error=ErrorInfo(ErrorCode.DOWNLOAD_FAILED, "network error"),
                 )
-            return BatchResult((TaskResult(targets[0], TaskStatus.SUCCEEDED),))
+            return TaskResult(
+                target,
+                TaskStatus.SUCCEEDED,
+                artifacts=(Artifact(ArtifactKind.DIGEST, tmp_path / f"{target}.md"),),
+            )
 
     async def scenario() -> None:
         app = BiliTuiApp(
@@ -370,16 +369,28 @@ def test_list_url_routes_to_batch_modal_reuses_manifest_save_and_retry(tmp_path:
             modal.query_one("#batch-action", PillGroup).value = "digest"
             await pilot.pause()
             modal.query_one("#btn-batch-start", Button).press()
-            await _wait_until(pilot, lambda: len(batch_runs) == 1 and not app._busy)
-            assert batch_runs[0] == ("digest", [BV, "BV1xx411c7mD"])
-            assert modal.query_one("#batch-table", DataTable).row_count == 2
+            await _wait_until(
+                pilot,
+                lambda: (
+                    len(run_calls) == 2
+                    and not app._busy
+                    and modal.query_one("#batch-table", DataTable).row_count == 2
+                ),
+            )
+            assert run_calls == [("digest", BV), ("digest", "BV1xx411c7mD")]
             retry_btn = modal.query_one("#btn-batch-retry-failed", Button)
             assert retry_btn.disabled is False and not retry_btn.has_class("hidden")
 
             retry_btn.press()
-            await _wait_until(pilot, lambda: len(batch_runs) == 2 and not app._busy)
-            assert batch_runs[1] == ("digest", ["BV1xx411c7mD"])
-            assert modal.query_one("#btn-batch-retry-failed", Button).disabled is True
+            await _wait_until(
+                pilot,
+                lambda: (
+                    len(run_calls) == 3
+                    and not app._busy
+                    and modal.query_one("#btn-batch-retry-failed", Button).disabled is True
+                ),
+            )
+            assert run_calls[2] == ("digest", "BV1xx411c7mD")
 
     asyncio.run(scenario())
 
@@ -544,3 +555,65 @@ def test_active_task_cancellation_triggers_cancel_token(tmp_path: Path) -> None:
 
     asyncio.run(scenario())
     assert cancelled_seen.is_set()
+
+
+def test_tui_allows_queueing_multiple_actions_without_single_slot_lock(tmp_path: Path) -> None:
+    first_started = threading.Event()
+    release_first = threading.Event()
+    completed: list[str] = []
+
+    class QueueClient:
+        def __enter__(self) -> QueueClient:
+            return self
+
+        def __exit__(self, *_a: Any) -> None:
+            return None
+
+        def close(self) -> None:
+            return None
+
+        def auth_status(self) -> AuthStatus:
+            return AuthStatus(logged_in=True, online_verified=True, uname="alice")
+
+        def inspect_video(self, _target: str, **_kw: Any) -> VideoInspection:
+            p1 = PageMeta(1, 11, "P1", 100)
+            meta = VideoMeta(
+                aid=1, bvid=BV, title="T", owner_name="U", pages=(p1,), selected_parts=(p1,)
+            )
+            return VideoInspection(meta=meta, subtitles=(), subtitle_probed=True)
+
+        def run(self, target: str, req: TaskRequest, **_kw: Any) -> TaskResult:
+            if isinstance(req, MediaRequest):
+                first_started.set()
+                release_first.wait(timeout=5.0)
+                completed.append(f"media:{req.mode.value}")
+            else:
+                completed.append("cover")
+            return TaskResult(target, TaskStatus.SUCCEEDED)
+
+    async def scenario() -> None:
+        app = BiliTuiApp(
+            config=AppConfig(),
+            session_dir=tmp_path,
+            client_factory=QueueClient,  # type: ignore[arg-type]
+        )
+        async with app.run_test(size=(100, 32)) as pilot:
+            await pilot.pause()
+            app.query_one("#stage-input", Input).value = BV
+            await pilot.press("enter")
+            await _wait_until(
+                pilot,
+                lambda: not app._busy and not app.query_one("#content-stage").has_class("hidden"),
+            )
+
+            # Submit video download; while it is blocked, immediately queue a cover download.
+            await pilot.press("v")
+            await _wait_until(pilot, first_started.is_set)
+            await pilot.press("c")
+            await _wait_until(pilot, lambda: app._queue.snapshot().queued_count == 1)
+
+            release_first.set()
+            await _wait_until(pilot, lambda: len(completed) == 2 and not app._busy)
+
+    asyncio.run(scenario())
+    assert completed == ["media:video", "cover"]

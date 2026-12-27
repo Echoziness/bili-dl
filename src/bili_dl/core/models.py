@@ -91,11 +91,9 @@ class ArtifactKind(StrEnum):
     SUBTITLE = "subtitle"
     COMMENTS = "comments"
     REPLIES = "replies"
-    DANMAKU = "danmaku"
     COVER = "cover"
     DIGEST = "digest"
     LIST = "list"
-    METADATA = "metadata"
 
 
 class TaskStatus(StrEnum):

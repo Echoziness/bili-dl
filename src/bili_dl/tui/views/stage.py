@@ -29,7 +29,7 @@ from ...core.models import (
     TaskStatus,
 )
 from ...core.requests import RequestDefaults
-from ...targets.lists import classify_input
+from ...targets.lists import parse_user_input
 from ...targets.resolver import VideoMeta
 from ..runner import (
     compact_path,
@@ -456,13 +456,13 @@ class MainStage(VerticalScroll):
 
     def _submit_input(self) -> None:
         raw = self.query_one("#stage-input", Input).value.strip()
-        kind = classify_input(raw)
-        if kind == "batch":
-            self.post_message(self.BatchTextDetected(raw))
-        elif kind == "list":
-            self.post_message(self.ListUrlDetected(raw))
-        elif kind == "video":
-            self.post_message(self.ResolveRequested(raw))
+        parsed = parse_user_input(raw)
+        if parsed.kind == "batch":
+            self.post_message(self.BatchTextDetected("\n".join(parsed.items)))
+        elif parsed.kind == "list":
+            self.post_message(self.ListUrlDetected(parsed.target))
+        elif parsed.kind == "video":
+            self.post_message(self.ResolveRequested(parsed.target))
         else:
             self.app.notify(
                 "请粘贴有效的 B 站视频链接、BV 号或合集/收藏夹链接。", severity="warning"

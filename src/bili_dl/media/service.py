@@ -50,7 +50,7 @@ from ..core.models import (
     WarningInfo,
 )
 from ..core.wbi import WbiSigner
-from ..targets.resolver import PageMeta, TargetKind, VideoMeta, resolve_target, resolve_video_meta
+from ..targets.resolver import PageMeta, VideoMeta, resolve_target, resolve_video_meta
 from . import ffmpeg as ff
 from . import isobmff, playurl, stream, ytdlp_adapter
 
@@ -260,7 +260,7 @@ class MediaService:
         on_event: Optional[EventSink] = None,
         cancel: Optional[CancelToken] = None,
     ) -> TaskResult:
-        """Download video and/or audio for *target* (single part, multi-P, bangumi, or direct URL)."""
+        """Download video and/or audio for *target* (single part, multi-P, or direct URL)."""
         task_id = uuid.uuid4().hex[:8]
         warnings: list[WarningInfo] = []
         artifacts: list[Artifact] = []
@@ -401,11 +401,6 @@ class MediaService:
             return [_PlannedEntry(url=target, variables=None, default_template="{title}")]
 
         ref = resolve_target(http, target)
-        if ref.kind == TargetKind.BANGUMI:
-            return [
-                _PlannedEntry(url=ref.canonical_url, variables=None, default_template="{title}")
-            ]
-
         meta: VideoMeta = resolve_video_meta(http, ref.canonical_url, parts=request.parts)
         items: list[_PlannedEntry] = []
         for page in meta.selected_parts:

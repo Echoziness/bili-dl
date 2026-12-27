@@ -41,6 +41,8 @@ class TaskDock(Vertical):
     def __init__(self, *, id: Optional[str] = "task-dock") -> None:
         super().__init__(id=id)
         self._running = False
+        self._queued_count = 0
+        self._current_title = ""
         self._last_progress_paint = 0.0
         self._log_open = False
 
@@ -118,11 +120,25 @@ class TaskDock(Vertical):
         title_widget.update(Text(sanitize_text(title)))
         self.query_one("#dock-metrics", Static).update(Text(sanitize_text(metrics)))
 
-    def begin_task(self, label: str) -> None:
+    def _format_title(self, base: str) -> str:
+        if self._queued_count > 0:
+            return f"{base}  [排队 +{self._queued_count}]"
+        return base
+
+    def update_queued_count(self, count: int) -> None:
+        self._queued_count = max(0, count)
+        if self._running and self._current_title:
+            self.query_one("#dock-title", Static).update(
+                Text(sanitize_text(self._format_title(self._current_title)))
+            )
+
+    def begin_task(self, label: str, *, queued: int = 0) -> None:
         self._running = True
+        self._queued_count = max(0, queued)
         self._last_progress_paint = 0.0
         clean = sanitize_text(label)
-        self._set_dock_state("running", f"⟳  {clean}", "准备中...")
+        self._current_title = f"⟳  {clean}"
+        self._set_dock_state("running", self._format_title(self._current_title), "准备中...")
         self.query_one("#btn-cancel-task", Button).remove_class("hidden")
         self.query_one("#btn-cancel-task", Button).disabled = False
         self.query_one("#btn-dock-dismiss", Button).add_class("hidden")
@@ -142,8 +158,10 @@ class TaskDock(Vertical):
         if isinstance(event, StageEvent):
             stage_text = _STAGE_LABELS.get(event.stage, event.stage)
             detail = sanitize_text(event.detail)
-            title = f"⟳  {stage_text}" + (f" · {detail}" if detail else "")
-            self.query_one("#dock-title", Static).update(Text(title))
+            self._current_title = f"⟳  {stage_text}" + (f" · {detail}" if detail else "")
+            self.query_one("#dock-title", Static).update(
+                Text(self._format_title(self._current_title))
+            )
             self.log_line(f"[{stage_text}] {detail}")
             return
 

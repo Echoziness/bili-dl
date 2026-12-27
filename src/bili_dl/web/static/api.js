@@ -48,9 +48,11 @@ export function connectEvents(handlers) {
   const source = new EventSource("/api/events");
   const eventNames = [
     "snapshot",
+    "task_queued",
     "task_started",
     "sdk_event",
     "task_finished",
+    "queue_changed",
     "qr_state",
   ];
   for (const name of eventNames) {

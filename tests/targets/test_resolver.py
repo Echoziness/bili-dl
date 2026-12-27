@@ -42,15 +42,18 @@ def test_part_selector_rejects_invalid_expressions(bad: str) -> None:
         PartSelector.parse(bad)
 
 
-def test_parse_reference_supports_share_text_bv_av_parts_and_bangumi() -> None:
+def test_parse_reference_supports_share_text_bv_av_parts_and_rejects_bangumi() -> None:
     r1 = parse_reference(f"快来看这个视频 https://www.bilibili.com/video/{BV}/?p=3！")
     assert r1.kind == TargetKind.VIDEO and r1.bvid == BV and r1.default_part == 3
 
     r2 = parse_reference("av123456")
     assert r2.kind == TargetKind.VIDEO and r2.aid == 123456 and r2.default_part == 1
 
-    r3 = parse_reference("https://m.bilibili.com/bangumi/play/ep12345")
-    assert r3.kind == TargetKind.BANGUMI and r3.bangumi_id == "ep12345"
+    with pytest.raises(UnsupportedTargetError, match="普通投稿"):
+        parse_reference("https://m.bilibili.com/bangumi/play/ep12345")
+
+    with pytest.raises(UnsupportedTargetError, match="普通投稿"):
+        parse_reference("https://www.bilibili.com/bangumi/play/ss12345")
 
     with pytest.raises(UnsupportedTargetError):
         parse_reference("https://www.bilibili.com/read/cv12345")

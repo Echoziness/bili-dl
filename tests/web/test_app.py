@@ -49,13 +49,16 @@ class _FakeClient:
         self.build_digest_calls = 0
         self.saved_digest_calls = 0
         self.saved_list_calls = 0
-        self.batch_targets: list[str] = []
+        self.run_targets: list[str] = []
 
     def __enter__(self) -> _FakeClient:
         return self
 
     def __exit__(self, *args: object) -> None:
         return
+
+    def close(self) -> None:
+        return None
 
     def auth_status(self) -> AuthStatus:
         return AuthStatus(
@@ -223,19 +226,6 @@ class _FakeClient:
             artifacts=(Artifact(ArtifactKind.LIST, dest),),
         )
 
-    def download_batch(
-        self,
-        targets: list[str],
-        *,
-        on_event: Optional[EventSink] = None,
-        cancel: Optional[CancelToken] = None,
-        **kwargs: Any,
-    ) -> BatchResult:
-        self.batch_targets = list(targets)
-        return BatchResult(
-            items=tuple(TaskResult(target=t, status=TaskStatus.SUCCEEDED) for t in targets)
-        )
-
     def run(
         self,
         target: str,
@@ -244,17 +234,8 @@ class _FakeClient:
         on_event: Optional[EventSink] = None,
         cancel: Optional[CancelToken] = None,
     ) -> TaskResult:
+        self.run_targets.append(target)
         return self.download_media(target, request, on_event=on_event, cancel=cancel)
-
-    def run_batch(
-        self,
-        targets: list[str],
-        request: Any,
-        *,
-        on_event: Optional[EventSink] = None,
-        cancel: Optional[CancelToken] = None,
-    ) -> BatchResult:
-        return self.download_batch(targets, on_event=on_event, cancel=cancel)
 
 
 def _make_client(
@@ -280,12 +261,8 @@ def _make_client(
 
 
 def _wait_idle(app: Any, timeout: float = 2.0) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if app.state.runtime.snapshot()["active_task"] is None:
-            return
-        time.sleep(0.01)
-    raise AssertionError("Background task did not complete in time")
+    if not app.state.runtime.queue.wait_idle(timeout=timeout):
+        raise AssertionError("Background task did not complete in time")
 
 
 def test_parse_batch_text_shared_helper() -> None:
@@ -361,25 +338,22 @@ def test_resolve_digest_cache_list_and_unified_batch_run(tmp_path: Path) -> None
         assert res.json()["video"]["bvid"] == "BV1ra411d7xU"
         assert res.json()["subtitles"][0]["tracks"][0]["lan"] == "ai-zh"
 
-        # Digest preview + cached save must invoke build_digest only once.
-        assert tc.post("/api/digest/preview", json={"target": "BV1ra411d7xU"}).status_code == 202
-        _wait_idle(app)
-        cache_id = app.state.runtime._digest_cache.cache_id
+        # Digest preview + cached save are non-blocking and invoke build_digest only once.
+        preview = tc.post("/api/digest/preview", json={"target": "BV1ra411d7xU"})
+        assert preview.status_code == 200
+        cache_id = preview.json()["digest_preview"]["cache_id"]
         save = tc.post("/api/digest/save", json={"cache_id": cache_id})
         assert save.status_code == 200
         assert fake.build_digest_calls == 1
         assert fake.saved_digest_calls == 1
 
-        # List extract + cached save.
-        assert (
-            tc.post(
-                "/api/tasks/list",
-                json={"target": "https://space.bilibili.com/14710405/video", "max_items": 30},
-            ).status_code
-            == 202
+        # List extract + cached save are non-blocking.
+        list_resp = tc.post(
+            "/api/tasks/list",
+            json={"target": "https://space.bilibili.com/14710405/video", "max_items": 30},
         )
-        _wait_idle(app)
-        list_id = app.state.runtime._list_cache.cache_id
+        assert list_resp.status_code == 200
+        list_id = list_resp.json()["list_preview"]["cache_id"]
         assert tc.post("/api/tasks/list/save", json={"cache_id": list_id}).status_code == 200
         assert fake.saved_list_calls == 1
 
@@ -403,36 +377,58 @@ def test_resolve_digest_cache_list_and_unified_batch_run(tmp_path: Path) -> None
         assert batch_cls["kind"] == "batch" and batch_cls["count"] == 2
         assert tc.post("/api/classify", json={"text": "not-a-url"}).json()["kind"] == "invalid"
 
-        # Unified /api/tasks/run handles both batch text (ignoring # comments) and single target.
-        assert (
-            tc.post(
-                "/api/tasks/run",
-                json={"action": "media", "mode": "audio", "text": "# head\nBV1ra411d7xU\n"},
-            ).status_code
-            == 202
+        # Unified /api/tasks/run queues both batch text (ignoring # comments) and single target.
+        run_res = tc.post(
+            "/api/tasks/run",
+            json={"action": "media", "mode": "audio", "text": "# head\nBV1ra411d7xU\n"},
         )
+        assert run_res.status_code == 202
+        assert len(run_res.json()["tasks"]) == 1
         _wait_idle(app)
-        assert fake.batch_targets == ["BV1ra411d7xU"]
+        assert fake.run_targets == ["BV1ra411d7xU"]
 
 
-def test_single_task_busy_conflict_cancel_and_qr(tmp_path: Path) -> None:
+def test_fifo_queue_multi_submit_selective_cancel_and_qr(tmp_path: Path) -> None:
     gate = threading.Event()
     qr_gate = threading.Event()
     tc, app, _fake, sec = _make_client(tmp_path, block_event=gate, qr_gate=qr_gate)
     with tc:
         tc.get(f"/?token={sec.policy.launch_token}")
 
-        assert (
-            tc.post(
-                "/api/tasks/run", json={"action": "media", "target": "BV1ra411d7xU"}
-            ).status_code
-            == 202
-        )
-        busy = tc.post("/api/tasks/run", json={"action": "cover", "target": "BV1ra411d7xU"})
-        assert busy.status_code == 409
+        first = tc.post("/api/tasks/run", json={"action": "media", "target": "BV1ra411d7xU"})
+        assert first.status_code == 202
+        first_id = first.json()["tasks"][0]["id"]
+
+        # Wait until the first task is actively running.
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if app.state.runtime.queue.snapshot().active_count == 1:
+                break
+            time.sleep(0.01)
+
+        # Submitting a second task succeeds with 202 and queues cleanly behind the first (no 409).
+        second = tc.post("/api/tasks/run", json={"action": "cover", "target": "BV1Got26ZE5K"})
+        assert second.status_code == 202
+        second_id = second.json()["tasks"][0]["id"]
+
+        snap = tc.get("/api/tasks").json()["queue"]
+        assert [t["id"] for t in snap["running"]] == [first_id]
+        assert [t["id"] for t in snap["queued"]] == [second_id]
+
+        # Preview remains non-blocking even while the download queue is busy.
+        assert tc.post("/api/digest/preview", json={"target": "BV1ra411d7xU"}).status_code == 200
+
+        # Cancel only the queued second task while keeping the first running.
+        c2 = tc.post("/api/tasks/cancel", json={"task_id": second_id}).json()
+        assert c2["cancelled"] is True and c2["count"] == 1
+        assert tc.get("/api/tasks").json()["queue"]["queued"] == []
+
+        # Cancel active first task and clear history.
         assert tc.post("/api/tasks/cancel", json={}).json()["cancelled"] is True
         _wait_idle(app)
         gate.set()
+        cleared = tc.post("/api/tasks/history/clear").json()["queue"]
+        assert cleared["history"] == []
 
         # QR login transitions to ready (with SVG) then succeeded.
         assert tc.post("/api/auth/qr/start", json={}).status_code == 202

@@ -21,9 +21,11 @@
   - 前端严禁直连底层 `*Service` 或手写 `"b23.tv"` 字符串判断，跨前端共享校验与派发统一收敛在 Core/SDK。
   - 单函数直接嵌套定义不超过 4 个；`web/` 严禁使用 `BaseHTTPMiddleware`（改用纯 ASGI 中间件 + Starlette 原生 `exception_handlers`）；`tui/styles.tcss` 严禁通过 `*` 通配符覆写 `scrollbar-size`；`media/` 严禁导入 `yt_dlp.extractor` 或 Hook `add_info_extractor`。
 
-## 执行模型与事件契约
+## 执行模型、任务队列与事件契约
 
-Core 全部为同步阻塞接口且无全局可变状态，通过 `CancelToken`（`threading.Event`）支持即时协作取消，通过 `EventSink` 发出不可变事件（`StageEvent`、`ProgressEvent`、`WarningEvent`、`ArtifactEvent`），所有错误收口为 display-safe 的 `BiliError` 异常树（`ErrorCode`）。异步 TUI、本地 Web 端及 Windows WebView2 桌面壳（`web/desktop.py`）均直接在工作线程中运行 `BiliClient` 并将回调转发回 UI 层；`web/app.py::prepare_web_server()` 提供可复用的无 CLI 副作用服务装配入口。
+Core 全部为同步阻塞接口且无全局可变状态，通过 `CancelToken`（`threading.Event`）支持即时协作取消，通过 `EventSink` 发出不可变事件（`StageEvent`、`ProgressEvent`、`WarningEvent`、`ArtifactEvent`），所有错误收口为 display-safe 的 `BiliError` 异常树（`ErrorCode`）。
+
+`core/queue.py::TaskQueue` 通过依赖倒置的 `TaskExecutor` Protocol（由 `BiliClient` 天然结构匹配）提供跨前端统一的任务调度引擎：单条（`submit`）与批量（`submit_many` + `group_id`）统一走同一队列，默认 `max_workers=1` 严格 FIFO 串行防风控，同时在 Core `TaskQueue` 与 `BiliClient.run_batch(..., max_workers=1)` / `create_queue()` 层面完整保留多线程并发与按 `task_id` 隔离事件的扩展能力。异步 TUI、本地 Web 端及 Windows WebView2 桌面壳（`web/desktop.py`）均直接消费 Core `TaskQueue` 并将事件转发回 UI 层；`web/app.py::prepare_web_server()` 提供可复用的无 CLI 副作用服务装配入口。
 
 ## 认证与会话事务（`auth/`）
 
@@ -46,7 +48,7 @@ Core 全部为同步阻塞接口且无全局可变状态，通过 `CancelToken`�
   - `media/stream.py` 经无 Cookie `http.public()` 流式拉取各候选节点，支持单流级 CDN 节点故障转移、HTTP `Range` 断点续传、协作取消与实时字节进度上报，并对诊断信息中的签名查询串脱敏。
   - `media/ffmpeg.py::mux_dash_streams()` 将落入同卷隔离 `staging_dir` 的原始流与封面、元数据做单遍无重编码封装（FLAC 源头设 `-use_editlist 0` 避免尾包被编辑列表裁切；`mode=all` 直接复用 staging 原始音频流封装 `.m4a`），全部校验通过后由 `atomic_publish` 原子发布。
 - **纯公开 API 兼容层（`media/ytdlp_adapter.py`）**：
-  - 严禁 Hook `yt-dlp` 内部提取器，仅用于番剧、显式 `--format` 自定义选择器、本地测试直链，以及原生 DASH 遇非标准/未知结构时的自动告警回退（发出 `native_dash_fallback` 警告）。
+  - 严禁 Hook `yt-dlp` 内部提取器，仅用于显式 `--format` 自定义选择器、本地测试直链，以及原生 DASH 遇非标准/未知结构时的自动告警回退（发出 `native_dash_fallback` 警告）。项目仅支持普通投稿视频（BV/AV），不提供番剧/影视或付费课程下载。
 - **ISO BMFF 与 FFmpeg 工具层（`media/isobmff.py`、`media/ffmpeg.py`）**：
   - `media/isobmff.py` 提供有边界的纯 Python ISO BMFF box 解析（不依赖 `ffprobe`），检查 `stsd` 中的 `fLaC` sample entry。
   - `find_ffmpeg()` 优先严格验证 `IMAGEIO_FFMPEG_EXE`（`-version`，5s 超时，无效不静默回退），其次在冻结便携包环境下探测 `_internal/bin/ffmpeg.exe`（`sys._MEIPASS/bin/` 与同级 `bin/`），再由 `imageio-ffmpeg` 解析包内/Conda/PATH，并在无预编译二进制的平台（如 Termux / Alpine）自动回退 `shutil.which("ffmpeg")`，同一路径传入 `yt-dlp` 的 `ffmpeg_location`。Windows 下调用统一附加 `CREATE_NO_WINDOW`、`stdin=DEVNULL` 与 `-nostdin`，捕获 stderr 固定 UTF-8 + `errors="replace"`。

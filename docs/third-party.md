@@ -6,7 +6,7 @@ bili-dl 自身代码继续使用根目录 [MIT 许可证](../LICENSE)。依赖�
 
 | 组件 | 来源与许可证 | 项目使用方式 |
 | --- | --- | --- |
-| yt-dlp Python 包 | [源码与 PyPI 包：Unlicense](https://github.com/yt-dlp/yt-dlp#licensing) | pip 安装依赖，在进程内经公开 `yt_dlp.YoutubeDL` API 作为番剧、`--format` 及非标准流兼容层惰性调用（仅 `media/`） |
+| yt-dlp Python 包 | [源码与 PyPI 包：Unlicense](https://github.com/yt-dlp/yt-dlp#licensing) | pip 安装依赖，在进程内经公开 `yt_dlp.YoutubeDL` API 作为 `--format` 自定义选择器及非标准流兼容层惰性调用（仅 `media/`） |
 | imageio-ffmpeg Python 包装层 | [BSD-2-Clause](https://github.com/imageio/imageio-ffmpeg/blob/v0.6.0/LICENSE) | 惰性获取 FFmpeg 程序路径（仅 `media/`） |
 | FFmpeg 可执行程序 | [取决于实际构建的 LGPL / GPL 条款](https://ffmpeg.org/legal.html) | 作为独立进程，通过命令行参数和媒体文件完成合并、提取与容器整理 |
 

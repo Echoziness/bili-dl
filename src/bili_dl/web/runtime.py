@@ -1,4 +1,4 @@
-"""Background task coordinator, QR login slot, and thread-safe SSE event bus."""
+"""Thin Web runtime adapter over Core TaskQueue, QR login slot, and SSE event bus."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import io
 import threading
 import uuid
 from collections import deque
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -19,19 +19,11 @@ from ..client import BiliClient
 from ..content.digest import VideoDigest
 from ..content.lists import VideoList, render_batch_manifest
 from ..core.errors import BiliError, CancelledError, QrExpiredError
-from ..core.events import (
-    ArtifactEvent,
-    CancelToken,
-    Event,
-    EventSink,
-    ProgressEvent,
-    StageEvent,
-    WarningEvent,
-)
+from ..core.events import ArtifactEvent, CancelToken
 from ..core.models import DigestRequest
+from ..core.queue import QueueEvent, TaskQueue, TaskSpec
 
 ClientFactory = Callable[[], BiliClient]
-TaskRunnerFn = Callable[[BiliClient, EventSink, CancelToken], dict[str, Any]]
 _SSE_QUEUE_SIZE = 128
 
 
@@ -112,24 +104,39 @@ class EventBus:
                 loop.call_soon_threadsafe(self._push, q, None)
 
 
-class TaskBusyError(RuntimeError):
-    """Raised when a task is submitted while another long-running task is active."""
-
-
 class WebRuntime:
-    """Single-worker task slot + isolated QR login slot + SSE hub."""
+    """Thin Web facade wiring Core ``TaskQueue``, preview caches, QR login slot, and SSE bus."""
 
-    def __init__(self, client_factory: ClientFactory) -> None:
+    def __init__(self, client_factory: ClientFactory, *, max_workers: int = 1) -> None:
         self._client_factory = client_factory
         self.bus = EventBus()
         self._lock = threading.Lock()
-        self._active_task: Optional[dict[str, Any]] = None
-        self._active_cancel: Optional[CancelToken] = None
         self._qr_state: dict[str, Any] = {"status": "idle"}
         self._qr_cancel: Optional[CancelToken] = None
         self._digest_cache: Optional[CachedDigest] = None
         self._list_cache: Optional[CachedList] = None
         self._recorded_artifacts: deque[Path] = deque(maxlen=512)
+        self.queue = TaskQueue(client_factory, max_workers=max_workers)
+        self.queue.subscribe(self._on_queue_event)
+
+    def _on_queue_event(self, event: QueueEvent) -> None:
+        if event.kind == "task_queued" and event.task is not None:
+            self.bus.publish("task_queued", event.task.to_dict())
+            return
+        if event.kind == "task_started" and event.task is not None:
+            self.bus.publish("task_started", event.task.to_dict())
+            return
+        if event.kind == "task_updated" and event.sdk_event is not None:
+            if isinstance(event.sdk_event, ArtifactEvent):
+                self.record_artifact_paths((event.sdk_event.artifact.path,))
+            self.bus.publish("sdk_event", event.sdk_event.to_dict())
+            return
+        if event.kind == "task_finished" and event.task is not None:
+            self.record_artifact_paths(art.path for art in event.task.artifacts)
+            self.bus.publish("task_finished", event.task.to_dict())
+            return
+        if event.kind == "queue_changed":
+            self.bus.publish("queue_changed", self.queue.snapshot().to_dict())
 
     def record_artifact_paths(self, paths: Iterable[str | Path]) -> None:
         resolved: list[Path] = []
@@ -155,12 +162,16 @@ class WebRuntime:
     def open_client(self) -> BiliClient:
         return self._client_factory()
 
+    def invalidate_sessions(self) -> None:
+        self.queue.invalidate_executors()
+
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
-            return {
-                "active_task": dict(self._active_task) if self._active_task else None,
-                "qr": dict(self._qr_state),
-            }
+            qr = dict(self._qr_state)
+        return {
+            "queue": self.queue.snapshot().to_dict(),
+            "qr": qr,
+        }
 
     def get_cached_digest(self, cache_id: str) -> Optional[CachedDigest]:
         with self._lock:
@@ -215,134 +226,35 @@ class WebRuntime:
             "warnings": [w.to_dict() for w in vlist.warnings],
         }
 
-    def start_task(self, kind: str, label: str, fn: TaskRunnerFn) -> dict[str, Any]:
-        task_id = uuid.uuid4().hex[:10]
-        cancel = CancelToken()
-        record: dict[str, Any] = {
-            "id": task_id,
-            "kind": kind,
-            "label": label,
-            "status": "running",
-            "stage": "starting",
-            "detail": "",
-            "progress": None,
-            "artifacts": [],
-            "warnings": [],
-            "error": None,
-            "data": None,
-        }
-        with self._lock:
-            if self._active_task is not None and self._active_task["status"] == "running":
-                raise TaskBusyError("已有任务正在运行，请等待完成或先取消当前任务。")
-            self._active_task = record
-            self._active_cancel = cancel
+    def submit_tasks(
+        self, specs: Sequence[TaskSpec]
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        snaps = self.queue.submit_many(specs)
+        return [item.to_dict() for item in snaps], self.queue.snapshot().to_dict()
 
-        self.bus.publish("task_started", dict(record))
-        threading.Thread(target=self._run_task, args=(task_id, fn, cancel), daemon=True).start()
-        return dict(record)
+    def cancel_tasks(
+        self,
+        *,
+        task_id: Optional[str] = None,
+        group_id: Optional[str] = None,
+        cancel_all: bool = False,
+    ) -> dict[str, Any]:
+        if task_id:
+            ok = self.queue.cancel(task_id)
+            return {"cancelled": ok, "count": 1 if ok else 0}
+        if group_id:
+            count = self.queue.cancel_group(group_id)
+            return {"cancelled": count > 0, "count": count}
+        if cancel_all:
+            count = self.queue.cancel_all()
+            return {"cancelled": count > 0, "count": count}
+        snap = self.queue.snapshot()
+        count = sum(1 for item in snap.running if self.queue.cancel(item.id))
+        return {"cancelled": count > 0, "count": count}
 
-    def _extract_task_outcome(
-        self, data: Any
-    ) -> tuple[str, Optional[dict[str, Any]], Optional[list[dict[str, Any]]]]:
-        if not isinstance(data, dict):
-            return "succeeded", None, None
-        tr = data.get("task_result")
-        if isinstance(tr, dict):
-            final_artifacts = tr.get("artifacts") if isinstance(tr.get("artifacts"), list) else None
-            if final_artifacts:
-                self.record_artifact_paths(
-                    art["path"]
-                    for art in final_artifacts
-                    if isinstance(art, dict) and isinstance(art.get("path"), str)
-                )
-            err = tr.get("error") if isinstance(tr.get("error"), dict) else None
-            return str(tr.get("status", "succeeded")), err, final_artifacts
-
-        br = data.get("batch_result")
-        if isinstance(br, dict):
-            status = str(br.get("status", "succeeded"))
-            raw_items = br.get("items")
-            items: list[Any] = raw_items if isinstance(raw_items, list) else []
-            self.record_artifact_paths(
-                art["path"]
-                for item in items
-                if isinstance(item, dict) and isinstance(item.get("artifacts"), list)
-                for art in item["artifacts"]
-                if isinstance(art, dict) and isinstance(art.get("path"), str)
-            )
-            first_err = (
-                next(
-                    (
-                        item["error"]
-                        for item in items
-                        if isinstance(item, dict) and isinstance(item.get("error"), dict)
-                    ),
-                    None,
-                )
-                if status in {"failed", "partial"}
-                else None
-            )
-            return status, first_err, None
-        return "succeeded", None, None
-
-    def _run_task(self, task_id: str, fn: TaskRunnerFn, cancel: CancelToken) -> None:
-        def on_event(event: Event) -> None:
-            payload = event.to_dict()
-            with self._lock:
-                if self._active_task is not None and self._active_task["id"] == task_id:
-                    if isinstance(event, StageEvent):
-                        self._active_task["stage"] = event.stage
-                        self._active_task["detail"] = event.detail
-                    elif isinstance(event, ProgressEvent):
-                        self._active_task["progress"] = payload
-                    elif isinstance(event, WarningEvent):
-                        self._active_task["warnings"].append(
-                            {"code": event.code, "message": event.message}
-                        )
-                    elif isinstance(event, ArtifactEvent):
-                        self._active_task["artifacts"].append(event.artifact.to_dict())
-                        with contextlib.suppress(OSError):
-                            self._recorded_artifacts.append(event.artifact.path.resolve())
-            self.bus.publish("sdk_event", payload)
-
-        status, data, error = "succeeded", None, None
-        final_artifacts: Optional[list[dict[str, Any]]] = None
-        try:
-            with self._client_factory() as client:
-                data = fn(client, on_event, cancel)
-            status, error, final_artifacts = self._extract_task_outcome(data)
-        except CancelledError as exc:
-            status, error = "cancelled", exc.to_info().to_dict()
-        except BiliError as exc:
-            status, error = "failed", exc.to_info().to_dict()
-        except Exception:
-            status, error = (
-                "failed",
-                {"code": "INTERNAL_ERROR", "message": "任务执行出现未预期异常"},
-            )
-
-        finished: Optional[dict[str, Any]] = None
-        with self._lock:
-            if self._active_task is not None and self._active_task["id"] == task_id:
-                self._active_task["status"] = status
-                self._active_task["stage"] = "done"
-                self._active_task["error"] = error
-                self._active_task["data"] = data
-                if final_artifacts is not None:
-                    self._active_task["artifacts"] = final_artifacts
-                finished = dict(self._active_task)
-                self._active_task = None
-                self._active_cancel = None
-        if finished is not None:
-            self.bus.publish("task_finished", finished)
-
-    def cancel_active_task(self) -> bool:
-        with self._lock:
-            cancel, active = self._active_cancel, self._active_task
-        if cancel is None or active is None or active["status"] != "running":
-            return False
-        cancel.cancel()
-        return True
+    def clear_history(self) -> dict[str, Any]:
+        self.queue.clear_history()
+        return self.queue.snapshot().to_dict()
 
     def start_qr_login(self) -> dict[str, Any]:
         self.cancel_qr_login()
@@ -395,6 +307,7 @@ class WebRuntime:
         try:
             with self._client_factory() as client:
                 res = client.login_qr(on_session=on_session, on_scanned=on_scanned, cancel=cancel)
+            self.invalidate_sessions()
             self._set_qr(
                 attempt_id,
                 {
@@ -437,9 +350,11 @@ class WebRuntime:
             self._qr_state = {"status": "idle"}
         if cancel is not None:
             cancel.cancel()
+        self.invalidate_sessions()
         self.bus.publish("qr_state", {"status": "idle"})
 
     def shutdown(self) -> None:
-        self.cancel_active_task()
+        self.queue.unsubscribe(self._on_queue_event)
+        self.queue.shutdown()
         self.cancel_qr_login()
         self.bus.close_all()

@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import sys
+import uuid
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar, Optional, TypeVar
 
 from textual import events, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
+from textual.css.query import NoMatches
 from textual.screen import Screen
 from textual.widgets import Footer, Input, TextArea
 
@@ -23,8 +27,9 @@ from ..core.errors import BiliError, ErrorCode
 from ..core.events import STAGE_LABELS, CancelToken, Event, ProgressEvent, StageEvent
 from ..core.models import BatchResult, TaskResult
 from ..core.paths import SESSION_FILENAME, default_config_file
+from ..core.queue import QueueEvent, TaskQueue, TaskSnapshot, TaskSpec
 from .modals import AccountModal, BatchModal, SettingsModal
-from .runner import SdkEventMessage, compact_path, sanitize_text
+from .runner import QueueEventMessage, SdkEventMessage, compact_path, sanitize_text
 from .theme import CUSTOM_THEMES, THEME_CYCLE, THEME_LABELS
 from .views import MainStage, TopBar
 from .widgets import ConfirmModal, ExportConfigModal, HelpModal, PillGroup, QrLoginModal, TaskDock
@@ -32,6 +37,15 @@ from .widgets import ConfirmModal, ExportConfigModal, HelpModal, PillGroup, QrLo
 _COMPACT_TOPBAR_BREAKPOINT = 86
 _ScreenT = TypeVar("_ScreenT", bound=Screen[Any])
 _T = TypeVar("_T")
+
+
+@dataclass
+class _BatchGroupTracker:
+    """Tracks ordered completion of a multi-target submission sharing one TaskQueue group_id."""
+
+    label: str
+    task_ids: tuple[str, ...]
+    finished: dict[str, TaskResult] = field(default_factory=dict)
 
 
 class BiliTuiApp(App[int]):
@@ -88,13 +102,28 @@ class BiliTuiApp(App[int]):
             self.no_color = True
             self._filters.append(Monochrome())
 
-        self._busy = False
+        self._op_busy = False
         self._embed_metadata = True
         self._active_cancel: Optional[CancelToken] = None
         self._auth_status: Optional[AuthStatus] = None
         self._theme_index = 0
+        self._task_subjects: dict[str, str] = {}
+        self._batch_groups: dict[str, _BatchGroupTracker] = {}
+        self._queue = TaskQueue(self._build_client, max_workers=1)
+        self._queue.subscribe(self._on_queue_event)
         for theme in CUSTOM_THEMES:
             self.register_theme(theme)
+
+    @property
+    def _busy(self) -> bool:
+        if self._op_busy:
+            return True
+        snap = self._queue.snapshot()
+        return snap.active_count > 0 or snap.queued_count > 0
+
+    def _on_queue_event(self, event: QueueEvent) -> None:
+        with contextlib.suppress(Exception):
+            self.post_message(QueueEventMessage(event))
 
     def _build_client(self) -> BiliClient:
         if self._custom_client_factory is not None:
@@ -150,11 +179,23 @@ class BiliTuiApp(App[int]):
             if self._auth_status is not None:
                 acc.update_auth_status(self._auth_status)
 
+    def on_unmount(self) -> None:
+        self._queue.unsubscribe(self._on_queue_event)
+        self._queue.shutdown()
+
+    def _get_dock(self) -> Optional[TaskDock]:
+        if not self.is_running:
+            return None
+        try:
+            return self.query_one("#task-dock", TaskDock)
+        except NoMatches:
+            return None
+
     def _set_busy(self, busy: bool, status_text: str = "") -> None:
-        self._busy = busy
+        self._op_busy = busy
         self.query_one("#main-stage", MainStage).set_busy(busy)
         if batch := self._find_screen(BatchModal):
-            batch.set_busy(busy, status_text=status_text)
+            batch.set_busy(busy or bool(self._batch_groups), status_text=status_text)
         if acc := self._find_screen(AccountModal):
             acc.set_busy(busy)
 
@@ -190,7 +231,11 @@ class BiliTuiApp(App[int]):
             self.screen.action_close_or_cancel()
         elif self._on_main_screen():
             self.push_screen(
-                BatchModal(self.config, embed_metadata=self._embed_metadata, busy=self._busy)
+                BatchModal(
+                    self.config,
+                    embed_metadata=self._embed_metadata,
+                    busy=self._op_busy or bool(self._batch_groups),
+                )
             )
 
     def action_open_account(self) -> None:
@@ -251,16 +296,38 @@ class BiliTuiApp(App[int]):
             self.push_screen(HelpModal())
 
     def action_cancel_active_task(self) -> None:
-        if self._busy and self._active_cancel is not None and not self._active_cancel.is_cancelled:
+        if (
+            self._op_busy
+            and self._active_cancel is not None
+            and not self._active_cancel.is_cancelled
+        ):
             self._active_cancel.cancel()
             self.query_one("#task-dock", TaskDock).mark_cancelling()
             if batch := self._find_screen(BatchModal):
                 batch.update_live_status("◌ 正在安全取消当前任务...")
             self.notify("正在取消当前任务...", severity="warning")
+            return
+
+        if isinstance(self.screen, BatchModal) and self._batch_groups:
+            for gid in list(self._batch_groups):
+                self._queue.cancel_group(gid)
+            self.query_one("#task-dock", TaskDock).mark_cancelling()
+            self.screen.update_live_status("◌ 正在安全取消批量任务...")
+            self.notify("正在取消批量任务...", severity="warning")
+            return
+
+        snap = self._queue.snapshot()
+        if snap.running:
+            for running_item in snap.running:
+                self._queue.cancel(running_item.id)
+            self.query_one("#task-dock", TaskDock).mark_cancelling()
+            self.notify("正在取消当前任务...", severity="warning")
 
     def action_request_quit(self) -> None:
-        if self._busy and self._active_cancel is not None:
+        if self._active_cancel is not None:
             self._active_cancel.cancel()
+        self._queue.unsubscribe(self._on_queue_event)
+        self._queue.shutdown()
         self.exit(0)
 
     def on_task_dock_cancel_requested(self, _event: TaskDock.CancelRequested) -> None:
@@ -270,16 +337,91 @@ class BiliTuiApp(App[int]):
         self.action_cancel_active_task()
 
     def on_sdk_event_message(self, message: SdkEventMessage) -> None:
-        self.query_one("#task-dock", TaskDock).handle_event(message.event)
-        if (batch := self._find_screen(BatchModal)) and self._busy:
-            ev = message.event
-            if isinstance(ev, StageEvent):
-                batch.update_live_status(
-                    f"⟳ {STAGE_LABELS.get(ev.stage, ev.stage)}"
-                    + (f" · {ev.detail}" if ev.detail else "")
+        dock = self._get_dock()
+        if dock is None:
+            return
+        dock.handle_event(message.event)
+        if (batch := self._find_screen(BatchModal)) and self._op_busy:
+            self._update_batch_modal_event(batch, message.event)
+
+    def _update_batch_modal_event(self, batch: BatchModal, ev: Event) -> None:
+        if isinstance(ev, StageEvent):
+            batch.update_live_status(
+                f"⟳ {STAGE_LABELS.get(ev.stage, ev.stage)}"
+                + (f" · {ev.detail}" if ev.detail else "")
+            )
+        elif isinstance(ev, ProgressEvent) and ev.unit == "items":
+            batch.update_live_status(f"⟳ {ev.label} · 已获取 {ev.completed} 条")
+
+    def on_queue_event_message(self, message: QueueEventMessage) -> None:
+        dock = self._get_dock()
+        if dock is None:
+            return
+        ev = message.event
+        snap = self._queue.snapshot()
+
+        if ev.kind == "task_queued" and ev.task is not None:
+            dock.update_queued_count(snap.queued_count)
+            dock.log_line(f"已加入队列：{ev.task.label}", style="dim")
+            return
+
+        if ev.kind == "task_started" and ev.task is not None:
+            dock.begin_task(ev.task.label, queued=snap.queued_count)
+            if ev.task.group_id in self._batch_groups and (batch := self._find_screen(BatchModal)):
+                tracker = self._batch_groups[ev.task.group_id]
+                done_so_far = len(tracker.finished) + 1
+                batch.set_busy(
+                    True,
+                    status_text=f"⟳ {tracker.label} ({done_so_far}/{len(tracker.task_ids)})",
                 )
-            elif isinstance(ev, ProgressEvent) and ev.unit == "items":
-                batch.update_live_status(f"⟳ {ev.label} · 已获取 {ev.completed} 条")
+            return
+
+        if ev.kind == "task_updated" and ev.sdk_event is not None:
+            dock.handle_event(ev.sdk_event)
+            if (
+                ev.task is not None
+                and ev.task.group_id in self._batch_groups
+                and (batch := self._find_screen(BatchModal))
+            ):
+                self._update_batch_modal_event(batch, ev.sdk_event)
+            return
+
+        if ev.kind == "task_finished" and ev.task is not None:
+            self._handle_queue_task_finished(ev.task, dock, snap.active_count, snap.queued_count)
+
+    def _handle_queue_task_finished(
+        self, task: TaskSnapshot, dock: TaskDock, active_count: int, queued_count: int
+    ) -> None:
+        result = task.to_result()
+        idle = active_count == 0 and queued_count == 0
+
+        if task.group_id is not None and task.group_id in self._batch_groups:
+            tracker = self._batch_groups[task.group_id]
+            tracker.finished[task.id] = result
+            if len(tracker.finished) < len(tracker.task_ids):
+                return
+            del self._batch_groups[task.group_id]
+            batch_res = BatchResult(items=tuple(tracker.finished[tid] for tid in tracker.task_ids))
+            if batch := self._find_screen(BatchModal):
+                batch.set_busy(self._op_busy or bool(self._batch_groups))
+                batch.show_batch_result(batch_res)
+            if idle:
+                dock.finish_task(label=tracker.label, batch=batch_res)
+            else:
+                dock.update_queued_count(queued_count)
+                dock.log_line(f"批量完成：{tracker.label}", style="green")
+            return
+
+        if subject := self._task_subjects.pop(task.id, ""):
+            self.query_one("#main-stage", MainStage).show_task_result(result, subject=subject)
+        if idle:
+            dock.finish_task(label=task.label, result=result)
+        else:
+            dock.update_queued_count(queued_count)
+            dock.log_line(
+                f"任务结束（{task.state.value}）：{task.label}",
+                style="green" if task.ok else "yellow",
+            )
 
     # ── Shared Auth & Inline Background Execution ─────────────────────────
 
@@ -322,19 +464,40 @@ class BiliTuiApp(App[int]):
             uname=result.uname,
             auto_renewal_enabled=result.auto_renewal_enabled,
         )
+        self._queue.invalidate_executors()
         self._refresh_account_indicators()
         self.query_one("#task-dock", TaskDock).log_line(
             f"登录成功：{sanitize_text(result.uname)}", style="green"
         )
         self.notify(f"已登录：{sanitize_text(result.uname)}")
 
-    def _guard_not_busy(
-        self, message: str = "当前已有任务正在运行，请等待完成或按 Esc 取消。"
-    ) -> bool:
-        if self._busy:
+    def _guard_not_busy(self, message: str = "当前已有操作正在进行，请稍候或按 Esc 取消。") -> bool:
+        if self._op_busy:
             self.notify(message, severity="warning")
             return False
         return True
+
+    def _enqueue_or_login(
+        self, *, label: str, auth_error: str, on_ready: Callable[[], None]
+    ) -> None:
+        if self._auth_status is not None and self._auth_status.logged_in:
+            on_ready()
+            return
+        if self._guard_not_busy():
+            self._enqueue_with_auth(auth_error=auth_error, label=label, on_ready=on_ready)
+
+    @work(exclusive=True)
+    async def _enqueue_with_auth(
+        self, *, auth_error: str, label: str, on_ready: Callable[[], None]
+    ) -> None:
+        self._set_busy(True, status_text=f"⟳ {label}")
+        ok = await self._ensure_logged_in()
+        self._set_busy(False)
+        if not ok:
+            if dock := self._get_dock():
+                dock.finish_task(label=label, error=auth_error)
+            return
+        on_ready()
 
     @work(exclusive=True)
     async def _run_logged_in(
@@ -437,20 +600,16 @@ class BiliTuiApp(App[int]):
             )
 
     def on_main_stage_action_requested(self, event: MainStage.ActionRequested) -> None:
-        if not self._guard_not_busy():
-            return
+        def _submit() -> None:
+            snap = self._queue.submit(
+                TaskSpec(target=event.target, request=event.request, label=event.label)
+            )
+            self._task_subjects[snap.id] = event.subject
+            if queued := self._queue.snapshot().queued_count:
+                self.notify(f"已加入队列（当前排队 {queued} 项）")
 
-        def _done(res: TaskResult) -> None:
-            self.query_one("#task-dock", TaskDock).finish_task(label=event.label, result=res)
-            self.query_one("#main-stage", MainStage).show_task_result(res, subject=event.subject)
-
-        self._run_logged_in(
-            label=event.label,
-            auth_error="需要登录后才能继续任务。",
-            worker=lambda c, on_ev, cancel: c.run(
-                event.target, event.request, on_event=on_ev, cancel=cancel
-            ),
-            on_success=_done,
+        self._enqueue_or_login(
+            label=event.label, auth_error="需要登录后才能继续任务。", on_ready=_submit
         )
 
     def on_batch_modal_fetch_list_requested(self, event: BatchModal.FetchListRequested) -> None:
@@ -509,22 +668,21 @@ class BiliTuiApp(App[int]):
         )
 
     def on_batch_modal_start_batch_requested(self, event: BatchModal.StartBatchRequested) -> None:
-        if not self._guard_not_busy():
-            return
         label = f"批量{event.action_label}（{len(event.targets)} 项）"
 
-        def _done(batch_res: BatchResult) -> None:
-            self.query_one("#task-dock", TaskDock).finish_task(label=label, batch=batch_res)
+        def _submit() -> None:
+            gid = uuid.uuid4().hex[:10]
+            specs = [
+                TaskSpec(target=t, request=event.request, label=f"{event.action_label} · {t}")
+                for t in event.targets
+            ]
+            snaps = self._queue.submit_many(specs, group_id=gid)
+            self._batch_groups[gid] = _BatchGroupTracker(label, tuple(s.id for s in snaps))
             if batch := self._find_screen(BatchModal):
-                batch.show_batch_result(batch_res)
+                batch.set_busy(True, status_text=f"⟳ {label}")
 
-        self._run_logged_in(
-            label=label,
-            auth_error="需要登录后才能执行批量任务。",
-            worker=lambda c, on_ev, cancel: c.run_batch(
-                event.targets, event.request, on_event=on_ev, cancel=cancel
-            ),
-            on_success=_done,
+        self._enqueue_or_login(
+            label=label, auth_error="需要登录后才能执行批量任务。", on_ready=_submit
         )
 
     def on_account_modal_login_requested(self, _event: AccountModal.LoginRequested) -> None:
@@ -592,6 +750,7 @@ class BiliTuiApp(App[int]):
         finally:
             self._set_busy(False)
         self._auth_status = AuthStatus(logged_in=False, online_verified=False)
+        self._queue.invalidate_executors()
         self._refresh_account_indicators()
         dock = self.query_one("#task-dock", TaskDock)
         for warn in result.warnings:
@@ -611,6 +770,7 @@ class BiliTuiApp(App[int]):
             event.proxy_override,
             event.embed_metadata,
         )
+        self._queue.invalidate_executors()
         self.query_one("#main-stage", MainStage).apply_config(
             event.config, embed_metadata=event.embed_metadata
         )

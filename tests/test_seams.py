@@ -8,7 +8,6 @@ boundaries can never silently drift apart.
 from __future__ import annotations
 
 import json
-import time
 from pathlib import Path
 from typing import Optional
 
@@ -170,12 +169,8 @@ def _make_client(tmp_path: Path) -> BiliClient:
 
 def _wait_web_idle(app: object, timeout: float = 3.0) -> None:
     runtime = app.state.runtime  # type: ignore[attr-defined]
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if runtime.snapshot()["active_task"] is None:
-            return
-        time.sleep(0.01)
-    raise AssertionError("WebRuntime task did not finish within timeout")
+    if not runtime.queue.wait_idle(timeout=timeout):
+        raise AssertionError("WebRuntime task did not finish within timeout")
 
 
 class _StubDesktop:
@@ -393,3 +388,51 @@ def test_seam_cdn_ranking_into_stream_slow_failover_and_recovery(
     assert seen_paths[0] == "upos-sz-mirrorhw.bilivideo.com/v1.m4s"
     assert "upos-sz-mirrorcos.bilivideo.com/v3.m4s" in seen_paths
     assert seen_paths[-1] == "upos-sz-mirrorhw.bilivideo.com/v1.m4s"
+
+
+# ── Seam 6: Web FIFO queue multi-submit & bangumi rejection ──
+
+
+def test_seam_web_fifo_queue_and_bangumi_rejection(tmp_path: Path) -> None:
+    cfg = AppConfig(paths=PathsConfig(output_dir=tmp_path / "out", audio_dir=tmp_path / "audio"))
+    sec = SecurityManager.for_bind("127.0.0.1")
+    app = create_app(
+        config=cfg,
+        config_path=tmp_path / "config.toml",
+        security=sec,
+        client_factory=lambda: _make_client(tmp_path),
+    )
+
+    with TestClient(app, base_url="http://127.0.0.1") as tc:
+        tc.get(f"/?token={sec.policy.launch_token}")
+
+        # Bangumi links (both ep and ss) are cleanly rejected across classify -> resolve -> run.
+        for bad in (
+            "https://www.bilibili.com/bangumi/play/ep12345",
+            "https://www.bilibili.com/bangumi/play/ss12345",
+        ):
+            assert tc.post("/api/classify", json={"text": bad}).json()["kind"] == "invalid"
+            assert tc.post("/api/resolve", json={"target": bad}).status_code == 400
+            assert (
+                tc.post("/api/tasks/run", json={"action": "cover", "target": bad}).status_code
+                == 400
+            )
+
+        # Unified batch submission queues two items into TaskQueue and saves both covers.
+        resp = tc.post(
+            "/api/tasks/run",
+            json={"action": "cover", "text": f"{BV1}\n{BV2}\n"},
+        )
+        assert resp.status_code == 202
+        tasks = resp.json()["tasks"]
+        assert len(tasks) == 2 and tasks[0]["group_id"] == tasks[1]["group_id"]
+        _wait_web_idle(app)
+
+        history = tc.get("/api/tasks").json()["queue"]["history"]
+        assert len(history) == 2
+        assert all(item["status"] == "succeeded" for item in history)
+        assert len(list((tmp_path / "out").glob("*.jpg"))) == 2
+
+    # Symmetric lifecycle: calling runtime.shutdown() multiple times must be strictly idempotent.
+    app.state.runtime.shutdown()
+    app.state.runtime.shutdown()

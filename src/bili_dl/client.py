@@ -14,7 +14,8 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Optional
@@ -32,7 +33,7 @@ from .content.lists import ListService, VideoList
 from .content.subtitles import SubtitleService, SubtitleTrack
 from .core.config import AppConfig, load_config
 from .core.errors import BiliError, CancelledError
-from .core.events import CancelToken, EventSink, WarningEvent, emit_event
+from .core.events import CancelToken, Event, EventSink, WarningEvent, emit_event
 from .core.http import BiliHttpClient
 from .core.models import (
     BatchResult,
@@ -48,6 +49,7 @@ from .core.models import (
     TaskStatus,
 )
 from .core.paths import default_config_file
+from .core.queue import DEFAULT_MAX_QUEUED, TaskQueue
 from .core.requests import RequestDefaults
 from .core.wbi import WbiSigner
 from .media.service import MediaService
@@ -111,7 +113,11 @@ class BiliClient:
         self.config = config or AppConfig()
         self.defaults = RequestDefaults(self.config)
         self.proxy = self.config.resolved_proxy(proxy)
+        self._proxy_override = proxy
+        self._session_dir = session_dir
+        self._ffmpeg_bin = ffmpeg_bin
         self._transport = transport
+        self._page_delay = page_delay
 
         if session_store is not None:
             self.session_store: SessionStore = session_store
@@ -490,6 +496,33 @@ class BiliClient:
             cred, http, wbi, target, request, on_event=on_event, cancel=cancel
         )
 
+    def create_queue(
+        self,
+        *,
+        max_workers: int = 1,
+        max_history: int = 64,
+        max_queued: int = DEFAULT_MAX_QUEUED,
+    ) -> TaskQueue:
+        """Create a :class:`TaskQueue` sharing this client's config, proxy, and session store."""
+
+        def _factory() -> BiliClient:
+            return BiliClient(
+                config=self.config,
+                session_store=self.session_store,
+                proxy=self._proxy_override,
+                session_dir=self._session_dir,
+                ffmpeg_bin=self._ffmpeg_bin,
+                transport=self._transport,
+                page_delay=self._page_delay,
+            )
+
+        return TaskQueue(
+            _factory,
+            max_workers=max_workers,
+            max_history=max_history,
+            max_queued=max_queued,
+        )
+
     def run_batch(
         self,
         targets: Sequence[str],
@@ -497,10 +530,17 @@ class BiliClient:
         *,
         on_event: Optional[EventSink] = None,
         cancel: Optional[CancelToken] = None,
+        max_workers: int = 1,
     ) -> BatchResult:
-        """Execute any typed request sequentially across multiple targets with upfront auth."""
+        """Execute any typed request across multiple targets with upfront auth.
+
+        Defaults to ``max_workers=1`` (strict sequential FIFO). Higher values run
+        targets concurrently via a bounded thread pool while preserving input order.
+        """
         if not isinstance(request, _TASK_REQUEST_TYPES):
             raise TypeError(f"Unsupported TaskRequest type: {type(request).__name__}")
+        if type(max_workers) is not int or max_workers < 1:
+            raise ValueError("max_workers must be a positive integer")
         if not targets:
             return BatchResult(items=())
         if cancel is not None and cancel.is_cancelled:
@@ -522,6 +562,32 @@ class BiliClient:
                 )
             )
 
+        if max_workers == 1 or len(targets) == 1:
+            return self._run_batch_sequential(
+                cred, http, wbi, targets, request, on_event=on_event, cancel=cancel
+            )
+        return self._run_batch_concurrent(
+            cred,
+            http,
+            wbi,
+            targets,
+            request,
+            max_workers=max_workers,
+            on_event=on_event,
+            cancel=cancel,
+        )
+
+    def _run_batch_sequential(
+        self,
+        cred: Credential,
+        http: BiliHttpClient,
+        wbi: WbiSigner,
+        targets: Sequence[str],
+        request: TaskRequest,
+        *,
+        on_event: Optional[EventSink],
+        cancel: Optional[CancelToken],
+    ) -> BatchResult:
         results: list[TaskResult] = []
         cancelled_info = CancelledError().to_info()
         for idx, target in enumerate(targets):
@@ -542,3 +608,50 @@ class BiliClient:
                 )
                 break
         return BatchResult(items=tuple(results))
+
+    def _run_batch_concurrent(
+        self,
+        cred: Credential,
+        http: BiliHttpClient,
+        wbi: WbiSigner,
+        targets: Sequence[str],
+        request: TaskRequest,
+        *,
+        max_workers: int,
+        on_event: Optional[EventSink],
+        cancel: Optional[CancelToken],
+    ) -> BatchResult:
+        cancelled_info = CancelledError().to_info()
+        ordered: list[Optional[TaskResult]] = [None] * len(targets)
+
+        def _run_one(idx: int, target: str) -> TaskResult:
+            if cancel is not None and cancel.is_cancelled:
+                return TaskResult(target=target, status=TaskStatus.CANCELLED, error=cancelled_info)
+            scoped_sink: Optional[EventSink] = None
+            if on_event is not None:
+                task_tag = f"batch-{idx + 1}"
+
+                def _forward(event: Event, _tag: str = task_tag) -> None:
+                    on_event(replace(event, task_id=_tag))
+
+                scoped_sink = _forward
+            return self._dispatch_request(
+                cred, http, wbi, target, request, on_event=scoped_sink, cancel=cancel
+            )
+
+        worker_count = min(max_workers, len(targets))
+        with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="bili-dl-batch") as ex:
+            futures: dict[Future[TaskResult], int] = {
+                ex.submit(_run_one, idx, target): idx for idx, target in enumerate(targets)
+            }
+            for fut in as_completed(futures):
+                idx = futures[fut]
+                ordered[idx] = fut.result()
+
+        final_items = tuple(
+            item
+            if item is not None
+            else TaskResult(target=targets[i], status=TaskStatus.CANCELLED, error=cancelled_info)
+            for i, item in enumerate(ordered)
+        )
+        return BatchResult(items=final_items)
