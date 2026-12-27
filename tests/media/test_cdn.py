@@ -47,20 +47,6 @@ def test_pcdn_and_upos_url_classification() -> None:
         assert cdn.is_upos_url(url) is False, url
 
 
-def test_prefer_commercial_url_priority_and_preservation() -> None:
-    mcdn = "https://xy27x159x98x116xy.mcdn.bilivideo.cn/v1/resource/1-1-100026.m4s?os=bcache"
-    mountain = "https://b-baaa1.edge.mountaintoys.cn/upgcxcode/1-1-100026.m4s?os=mcdn"
-    bcache = "https://cn-jsnt-ct-01-11.bilivideo.com/upgcxcode/1-1-100026.m4s?os=bcache"
-    upos = "https://upos-sz-mirrorhwo1.bilivideo.com/upgcxcode/1-1-100026.m4s?os=hwo1bv"
-
-    assert cdn.prefer_commercial_url(mcdn, [mountain, bcache, upos]) == (upos, True)
-    assert cdn.prefer_commercial_url(mcdn, [mountain, bcache]) == (bcache, True)
-    assert cdn.prefer_commercial_url(mcdn, [mountain]) == (mcdn, False)
-    assert cdn.prefer_commercial_url(bcache, [upos]) == (bcache, False)
-    assert cdn.prefer_commercial_url(upos, [bcache]) == (upos, False)
-    assert cdn.prefer_commercial_url(mcdn, ["", "file:///etc/passwd", upos]) == (upos, True)
-
-
 def test_rank_stream_urls_orders_upos_then_non_pcdn_then_pcdn_and_deduplicates() -> None:
     mcdn = "https://xy27x159x98x116xy.mcdn.bilivideo.cn/v1/resource/1.m4s?os=bcache"
     mountain = "https://b-baaa1.edge.mountaintoys.cn/upgcxcode/1.m4s?os=mcdn"

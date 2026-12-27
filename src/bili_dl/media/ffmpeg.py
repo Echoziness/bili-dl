@@ -339,9 +339,10 @@ def repair_audio_container(
 
     in_place = dest is None
     output = (
-        source.with_name(f"._remux_{source.stem}_{uuid.uuid4().hex[:8]}.m4a") if in_place else dest
+        source.with_name(f"._remux_{source.stem}_{uuid.uuid4().hex[:8]}.m4a")
+        if dest is None
+        else dest
     )
-    assert output is not None
 
     try:
         output.parent.mkdir(parents=True, exist_ok=True)

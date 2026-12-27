@@ -75,22 +75,21 @@ def test_download_shortcuts_subtitles_and_batch(
         def __exit__(self, *_a: Any) -> None:
             return None
 
-        def download_media(self, target: str, req: Any, **_kw: Any) -> TaskResult:
-            captured.append(
-                {
-                    "proxy": self.kwargs["proxy"],
-                    "target": target,
-                    "mode": req.mode.value,
-                    "embed_metadata": req.embed_metadata,
-                }
-            )
+        def run(self, target: str, req: Any, **_kw: Any) -> TaskResult:
+            if hasattr(req, "mode"):
+                captured.append(
+                    {
+                        "proxy": self.kwargs["proxy"],
+                        "target": target,
+                        "mode": req.mode.value,
+                        "embed_metadata": req.embed_metadata,
+                    }
+                )
+            else:
+                captured.append({"op": "sub", "target": target, "all_tracks": req.all_tracks})
             return TaskResult(target=target, status=TaskStatus.SUCCEEDED)
 
-        def download_subtitles(self, target: str, req: Any, **_kw: Any) -> TaskResult:
-            captured.append({"op": "sub", "target": target, "all_tracks": req.all_tracks})
-            return TaskResult(target=target, status=TaskStatus.SUCCEEDED)
-
-        def download_batch(self, targets: list[str], **_kw: Any) -> BatchResult:
+        def run_batch(self, targets: list[str], _req: Any, **_kw: Any) -> BatchResult:
             captured.append({"op": "batch", "targets": list(targets)})
             return BatchResult(
                 tuple(TaskResult(target=t, status=TaskStatus.SUCCEEDED) for t in targets)
@@ -150,7 +149,7 @@ def test_comments_cli_options_batch_and_mutual_exclusions(
             )
             return TaskResult(target=target, status=TaskStatus.SUCCEEDED)
 
-        def download_batch(self, targets: list[str], **_kw: Any) -> BatchResult:
+        def run_batch(self, targets: list[str], _req: Any, **_kw: Any) -> BatchResult:
             captured.append({"op": "batch", "targets": list(targets)})
             return BatchResult(
                 tuple(TaskResult(target=t, status=TaskStatus.SUCCEEDED) for t in targets)
@@ -232,7 +231,7 @@ def test_info_and_cover_commands(
                 artifacts=(Artifact(ArtifactKind.COVER, tmp_path / "cover.jpg"),),
             )
 
-        def download_batch(self, targets: list[str], **_kw: Any) -> BatchResult:
+        def run_batch(self, targets: list[str], _req: Any, **_kw: Any) -> BatchResult:
             recorded.append(("cover_batch", list(targets)))
             return BatchResult(tuple(TaskResult(t, TaskStatus.SUCCEEDED) for t in targets))
 
@@ -271,7 +270,9 @@ def test_digest_cli_stdout_depths_batch_and_exclusions(
         def __exit__(self, *_a: Any) -> None:
             return None
 
-        def build_digest(self, target: str, req: Any, **_kw: Any) -> dict[str, Any]:
+        def build_digest(self, target: str, req: Any, **_kw: Any) -> Any:
+            from bili_dl import VideoDigest
+
             recorded.append(
                 (
                     "build",
@@ -281,16 +282,18 @@ def test_digest_cli_stdout_depths_batch_and_exclusions(
                     req.comment_limit,
                 )
             )
-            return {
-                "schema_version": 1,
-                "video": {
-                    "bvid": target,
-                    "title": "测试标题",
-                    "url": f"https://www.bilibili.com/video/{target}",
-                },
-                "subtitles": {"status": "unavailable", "tracks": []},
-                "comments": {"status": "disabled", "depth": "none", "items": []},
-            }
+            return VideoDigest(
+                payload={
+                    "schema_version": 1,
+                    "video": {
+                        "bvid": target,
+                        "title": "测试标题",
+                        "url": f"https://www.bilibili.com/video/{target}",
+                    },
+                    "subtitles": {"status": "unavailable", "tracks": []},
+                    "comments": {"status": "disabled", "depth": "none", "items": []},
+                }
+            )
 
         def download_digest(self, target: str, req: Any, **_kw: Any) -> TaskResult:
             recorded.append(
@@ -308,7 +311,7 @@ def test_digest_cli_stdout_depths_batch_and_exclusions(
                 artifacts=(Artifact(ArtifactKind.DIGEST, tmp_path / "out.md"),),
             )
 
-        def download_batch(self, targets: list[str], **_kw: Any) -> BatchResult:
+        def run_batch(self, targets: list[str], _req: Any, **_kw: Any) -> BatchResult:
             recorded.append(("batch", list(targets)))
             return BatchResult(tuple(TaskResult(t, TaskStatus.SUCCEEDED) for t in targets))
 

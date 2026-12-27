@@ -92,33 +92,6 @@ def is_pcdn_url(url: str) -> bool:
     return False
 
 
-def prefer_commercial_url(
-    base_url: str,
-    backup_urls: Optional[Sequence[str]],
-) -> tuple[str, bool]:
-    """Promote a commercial UPOS (or other non-PCDN) backup URL when *base_url* is PCDN.
-
-    Returns ``(chosen_url, promoted)``. Never modifies URLs or forges hosts: it only
-    selects among Bilibili's own signed backup URLs, preserving *base_url* untouched
-    when it is already non-PCDN or when every candidate is PCDN.
-    """
-    if not base_url or not is_pcdn_url(base_url) or not backup_urls:
-        return base_url, False
-
-    fallback_non_pcdn: Optional[str] = None
-    for candidate in backup_urls:
-        if not isinstance(candidate, str) or _split_http_url(candidate) is None:
-            continue
-        if is_upos_url(candidate):
-            return candidate, True
-        if fallback_non_pcdn is None and not is_pcdn_url(candidate):
-            fallback_non_pcdn = candidate
-
-    if fallback_non_pcdn is not None:
-        return fallback_non_pcdn, True
-    return base_url, False
-
-
 def _interleave_by_host(urls: list[str]) -> list[str]:
     """Round-robin URLs by hostname within one tier so failover hits a different edge pool first."""
     if len(urls) <= 1:

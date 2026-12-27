@@ -10,6 +10,7 @@ import sys
 import threading
 import traceback
 import webbrowser
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Optional, Protocol
 
@@ -17,6 +18,7 @@ from ..core.config import AppConfig, load_config
 from ..core.errors import ConfigError, ErrorCode
 from ..core.paths import default_config_file, default_session_dir
 from .app import PreparedWebServer, prepare_web_server
+from .security import is_unc_path
 
 _WINDOW_TITLE = "bili-dl"
 _MUTEX_NAME = "Local\\bili-dl-desktop-single-instance"
@@ -78,22 +80,33 @@ class _PyWebViewBridge:
                 self._window.destroy()
 
 
+def _windows_explorer_exe() -> Optional[Path]:
+    system_root = os.environ.get("SYSTEMROOT") or r"C:\Windows"
+    candidate = Path(system_root) / "explorer.exe"
+    return candidate if candidate.is_file() else None
+
+
 def reveal_in_file_manager(path: Path) -> bool:
-    """Highlight *path* in the OS file manager without ever executing the target."""
+    """Highlight *path* in the OS file manager without ever executing the target or probing UNC."""
+    if is_unc_path(path):
+        return False
     try:
         resolved = path.resolve()
     except OSError:
         return False
-    if not resolved.exists():
+    if is_unc_path(resolved) or not resolved.exists():
         return False
     try:
         if sys.platform == "win32":
             if resolved.is_dir():
                 os.startfile(str(resolved))
             else:
+                explorer = _windows_explorer_exe()
+                if explorer is None:
+                    return False
                 # Windows explorer.exe expects /select, OUTSIDE quotes; passing a list lets
                 # subprocess.list2cmdline quote the whole "/select,..." arg and fall back to Documents.
-                subprocess.Popen(f'explorer.exe /select,"{resolved}"', shell=False)
+                subprocess.Popen(f'"{explorer}" /select,"{resolved}"', shell=False)
         elif sys.platform == "darwin":
             args = ["open", str(resolved)] if resolved.is_dir() else ["open", "-R", str(resolved)]
             subprocess.Popen(args, shell=False)
@@ -103,6 +116,49 @@ def reveal_in_file_manager(path: Path) -> bool:
     except OSError:
         return False
     return True
+
+
+@lru_cache(maxsize=1)
+def _win_kernel32() -> Any:
+    from ctypes import wintypes
+
+    dll = ctypes.WinDLL("kernel32", use_last_error=True)
+    dll.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
+    dll.CreateMutexW.restype = wintypes.HANDLE
+    dll.CloseHandle.argtypes = [wintypes.HANDLE]
+    dll.CloseHandle.restype = wintypes.BOOL
+    return dll
+
+
+@lru_cache(maxsize=1)
+def _win_user32() -> Any:
+    from ctypes import wintypes
+
+    dll = ctypes.WinDLL("user32", use_last_error=True)
+    dll.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+    dll.FindWindowW.restype = wintypes.HWND
+    dll.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    dll.ShowWindow.restype = wintypes.BOOL
+    dll.SetForegroundWindow.argtypes = [wintypes.HWND]
+    dll.SetForegroundWindow.restype = wintypes.BOOL
+    dll.MessageBoxW.argtypes = [wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.UINT]
+    dll.MessageBoxW.restype = ctypes.c_int
+    return dll
+
+
+@lru_cache(maxsize=1)
+def _win_dwmapi() -> Any:
+    from ctypes import wintypes
+
+    dll = ctypes.WinDLL("dwmapi", use_last_error=True)
+    dll.DwmSetWindowAttribute.argtypes = [
+        wintypes.HWND,
+        wintypes.DWORD,
+        wintypes.LPCVOID,
+        wintypes.DWORD,
+    ]
+    dll.DwmSetWindowAttribute.restype = ctypes.c_long
+    return dll
 
 
 def _detect_system_dark_mode() -> bool:
@@ -130,13 +186,11 @@ def _apply_win_dark_titlebar(is_dark: bool) -> None:
     if sys.platform != "win32" or not is_dark:
         return
     try:
-        user32 = ctypes.windll.user32
-        dwmapi = ctypes.windll.dwmapi
-        hwnd = user32.FindWindowW(None, _WINDOW_TITLE)
+        hwnd = _win_user32().FindWindowW(None, _WINDOW_TITLE)
         if not hwnd:
             return
         enabled = ctypes.c_int(1)
-        dwmapi.DwmSetWindowAttribute(
+        _win_dwmapi().DwmSetWindowAttribute(
             hwnd,
             _DWMWA_USE_IMMERSIVE_DARK_MODE,
             ctypes.byref(enabled),
@@ -150,7 +204,7 @@ def _focus_existing_window() -> None:
     if sys.platform != "win32":
         return
     try:
-        user32 = ctypes.windll.user32
+        user32 = _win_user32()
         hwnd = user32.FindWindowW(None, _WINDOW_TITLE)
         if hwnd:
             user32.ShowWindow(hwnd, _SW_RESTORE)
@@ -164,11 +218,11 @@ def _acquire_single_instance() -> Optional[int]:
     if sys.platform != "win32":
         return 0
     try:
-        kernel32 = ctypes.windll.kernel32
-        handle = int(kernel32.CreateMutexW(None, False, _MUTEX_NAME))
+        kernel32 = _win_kernel32()
+        handle = int(kernel32.CreateMutexW(None, False, _MUTEX_NAME) or 0)
         if not handle:
             return 0
-        if kernel32.GetLastError() == _ERROR_ALREADY_EXISTS:
+        if ctypes.get_last_error() == _ERROR_ALREADY_EXISTS:
             kernel32.CloseHandle(handle)
             _focus_existing_window()
             return None
@@ -181,14 +235,14 @@ def _release_single_instance(handle: Optional[int]) -> None:
     if sys.platform != "win32" or not handle:
         return
     with contextlib.suppress(Exception):
-        ctypes.windll.kernel32.CloseHandle(handle)
+        _win_kernel32().CloseHandle(handle)
 
 
 def _message_box(title: str, text: str, *, flags: int) -> int:
     if sys.platform != "win32":
         return 0
     try:
-        return int(ctypes.windll.user32.MessageBoxW(None, text, title, flags))
+        return int(_win_user32().MessageBoxW(None, text, title, flags))
     except Exception:
         return 0
 
@@ -341,32 +395,33 @@ def run_desktop(
         if mutex_handle is None:
             return 0
 
-    bridge = _PyWebViewBridge(webview_mod)
-    prepared = prepare_web_server(
-        config=config,
-        config_path=config_path,
-        session_dir=session_dir,
-        proxy=proxy,
-        host="127.0.0.1",
-        port=None,
-        password=None,
-        desktop=bridge,
-    )
-    storage_dir = (session_dir or default_session_dir()) / "webview2"
-    with contextlib.suppress(OSError):
-        storage_dir.mkdir(parents=True, exist_ok=True)
-
     try:
-        _run_webview_loop(webview_mod, prepared, bridge, storage_dir)
-    except _WebViewStartError:
-        _write_crash_log(traceback.format_exc())
-        return _fallback_to_browser(
+        bridge = _PyWebViewBridge(webview_mod)
+        prepared = prepare_web_server(
             config=config,
             config_path=config_path,
             session_dir=session_dir,
             proxy=proxy,
-            preferred_port=prepared.port,
+            host="127.0.0.1",
+            port=None,
+            password=None,
+            desktop=bridge,
         )
+        storage_dir = (session_dir or default_session_dir()) / "webview2"
+        with contextlib.suppress(OSError):
+            storage_dir.mkdir(parents=True, exist_ok=True)
+
+        try:
+            _run_webview_loop(webview_mod, prepared, bridge, storage_dir)
+        except _WebViewStartError:
+            _write_crash_log(traceback.format_exc())
+            return _fallback_to_browser(
+                config=config,
+                config_path=config_path,
+                session_dir=session_dir,
+                proxy=proxy,
+                preferred_port=prepared.port,
+            )
     finally:
         _release_single_instance(mutex_handle)
     return 0

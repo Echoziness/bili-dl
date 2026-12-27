@@ -94,27 +94,33 @@ def test_bili_client_unified_run_run_batch_and_inspect_video(
 ) -> None:
     client = BiliClient(config=AppConfig())
     ok = TaskResult(BV, TaskStatus.SUCCEEDED)
+    monkeypatch.setattr(client, "_ensure_http", lambda **_kw: (object(), object(), object()))
 
-    for req, method in (
-        (MediaRequest(), "download_media"),
-        (SubtitleRequest(), "download_subtitles"),
-        (CoverRequest(), "download_cover"),
-        (DigestRequest(), "download_digest"),
-        (CommentRequest(), "download_comments"),
+    for req, svc_attr in (
+        (MediaRequest(), "media"),
+        (SubtitleRequest(), "subtitles"),
+        (CoverRequest(), "cover"),
+        (DigestRequest(), "digest"),
+        (CommentRequest(), "comments"),
     ):
         mock = MagicMock(return_value=ok)
-        monkeypatch.setattr(client, method, mock)
+        monkeypatch.setattr(getattr(client, svc_attr), "download", mock)
         assert client.run(BV, req) == ok
         mock.assert_called_once()
 
-    batch_mock = MagicMock(return_value="batch-ok")
-    monkeypatch.setattr(client, "download_batch", batch_mock)
-    assert client.run_batch([BV], CoverRequest()) == "batch-ok"
-    assert batch_mock.call_args.kwargs["cover_request"] == CoverRequest()
+    cover_mock = MagicMock(return_value=ok)
+    monkeypatch.setattr(client.cover, "download", cover_mock)
+    batch = client.run_batch([BV], CoverRequest())
+    assert batch.succeeded == 1
+    cover_mock.assert_called_once()
+
+    with pytest.raises(TypeError):
+        client.run(BV, object())  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        client.run_batch([BV], object())  # type: ignore[arg-type]
 
     p1 = PageMeta(part=1, cid=11, title="P1", duration_seconds=60)
     meta = VideoMeta(aid=1, bvid=BV, title="T", owner_name="U", pages=(p1,), selected_parts=(p1,))
-    monkeypatch.setattr(client, "_ensure_http", lambda **_kw: (None, object(), object()))
     monkeypatch.setattr("bili_dl.client.resolve_video_meta", lambda _h, _t, **_kw: meta)
     monkeypatch.setattr(
         client.subtitles,

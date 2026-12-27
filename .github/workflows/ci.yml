@@ -16,8 +16,8 @@ jobs:
           python-version: "3.13"
           cache: pip
       - run: pip install -e . ruff mypy
-      - run: ruff check src tests scripts
-      - run: ruff format --check src tests scripts
+      - run: ruff check src tests scripts packaging
+      - run: ruff format --check src tests scripts packaging
       - run: mypy src/bili_dl
       - run: python scripts/release.py check
 

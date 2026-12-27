@@ -8,13 +8,15 @@ import contextlib
 import io
 import threading
 import uuid
-from collections.abc import Callable
+from collections import deque
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Optional
 
 from ..auth.qr import QrSession
 from ..client import BiliClient
-from ..content.digest import format_digest
+from ..content.digest import VideoDigest
 from ..content.lists import VideoList, render_batch_manifest
 from ..core.errors import BiliError, CancelledError, QrExpiredError
 from ..core.events import (
@@ -50,7 +52,7 @@ def render_qr_svg_data_uri(url: str) -> str:
 class CachedDigest:
     cache_id: str
     target: str
-    payload: dict[str, Any]
+    digest: VideoDigest
     request: DigestRequest
 
 
@@ -127,6 +129,28 @@ class WebRuntime:
         self._qr_cancel: Optional[CancelToken] = None
         self._digest_cache: Optional[CachedDigest] = None
         self._list_cache: Optional[CachedList] = None
+        self._recorded_artifacts: deque[Path] = deque(maxlen=512)
+
+    def record_artifact_paths(self, paths: Iterable[str | Path]) -> None:
+        resolved: list[Path] = []
+        for raw in paths:
+            try:
+                resolved.append(Path(raw).resolve())
+            except OSError:
+                continue
+        if not resolved:
+            return
+        with self._lock:
+            for item in resolved:
+                self._recorded_artifacts.append(item)
+
+    def is_recorded_artifact(self, path: Path) -> bool:
+        try:
+            target = path.resolve()
+        except OSError:
+            return False
+        with self._lock:
+            return any(recorded == target for recorded in self._recorded_artifacts)
 
     def open_client(self) -> BiliClient:
         return self._client_factory()
@@ -155,12 +179,13 @@ class WebRuntime:
             )
 
     def store_digest_preview(
-        self, target: str, payload: dict[str, Any], request: DigestRequest
+        self, target: str, digest: VideoDigest, request: DigestRequest
     ) -> dict[str, Any]:
-        content = format_digest(payload, request.output_format)
-        cache = CachedDigest(uuid.uuid4().hex[:12], target, payload, request)
+        content = digest.format(request.output_format)
+        cache = CachedDigest(uuid.uuid4().hex[:12], target, digest, request)
         with self._lock:
             self._digest_cache = cache
+        payload = digest.payload
         subs = payload.get("subtitles")
         tracks = subs.get("tracks") if isinstance(subs, dict) else []
         cmts = payload.get("comments")
@@ -172,6 +197,7 @@ class WebRuntime:
             "char_count": len(content),
             "subtitle_tracks": len(tracks) if isinstance(tracks, list) else 0,
             "comments_fetched": cmts_dict.get("fetched", 0),
+            "warnings": [w.to_dict() for w in digest.warnings],
         }
 
     def store_list_preview(self, target: str, vlist: VideoList) -> dict[str, Any]:
@@ -186,6 +212,7 @@ class WebRuntime:
             "invalid_count": vlist.invalid_count,
             "truncated": vlist.truncated,
             "manifest": manifest,
+            "warnings": [w.to_dict() for w in vlist.warnings],
         }
 
     def start_task(self, kind: str, label: str, fn: TaskRunnerFn) -> dict[str, Any]:
@@ -214,6 +241,50 @@ class WebRuntime:
         threading.Thread(target=self._run_task, args=(task_id, fn, cancel), daemon=True).start()
         return dict(record)
 
+    def _extract_task_outcome(
+        self, data: Any
+    ) -> tuple[str, Optional[dict[str, Any]], Optional[list[dict[str, Any]]]]:
+        if not isinstance(data, dict):
+            return "succeeded", None, None
+        tr = data.get("task_result")
+        if isinstance(tr, dict):
+            final_artifacts = tr.get("artifacts") if isinstance(tr.get("artifacts"), list) else None
+            if final_artifacts:
+                self.record_artifact_paths(
+                    art["path"]
+                    for art in final_artifacts
+                    if isinstance(art, dict) and isinstance(art.get("path"), str)
+                )
+            err = tr.get("error") if isinstance(tr.get("error"), dict) else None
+            return str(tr.get("status", "succeeded")), err, final_artifacts
+
+        br = data.get("batch_result")
+        if isinstance(br, dict):
+            status = str(br.get("status", "succeeded"))
+            raw_items = br.get("items")
+            items: list[Any] = raw_items if isinstance(raw_items, list) else []
+            self.record_artifact_paths(
+                art["path"]
+                for item in items
+                if isinstance(item, dict) and isinstance(item.get("artifacts"), list)
+                for art in item["artifacts"]
+                if isinstance(art, dict) and isinstance(art.get("path"), str)
+            )
+            first_err = (
+                next(
+                    (
+                        item["error"]
+                        for item in items
+                        if isinstance(item, dict) and isinstance(item.get("error"), dict)
+                    ),
+                    None,
+                )
+                if status in {"failed", "partial"}
+                else None
+            )
+            return status, first_err, None
+        return "succeeded", None, None
+
     def _run_task(self, task_id: str, fn: TaskRunnerFn, cancel: CancelToken) -> None:
         def on_event(event: Event) -> None:
             payload = event.to_dict()
@@ -230,6 +301,8 @@ class WebRuntime:
                         )
                     elif isinstance(event, ArtifactEvent):
                         self._active_task["artifacts"].append(event.artifact.to_dict())
+                        with contextlib.suppress(OSError):
+                            self._recorded_artifacts.append(event.artifact.path.resolve())
             self.bus.publish("sdk_event", payload)
 
         status, data, error = "succeeded", None, None
@@ -237,26 +310,7 @@ class WebRuntime:
         try:
             with self._client_factory() as client:
                 data = fn(client, on_event, cancel)
-            if isinstance(data, dict) and isinstance(data.get("task_result"), dict):
-                tr = data["task_result"]
-                status = str(tr.get("status", "succeeded"))
-                error = tr.get("error")
-                if isinstance(tr.get("artifacts"), list):
-                    final_artifacts = tr["artifacts"]
-            elif isinstance(data, dict) and isinstance(data.get("batch_result"), dict):
-                br = data["batch_result"]
-                status = str(br.get("status", "succeeded"))
-                if status in {"failed", "partial"} and isinstance(br.get("items"), list):
-                    first_err = next(
-                        (
-                            item.get("error")
-                            for item in br["items"]
-                            if isinstance(item, dict) and isinstance(item.get("error"), dict)
-                        ),
-                        None,
-                    )
-                    if first_err is not None:
-                        error = first_err
+            status, error, final_artifacts = self._extract_task_outcome(data)
         except CancelledError as exc:
             status, error = "cancelled", exc.to_info().to_dict()
         except BiliError as exc:

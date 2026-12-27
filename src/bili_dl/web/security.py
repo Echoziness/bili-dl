@@ -24,6 +24,12 @@ _LOCKOUT_BASE_SECONDS = 2.0
 _MAX_LOCKOUT_SECONDS = 30.0
 
 
+def is_unc_path(raw: str | Path) -> bool:
+    """Return True if *raw* looks like a Windows UNC or network share path (``\\\\server\\...``)."""
+    text = str(raw).strip()
+    return text.startswith("\\\\") or text.startswith("//")
+
+
 def is_loopback_host(host: str) -> bool:
     """Return True if *host* strictly refers to a local loopback address."""
     normalized = host.strip().lower().strip("[]")

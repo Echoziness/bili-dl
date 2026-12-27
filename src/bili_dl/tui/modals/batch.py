@@ -17,20 +17,13 @@ from ...core.config import AppConfig
 from ...core.errors import BiliError
 from ...core.models import (
     BatchResult,
-    CommentDepth,
-    CommentRequest,
     ConflictPolicy,
-    CoverRequest,
-    DigestFormat,
-    DigestRequest,
     ListRequest,
-    MediaMode,
-    MediaRequest,
-    SubtitleRequest,
     TaskRequest,
     TaskStatus,
 )
 from ...core.paths import expand_path
+from ...core.requests import RequestDefaults
 from ...targets.resolver import parse_batch_text, read_batch_file
 from ..runner import sanitize_text, validate_list_target
 from ..widgets.pills import PillGroup
@@ -240,7 +233,7 @@ class BatchModal(ModalScreen[None]):
             self.query_one("#batch-list-url", Input).focus()
             return
         max_items = int(self.query_one("#batch-list-limit", PillGroup).value)
-        req = ListRequest(
+        req = RequestDefaults(self._config).list(
             output_dir=self._config.resolved_output_dir(),
             max_items=max_items,
             conflict=ConflictPolicy(self.query_one("#batch-conflict", PillGroup).value),
@@ -275,63 +268,23 @@ class BatchModal(ModalScreen[None]):
             return
         action = self.query_one("#batch-action", PillGroup).value
         conflict = ConflictPolicy(self.query_one("#batch-conflict", PillGroup).value)
-        out_dir = self._config.resolved_output_dir()
-        tpl = self._config.download.filename_template
-
-        builders: dict[str, tuple[str, TaskRequest]] = {
-            "comments": (
-                "评论",
-                CommentRequest(
-                    output_dir=out_dir,
-                    sort=self._config.comments.sort,
-                    fields=self._config.comments.fields,
-                    conflict=conflict,
-                    filename_template=tpl,
-                ),
-            ),
-            "digest": (
-                "AI 摘要",
-                DigestRequest(
-                    output_dir=out_dir,
-                    output_format=DigestFormat.MD,
-                    comment_depth=CommentDepth.STANDARD,
-                    languages=self._config.subtitles.languages,
-                    conflict=conflict,
-                    filename_template=tpl,
-                ),
-            ),
-            "cover": (
-                "封面",
-                CoverRequest(output_dir=out_dir, conflict=conflict, filename_template=tpl),
-            ),
-            "subtitle": (
-                "字幕",
-                SubtitleRequest(
-                    output_dir=out_dir,
-                    languages=self._config.subtitles.languages,
-                    conflict=conflict,
-                    filename_template=tpl,
-                ),
-            ),
+        labels = {
+            "comments": "评论",
+            "digest": "AI 摘要",
+            "cover": "封面",
+            "subtitle": "字幕",
         }
-        if action in builders:
-            label, req = builders[action]
-        else:
-            mode = MediaMode(action)
-            label = mode.value
-            req = MediaRequest(
-                mode=mode,
-                output_dir=out_dir,
-                audio_dir=self._config.resolved_audio_dir(),
-                conflict=conflict,
-                quality=self._config.download.quality,
-                vcodec=self._config.download.vcodec,
-                acodec=self._config.download.acodec,
-                filename_template=tpl,
-                embed_metadata=self._embed_metadata,
-            )
+        req = RequestDefaults(self._config).for_action(
+            action,
+            output_dir=self._config.resolved_output_dir(),
+            audio_dir=self._config.resolved_audio_dir(),
+            conflict=conflict,
+            embed_metadata=self._embed_metadata,
+        )
         self.post_message(
-            self.StartBatchRequested(targets=targets, action_label=label, request=req)
+            self.StartBatchRequested(
+                targets=targets, action_label=labels.get(action, action), request=req
+            )
         )
 
     def action_close_or_cancel(self) -> None:

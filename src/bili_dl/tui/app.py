@@ -365,25 +365,30 @@ class BiliTuiApp(App[int]):
             with self._build_client() as client:
                 return worker(client, _on_event, cancel)
 
-        error_msg: Optional[str] = None
-        outcome: Optional[_T] = None
         try:
             outcome = await asyncio.to_thread(_exec)
         except BiliError as exc:
-            error_msg = exc.message
+            self._active_cancel = None
+            self._set_busy(False)
+            dock.finish_task(label=label, error=exc.message)
+            if on_error is not None:
+                on_error(exc.message)
+            else:
+                self.notify(exc.message, severity="error")
+            return
         except Exception as exc:
-            error_msg = str(exc)
+            err = str(exc)
+            self._active_cancel = None
+            self._set_busy(False)
+            dock.finish_task(label=label, error=err)
+            if on_error is not None:
+                on_error(err)
+            else:
+                self.notify(err, severity="error")
+            return
 
         self._active_cancel = None
         self._set_busy(False)
-        if error_msg is not None:
-            dock.finish_task(label=label, error=error_msg)
-            if on_error is not None:
-                on_error(error_msg)
-            else:
-                self.notify(error_msg, severity="error")
-            return
-        assert outcome is not None
         on_success(outcome)
 
     # ── Stage, Batch, Account & Settings Handlers ─────────────────────────

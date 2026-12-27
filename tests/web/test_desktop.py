@@ -11,7 +11,7 @@ from click.testing import CliRunner
 from starlette.testclient import TestClient
 
 from bili_dl.cli.app import cli
-from bili_dl.core.config import AppConfig, load_config
+from bili_dl.core.config import AppConfig, PathsConfig, load_config
 from bili_dl.core.models import ConflictPolicy, QualityPreference
 from bili_dl.media import ffmpeg as ffmpeg_mod
 from bili_dl.web.app import create_app
@@ -48,7 +48,7 @@ def _make_local_client(
     cfg_path = tmp_path / "config.toml"
     sec = SecurityManager.for_bind(host, password=password)
     app = create_app(
-        config=AppConfig(),
+        config=AppConfig(paths=PathsConfig(output_dir=tmp_path, audio_dir=tmp_path)),
         config_path=cfg_path,
         security=sec,
         client_factory=lambda: None,  # type: ignore[arg-type, return-value]
@@ -128,7 +128,20 @@ def test_desktop_endpoints_delegate_to_bridge_and_shutdown_closes_window(tmp_pat
 
     rev_resp = client.post("/api/desktop/reveal", headers=headers, json={"path": str(tmp_path)})
     assert rev_resp.status_code == 200
-    assert bridge.revealed_paths == [tmp_path]
+    assert bridge.revealed_paths == [tmp_path.resolve()]
+
+    # Arbitrary paths outside configured output/audio dirs or recorded artifacts are rejected.
+    outside = tmp_path.parent / "outside_dir"
+    assert (
+        client.post("/api/desktop/reveal", headers=headers, json={"path": str(outside)}).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/desktop/reveal", headers=headers, json={"path": r"\\attacker.example\share\a"}
+        ).status_code
+        == 403
+    )
 
     bridge.reveal_ok = False
     miss_resp = client.post("/api/desktop/reveal", headers=headers, json={"path": str(tmp_path)})
@@ -171,15 +184,22 @@ def test_reveal_in_file_manager_win32_quoting(
         captured.append((args, shell))
 
     started: list[str] = []
+    fake_explorer = tmp_path / "explorer.exe"
+    fake_explorer.write_bytes(b"")
     monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(desktop_mod, "_windows_explorer_exe", lambda: fake_explorer)
     monkeypatch.setattr(desktop_mod.subprocess, "Popen", fake_popen)
     monkeypatch.setattr(desktop_mod.os, "startfile", started.append, raising=False)
 
     assert desktop_mod.reveal_in_file_manager(video_file) is True
-    assert captured == [(f'explorer.exe /select,"{video_file.resolve()}"', False)]
+    assert captured == [(f'"{fake_explorer}" /select,"{video_file.resolve()}"', False)]
 
     assert desktop_mod.reveal_in_file_manager(video_dir) is True
     assert started == [str(video_dir.resolve())]
+
+    # UNC paths must be rejected immediately without launching explorer or probing SMB.
+    assert desktop_mod.reveal_in_file_manager(Path(r"\\attacker.example\share\file.mp4")) is False
+    assert len(captured) == 1 and len(started) == 1
 
 
 def test_cli_web_app_rejects_incompatible_flags() -> None:
@@ -401,6 +421,19 @@ def test_packaging_writes_netfx_config_and_unrelated_runtime_error_not_swallowed
     cfg_path = build_mod.write_netfx_config(tmp_path)
     assert cfg_path == tmp_path / "bili-dl.exe.config"
     assert '<loadFromRemoteSources enabled="true" />' in cfg_path.read_text(encoding="utf-8")
+
+    # Pinned immutable BtbN FFmpeg tag + SHA-256 and mandatory LGPL license check.
+    assert build_mod.BTBN_LGPL_TAG != "latest"
+    assert "/latest/" not in build_mod.BTBN_LGPL_URL
+    assert len(build_mod.BTBN_LGPL_SHA256) == 64
+
+    bundle = tmp_path / "bundle"
+    (bundle / "_internal" / "bin").mkdir(parents=True)
+    (bundle / "bili-dl.exe").write_bytes(b"exe")
+    build_mod.write_netfx_config(bundle)
+    (bundle / "_internal" / "bin" / "ffmpeg.exe").write_bytes(b"ff")
+    with pytest.raises(RuntimeError, match="LICENSE-"):
+        build_mod.verify_bundle(bundle)
 
     # RuntimeError raised outside webview.start() (e.g. create_window bug) must NOT be
     # misclassified as a missing WebView2 runtime fallback.

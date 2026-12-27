@@ -13,10 +13,10 @@ from ...core.models import (
     DEFAULT_COMMENT_LIMIT,
     DEFAULT_REPLY_LIMIT,
     CommentFields,
-    CommentRequest,
     CommentSort,
     ConflictPolicy,
 )
+from ...core.requests import RequestDefaults
 from ...targets.resolver import read_batch_file
 from ..context import CliContext, common_options
 from ..presenter import (
@@ -157,14 +157,14 @@ def comments_cmd(
         if overwrite
         else (ConflictPolicy(conflict) if conflict else cfg.download.conflict)
     )
-    req = CommentRequest(
+    req = RequestDefaults(cfg).comments(
         output_dir=output_dir,
         root_id=root_id,
-        sort=CommentSort(sort) if sort else cfg.comments.sort,
+        sort=CommentSort(sort) if sort else None,
         limit=(None if limit == 0 else limit),
-        fields=CommentFields.FULL if full else cfg.comments.fields,
+        fields=CommentFields.FULL if full else None,
         conflict=eff_conflict,
-        filename_template=template or cfg.download.filename_template,
+        filename_template=template,
         with_replies=with_replies,
         reply_limit=(None if reply_limit == 0 else reply_limit),
     )
@@ -177,9 +177,7 @@ def comments_cmd(
             )
             presenter.present_task_result(res)
             raise SystemExit(exit_code_for_result(res))
-        batch = client.download_batch(
-            targets, comment_request=req, on_event=presenter.on_event, cancel=cancel
-        )
+        batch = client.run_batch(targets, req, on_event=presenter.on_event, cancel=cancel)
         for item in batch.items:
             presenter.present_task_result(item)
         presenter.present_batch_result(batch)

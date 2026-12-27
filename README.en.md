@@ -168,12 +168,12 @@ with BiliClient.from_default_config() as client:
     res = client.download_media("BV1ra411d7xU", MediaRequest(mode=MediaMode.ALL))
     print(res.status, res.artifacts)
 
-    # 2. Build a structured digest dict in memory for AI / Agent workflows
+    # 2. Build a structured VideoDigest in memory for AI / Agent workflows
     digest = client.build_digest(
         "BV1ra411d7xU",
         DigestRequest(comment_depth=CommentDepth.STANDARD),
     )
-    print(digest["video"]["title"], digest["comments"]["fetched"])
+    print(digest.payload["video"]["title"], digest.payload["comments"]["fetched"])
 
 # Or pass an in-memory credential (no local session file touched)
 cred = Credential(sessdata="...", bili_jct="...")

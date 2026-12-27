@@ -13,10 +13,8 @@ from bili_dl import (
     BiliClient,
     CancelToken,
     CommentDepth,
-    CommentRequest,
     CoverRequest,
     Credential,
-    DigestRequest,
     ErrorCode,
     MediaMode,
     MediaRequest,
@@ -157,11 +155,11 @@ def test_sdk_download_media_subtitle_and_cover(tmp_path: Path) -> None:
         assert cover_res.artifacts[0].path.read_bytes() == b"\xff\xd8\xff\xe0jpg"
 
 
-def test_sdk_download_batch_aggregates_comments_and_covers(tmp_path: Path) -> None:
+def test_sdk_run_batch_aggregates_comments_covers_and_digests(tmp_path: Path) -> None:
     with _client() as client:
-        batch = client.download_batch(
+        batch = client.run_batch(
             [BV1, BV2],
-            comment_request=CommentRequest(output_dir=tmp_path),
+            client.defaults.comments(output_dir=tmp_path),
         )
         assert batch.succeeded == 1 and batch.failed == 1
         assert batch.failed_targets == (BV2,)
@@ -172,39 +170,72 @@ def test_sdk_download_batch_aggregates_comments_and_covers(tmp_path: Path) -> No
             == BV1
         )
 
-        cover_batch = client.download_batch(
+        cover_batch = client.run_batch(
             [BV1, BV2],
-            cover_request=CoverRequest(output_dir=tmp_path),
+            client.defaults.cover(output_dir=tmp_path),
         )
         assert cover_batch.ok and cover_batch.succeeded == 2
 
-        digest_obj = client.build_digest(BV1, DigestRequest(comment_depth=CommentDepth.BRIEF))
-        assert digest_obj["video"]["bvid"] == BV1
-        assert digest_obj["subtitles"]["status"] == "ok"
-        assert digest_obj["comments"]["fetched"] == 1
-
-        digest_batch = client.download_batch(
-            [BV1, BV2],
-            digest_request=DigestRequest(output_dir=tmp_path, comment_depth=CommentDepth.BRIEF),
+        digest_obj = client.build_digest(
+            BV1, client.defaults.digest(comment_depth=CommentDepth.BRIEF)
         )
-        assert digest_batch.ok and digest_batch.succeeded == 2
+        assert digest_obj.payload["video"]["bvid"] == BV1
+        assert digest_obj.payload["subtitles"]["status"] == "ok"
+        assert digest_obj.payload["comments"]["fetched"] == 1
+        assert digest_obj.warnings == ()
+
+        # BV2 hits -352 on comments -> build_digest preserves warnings and save_digest propagates them.
+        bv2_digest = client.build_digest(
+            BV2, client.defaults.digest(comment_depth=CommentDepth.BRIEF)
+        )
+        assert any(w.code == "comment_rate_limited" for w in bv2_digest.warnings)
+        saved_bv2 = client.save_digest(bv2_digest, client.defaults.digest(output_dir=tmp_path))
+        assert saved_bv2.status == TaskStatus.SUCCEEDED
+        assert any(w.code == "comment_rate_limited" for w in saved_bv2.warnings)
+
+        digest_batch = client.run_batch(
+            [BV1, BV2],
+            client.defaults.digest(output_dir=tmp_path, comment_depth=CommentDepth.BRIEF),
+        )
+        assert digest_batch.ok
         assert digest_batch.items[0].artifacts[0].path.suffix == ".md"
-        # BV2 hit -352 on comments -> still succeeded with rate_limited comment marker + warning
         bv2_md = digest_batch.items[1].artifacts[0].path.read_text(encoding="utf-8")
         assert "rate_limited" in bv2_md
 
 
-def test_sdk_download_batch_stops_when_cancelled(tmp_path: Path) -> None:
+def test_sdk_run_batch_stops_when_cancelled(tmp_path: Path) -> None:
     token = CancelToken()
     token.cancel()
     with _client() as client:
-        batch = client.download_batch(
+        batch = client.run_batch(
             [BV1, BV2],
-            cover_request=CoverRequest(output_dir=tmp_path),
+            client.defaults.cover(output_dir=tmp_path),
             cancel=token,
         )
     assert len(batch.items) == 2
     assert all(item.status == TaskStatus.CANCELLED for item in batch.items)
+
+
+def test_sdk_public_surface_request_defaults_and_thread_safety() -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    assert "AuthService" not in bili_dl.__all__
+    assert not hasattr(BiliClient, "download_batch")
+
+    with _client() as client:
+        sub_from_media = client.defaults.subtitle_from_media(
+            MediaRequest(mode=MediaMode.SUBTITLE, parts="2")
+        )
+        assert isinstance(sub_from_media, SubtitleRequest) and sub_from_media.parts == "2"
+
+        # Concurrent resolve_video calls share one BiliHttpClient and WbiSigner safely.
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            metas = list(pool.map(client.resolve_video, [BV1, BV2, BV1, BV2]))
+        assert [m.bvid for m in metas] == [BV1, BV2, BV1, BV2]
+        assert client._http is not None
+        pub1 = client._http.public()
+        pub2 = client._http.public()
+        assert pub1 is pub2
 
 
 def test_sdk_not_logged_in_returns_structured_auth_error(tmp_path: Path) -> None:

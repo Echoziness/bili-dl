@@ -67,6 +67,22 @@ class CommentDepthBudget:
     reply_limit: int
 
 
+@dataclass(frozen=True)
+class VideoDigest:
+    """In-memory structured video digest returned by :meth:`BiliClient.build_digest`."""
+
+    payload: dict[str, Any]
+    warnings: tuple[WarningInfo, ...] = ()
+
+    def format(self, output_format: DigestFormat = DigestFormat.MD) -> str:
+        """Render the digest payload into Markdown or formatted JSON."""
+        return format_digest(self.payload, output_format)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a shallow copy of the schema-v1 JSON digest payload."""
+        return dict(self.payload)
+
+
 COMMENT_DEPTH_PRESETS: dict[CommentDepth, CommentDepthBudget] = {
     CommentDepth.NONE: CommentDepthBudget(max_comments=0, reply_top=0, reply_limit=0),
     CommentDepth.BRIEF: CommentDepthBudget(max_comments=20, reply_top=0, reply_limit=0),
@@ -669,8 +685,8 @@ class DigestService:
         cancel: Optional[CancelToken] = None,
         _resolved_meta: Optional[VideoMeta] = None,
         _task_id: Optional[str] = None,
-    ) -> tuple[dict[str, Any], tuple[WarningInfo, ...]]:
-        """Assemble the structured digest payload in memory without writing to disk."""
+    ) -> VideoDigest:
+        """Assemble the structured digest in memory without writing to disk."""
         self._validate_request(request)
         task_id = _task_id or uuid.uuid4().hex[:8]
         warnings: list[WarningInfo] = []
@@ -717,7 +733,7 @@ class DigestService:
             "subtitles": subtitles,
             "comments": comments,
         }
-        return payload, tuple(warnings)
+        return VideoDigest(payload=payload, warnings=tuple(warnings))
 
     def _resolve_dest(
         self,
@@ -757,18 +773,19 @@ class DigestService:
         )
         return dest, ext
 
-    def publish_payload(
+    def publish(
         self,
-        payload: dict[str, Any],
+        digest: VideoDigest,
         request: DigestRequest,
         *,
         target: Optional[str] = None,
-        warnings: tuple[WarningInfo, ...] = (),
         on_event: Optional[EventSink] = None,
         task_id: Optional[str] = None,
     ) -> TaskResult:
-        """Atomically persist an already-built digest payload to disk."""
+        """Atomically persist an already-built :class:`VideoDigest` to disk."""
         tid = task_id or uuid.uuid4().hex[:8]
+        payload = digest.payload
+        warnings = digest.warnings
         raw_video = payload.get("video")
         video: dict[str, Any] = raw_video if isinstance(raw_video, dict) else {}
         raw_owner = video.get("owner")
@@ -801,7 +818,7 @@ class DigestService:
             with staging_dir(output_dir) as stage:
                 staged_file = stage / f"digest.{ext}"
                 with staged_file.open("w", encoding="utf-8", newline="\n") as handle:
-                    handle.write(format_digest(payload, request.output_format))
+                    handle.write(digest.format(request.output_format))
                     handle.write("\n")
                 published, skipped = atomic_publish(staged_file, dest, policy)
 
@@ -869,7 +886,7 @@ class DigestService:
                 emit_event(on_event, ArtifactEvent(task_id=task_id, artifact=art))
                 return TaskResult(target=target, status=TaskStatus.SKIPPED, artifacts=(art,))
 
-            payload, warnings = self.build(
+            digest = self.build(
                 http,
                 signer,
                 target,
@@ -879,11 +896,10 @@ class DigestService:
                 _resolved_meta=meta,
                 _task_id=task_id,
             )
-            return self.publish_payload(
-                payload,
+            return self.publish(
+                digest,
                 request,
                 target=target,
-                warnings=warnings,
                 on_event=on_event,
                 task_id=task_id,
             )

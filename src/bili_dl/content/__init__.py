@@ -18,6 +18,7 @@ from .digest import (
     DIGEST_SCHEMA_VERSION,
     CommentDepthBudget,
     DigestService,
+    VideoDigest,
     format_digest,
     render_digest_markdown,
 )
@@ -69,6 +70,7 @@ __all__ = [
     "ListService",
     "SubtitleService",
     "SubtitleTrack",
+    "VideoDigest",
     "VideoList",
     "comment_id",
     "cues_to_srt",

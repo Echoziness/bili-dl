@@ -84,20 +84,14 @@ function isSafeCover(url) {
   }
 }
 
-// ── Smart input classification ────────────────────────────────────
+// ── Smart input classification (delegated to Core /api/classify) ──
 
-function classifyInput(raw) {
+let classifySeq = 0;
+
+async function classifyRemote(raw) {
   const trimmed = raw.trim();
-  if (!trimmed) return { kind: "empty" };
-  const lines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
-  if (lines.length > 1) return { kind: "batch", count: lines.length, text: trimmed };
-  if (/space\.bilibili\.com\/\d+|medialist|favlist|watchlater|\bml\d+\b|collectiondetail|seriesdetail/i.test(trimmed)) {
-    return { kind: "list", target: trimmed };
-  }
-  if (/BV[0-9A-Za-z]{10}|\bav\d+\b|b23\.tv\/|bilibili\.com\/video\//i.test(trimmed)) {
-    return { kind: "video", target: trimmed };
-  }
-  return { kind: "unknown", target: trimmed };
+  if (!trimmed) return { kind: "empty", target: "", count: 0, text: "" };
+  return postJson("/api/classify", { text: trimmed });
 }
 
 // ── Theme (System / Light / Dark) ─────────────────────────────────
@@ -481,10 +475,8 @@ function runDigestPreview() {
   }).catch(onApiErr);
 }
 
-function handleSmartInput(raw, { autoResolve = false } = {}) {
-  $("clear-input-btn").classList.toggle("hidden", !raw.trim());
+function renderSmartBanner(info) {
   const banner = $("smart-banner");
-  const info = classifyInput(raw);
   if (info.kind === "list") {
     banner.classList.remove("hidden");
     $("smart-banner-text").textContent = "识别为合集 / 收藏夹 / UP 主列表链接";
@@ -509,6 +501,20 @@ function handleSmartInput(raw, { autoResolve = false } = {}) {
     return;
   }
   banner.classList.add("hidden");
+}
+
+async function handleSmartInput(raw, { autoResolve = false } = {}) {
+  $("clear-input-btn").classList.toggle("hidden", !raw.trim());
+  const seq = ++classifySeq;
+  let info;
+  try {
+    info = await classifyRemote(raw);
+  } catch (err) {
+    if (seq === classifySeq) onApiErr(err);
+    return;
+  }
+  if (seq !== classifySeq) return;
+  renderSmartBanner(info);
   if (autoResolve && info.kind === "video" && info.target !== state.resolvedTarget) {
     resolveVideo(info.target);
   }
@@ -641,13 +647,24 @@ function bind() {
   });
   input.addEventListener("input", () => {
     clearTimeout(state.resolveTimer);
-    handleSmartInput(input.value, { autoResolve: false });
+    $("clear-input-btn").classList.toggle("hidden", !input.value.trim());
+    state.resolveTimer = setTimeout(() => {
+      handleSmartInput(input.value, { autoResolve: false });
+    }, 120);
   });
-  const submitOmni = () => {
-    const info = classifyInput(input.value);
+  const submitOmni = async () => {
+    clearTimeout(state.resolveTimer);
+    let info;
+    try {
+      info = await classifyRemote(input.value);
+    } catch (err) {
+      return onApiErr(err);
+    }
     if (info.kind === "empty") return toast("请先粘贴视频链接或 BV 号", true);
-    if (info.kind === "list") return $("smart-banner-action").click();
-    if (info.kind === "batch") return $("smart-banner-action").click();
+    if (info.kind === "list" || info.kind === "batch") {
+      renderSmartBanner(info);
+      return $("smart-banner-action").click();
+    }
     if (!document.body.classList.contains("has-video") || state.resolvedInput !== info.target) {
       resolveVideo(info.target);
     } else if (state.quickMode === "digest") {

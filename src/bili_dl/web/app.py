@@ -44,24 +44,26 @@ from ..core.models import (
     DEFAULT_LIST_MAX_ITEMS,
     MAX_LIST_LIMIT,
     CommentDepth,
-    CommentRequest,
     CommentSort,
     ConflictPolicy,
-    CoverRequest,
     DigestFormat,
     DigestRequest,
-    ListRequest,
     MediaMode,
-    MediaRequest,
     QualityPreference,
-    SubtitleRequest,
     TaskRequest,
 )
 from ..core.paths import default_config_file, expand_path
-from ..targets.lists import validate_list_target
+from ..core.requests import RequestDefaults
+from ..targets.lists import classify_input, validate_list_target
 from ..targets.resolver import PartSelector, parse_batch_text, validate_video_target
 from .runtime import ClientFactory, TaskBusyError, WebRuntime
-from .security import MAX_JSON_BODY_BYTES, SESSION_COOKIE_NAME, SecurityManager, is_loopback_host
+from .security import (
+    MAX_JSON_BODY_BYTES,
+    SESSION_COOKIE_NAME,
+    SecurityManager,
+    is_loopback_host,
+    is_unc_path,
+)
 
 if TYPE_CHECKING:
     from .desktop import DesktopBridge
@@ -191,15 +193,13 @@ def _build_digest_request(
     cfg: AppConfig, security: SecurityManager, body: dict[str, Any]
 ) -> DigestRequest:
     conflict, out_dir, parts = _parse_common_options(cfg, security, body)
-    return DigestRequest(
+    return RequestDefaults(cfg).digest(
         output_dir=out_dir,
         output_format=_opt_enum(body, "format", DigestFormat, DigestFormat.MD),
         comment_depth=_opt_enum(body, "comment_depth", CommentDepth, CommentDepth.STANDARD),
         comment_sort=_opt_enum(body, "comment_sort", CommentSort, CommentSort.HOT),
-        languages=cfg.subtitles.languages,
         parts=parts,
         conflict=conflict,
-        filename_template=cfg.download.filename_template,
     )
 
 
@@ -211,8 +211,9 @@ def _build_request(
         return _build_digest_request(cfg, security, body)
 
     conflict, out_dir, parts = _parse_common_options(cfg, security, body)
+    defaults = RequestDefaults(cfg)
     if action == "media":
-        return MediaRequest(
+        return defaults.media(
             mode=_opt_enum(body, "mode", MediaMode, cfg.download.mode),
             output_dir=out_dir,
             audio_dir=security.resolve_output_dir(
@@ -220,37 +221,23 @@ def _build_request(
             ),
             conflict=conflict,
             quality=_opt_enum(body, "quality", QualityPreference, cfg.download.quality),
-            vcodec=cfg.download.vcodec,
-            acodec=cfg.download.acodec,
-            filename_template=cfg.download.filename_template,
             parts=parts,
-        )
-    if action == "subtitle":
-        return SubtitleRequest(
-            output_dir=out_dir,
-            languages=cfg.subtitles.languages,
-            conflict=conflict,
-            filename_template=cfg.download.filename_template,
-            parts=parts,
-        )
-    if action == "cover":
-        return CoverRequest(
-            output_dir=out_dir,
-            conflict=conflict,
-            filename_template=cfg.download.filename_template,
         )
     if action == "comments":
         raw_limit = _opt_int(body, "limit", default=DEFAULT_COMMENT_LIMIT, lo=0)
-        return CommentRequest(
+        return defaults.comments(
             output_dir=out_dir,
             sort=_opt_enum(body, "sort", CommentSort, cfg.comments.sort),
             limit=(None if raw_limit == 0 else raw_limit),
-            fields=cfg.comments.fields,
             conflict=conflict,
-            filename_template=cfg.download.filename_template,
             with_replies=bool(body.get("with_replies", False)),
         )
-    raise ConfigError(ErrorCode.CONFIG_INVALID, "不支持的任务类型。")
+    return defaults.for_action(
+        action,
+        output_dir=out_dir,
+        conflict=conflict,
+        parts=parts,
+    )
 
 
 # ── Pure ASGI Security Middleware & Native Exception Handlers ────────
@@ -467,6 +454,30 @@ async def _post_logout(request: Request) -> Response:
 # ── Content, Digest, List & Unified Task Routes ──────────────────────
 
 
+async def _post_classify(request: Request) -> Response:
+    body = await _read_json(request)
+    raw = body.get("text")
+    if raw is None:
+        raw = ""
+    elif not isinstance(raw, str):
+        raise ConfigError(ErrorCode.CONFIG_INVALID, "参数 text 必须是字符串。")
+    trimmed = raw.strip()
+    if not trimmed:
+        return JSONResponse({"kind": "empty", "target": "", "count": 0, "text": ""})
+    kind = classify_input(trimmed)
+    if kind == "batch":
+        lines = parse_batch_text(trimmed)
+        return JSONResponse({"kind": "batch", "target": "", "count": len(lines), "text": trimmed})
+    return JSONResponse(
+        {
+            "kind": kind,
+            "target": trimmed,
+            "count": 1 if kind in {"video", "list"} else 0,
+            "text": trimmed,
+        }
+    )
+
+
 async def _post_resolve(request: Request) -> Response:
     runtime = _ctx(request).runtime
     body = await _read_json(request)
@@ -527,8 +538,8 @@ async def _post_digest_preview(request: Request) -> Response:
     req = _build_digest_request(ctx.config, ctx.security, body)
 
     def runner(client: BiliClient, on_event: EventSink, cancel: CancelToken) -> dict[str, Any]:
-        payload = client.build_digest(target, req, on_event=on_event, cancel=cancel)
-        return {"digest_preview": ctx.runtime.store_digest_preview(target, payload, req)}
+        digest = client.build_digest(target, req, on_event=on_event, cancel=cancel)
+        return {"digest_preview": ctx.runtime.store_digest_preview(target, digest, req)}
 
     return JSONResponse(
         {"task": ctx.runtime.start_task("digest_preview", f"AI 摘要 · {target}", runner)},
@@ -557,11 +568,9 @@ async def _post_digest_save(request: Request) -> Response:
 
     def _save() -> dict[str, Any]:
         with ctx.runtime.open_client() as client:
-            return {
-                "task_result": client.save_digest_payload(
-                    cached.payload, req, target=cached.target
-                ).to_dict()
-            }
+            res = client.save_digest(cached.digest, req, target=cached.target)
+            ctx.runtime.record_artifact_paths(art.path for art in res.artifacts)
+            return {"task_result": res.to_dict()}
 
     return JSONResponse(await asyncio.to_thread(_save))
 
@@ -577,7 +586,7 @@ async def _post_list(request: Request) -> Response:
         _opt_int(body, "max_items", default=DEFAULT_LIST_MAX_ITEMS, lo=1, hi=MAX_LIST_LIMIT)
         or DEFAULT_LIST_MAX_ITEMS
     )
-    req = ListRequest(
+    req = RequestDefaults(ctx.config).list(
         output_dir=ctx.security.resolve_output_dir(
             _opt_str(body, "output_dir"), ctx.config.resolved_output_dir()
         ),
@@ -601,7 +610,7 @@ async def _post_list_save(request: Request) -> Response:
     cached = ctx.runtime.get_cached_list(cache_id) if cache_id else None
     if cached is None:
         return _err(404, "CACHE_EXPIRED", "清单预览已失效，请重新提取。")
-    req = ListRequest(
+    req = RequestDefaults(ctx.config).list(
         output_dir=ctx.security.resolve_output_dir(
             _opt_str(body, "output_dir"), ctx.config.resolved_output_dir()
         ),
@@ -610,9 +619,9 @@ async def _post_list_save(request: Request) -> Response:
 
     def _save() -> dict[str, Any]:
         with ctx.runtime.open_client() as client:
-            return {
-                "task_result": client.save_list(cached.vlist, req, target=cached.target).to_dict()
-            }
+            res = client.save_list(cached.vlist, req, target=cached.target)
+            ctx.runtime.record_artifact_paths(art.path for art in res.artifacts)
+            return {"task_result": res.to_dict()}
 
     return JSONResponse(await asyncio.to_thread(_save))
 
@@ -669,6 +678,31 @@ async def _post_desktop_pick_dir(request: Request) -> Response:
     return JSONResponse({"path": str(selected) if selected is not None else None})
 
 
+def _is_reveal_path_allowed(ctx: _WebState, raw_path: str) -> Optional[Path]:
+    if is_unc_path(raw_path):
+        return None
+    target = expand_path(raw_path.strip())
+    if is_unc_path(target):
+        return None
+    try:
+        resolved = target.resolve()
+    except OSError:
+        return None
+    if is_unc_path(resolved):
+        return None
+
+    cfg = ctx.config
+    allowed_roots: list[Path] = []
+    for root in (cfg.resolved_output_dir(), cfg.resolved_audio_dir()):
+        with contextlib.suppress(OSError):
+            allowed_roots.append(root.resolve())
+    if any(resolved.is_relative_to(root) for root in allowed_roots):
+        return resolved
+    if ctx.runtime.is_recorded_artifact(resolved):
+        return resolved
+    return None
+
+
 async def _post_desktop_reveal(request: Request) -> Response:
     ctx = _ctx(request)
     if ctx.desktop is None or not ctx.security.policy.loopback_only:
@@ -677,8 +711,10 @@ async def _post_desktop_reveal(request: Request) -> Response:
     raw_path = _opt_str(body, "path")
     if not raw_path:
         raise ConfigError(ErrorCode.CONFIG_INVALID, "路径不能为空。")
-    target = expand_path(raw_path)
-    opened = await asyncio.to_thread(ctx.desktop.reveal_path, target)
+    allowed = _is_reveal_path_allowed(ctx, raw_path)
+    if allowed is None:
+        return _err(403, "FORBIDDEN_PATH", "仅允许打开当前输出目录或本次下载产物所在路径。")
+    opened = await asyncio.to_thread(ctx.desktop.reveal_path, allowed)
     if not opened:
         return _err(404, "PATH_NOT_FOUND", "目标文件或目录不存在，无法打开。")
     return JSONResponse({"opened": True})
@@ -739,6 +775,7 @@ def create_app(
         Route("/api/auth/qr/start", _post_qr_start, methods=["POST"]),
         Route("/api/auth/qr/cancel", _post_qr_cancel, methods=["POST"]),
         Route("/api/auth/logout", _post_logout, methods=["POST"]),
+        Route("/api/classify", _post_classify, methods=["POST"]),
         Route("/api/resolve", _post_resolve, methods=["POST"]),
         Route("/api/digest/preview", _post_digest_preview, methods=["POST"]),
         Route("/api/digest/save", _post_digest_save, methods=["POST"]),
@@ -783,6 +820,31 @@ class _GracefulUvicornServer(uvicorn.Server):
         super().handle_exit(sig, frame)
 
 
+class _ServerHandle:
+    """Mutable coordinator linking ``PreparedWebServer`` lifecycle with app callbacks."""
+
+    def __init__(self, initial_config: AppConfig) -> None:
+        self._config_box = _ConfigBox(initial_config)
+        self._server: Optional[uvicorn.Server] = None
+
+    @property
+    def config_box(self) -> _ConfigBox:
+        return self._config_box
+
+    def bind_config_box(self, box: _ConfigBox) -> None:
+        self._config_box = box
+
+    def attach_server(self, server: uvicorn.Server) -> None:
+        self._server = server
+
+    def is_started(self) -> bool:
+        return self._server is not None and self._server.started
+
+    def request_exit(self) -> None:
+        if self._server is not None:
+            self._server.should_exit = True
+
+
 @dataclass
 class PreparedWebServer:
     """Bound socket + ASGI app + launch URLs shared by CLI ``run_web`` and desktop launchers."""
@@ -794,19 +856,17 @@ class PreparedWebServer:
     security: SecurityManager
     base_url: str
     launch_url: str
-    _server_ref: dict[str, uvicorn.Server]
+    _handle: _ServerHandle
 
     def request_shutdown(self) -> None:
         # Wake all active SSE streams and cancel running tasks before asking Uvicorn to exit.
         self.app.state.runtime.shutdown()
-        if "srv" in self._server_ref:
-            self._server_ref["srv"].should_exit = True
+        self._handle.request_exit()
 
     def wait_until_ready(self, *, timeout: float = 10.0) -> bool:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            srv = self._server_ref.get("srv")
-            if srv is not None and srv.started:
+            if self._handle.is_started():
                 return True
             time.sleep(0.02)
         return False
@@ -822,7 +882,7 @@ class PreparedWebServer:
             ),
             on_exit=self.app.state.runtime.shutdown,
         )
-        self._server_ref["srv"] = uv_server
+        self._handle.attach_server(uv_server)
         try:
             asyncio.run(uv_server.serve(sockets=[self.sock]))
         finally:
@@ -851,25 +911,22 @@ def prepare_web_server(
     sock.bind((host, effective_port))
     bound_port = int(sock.getsockname()[1])
 
-    server_ref: dict[str, uvicorn.Server] = {}
-    config_holder: list[_ConfigBox] = []
+    handle = _ServerHandle(config)
     app = create_app(
         config=config,
         config_path=config_path,
         proxy=resolved_proxy,
         security=security,
         client_factory=lambda: BiliClient(
-            config=config_holder[0].get() if config_holder else config,
+            config=handle.config_box.get(),
             proxy=proxy,
             session_dir=session_dir,
         ),
         bound_port=bound_port,
         desktop=desktop,
-        on_shutdown=lambda: (
-            setattr(server_ref["srv"], "should_exit", True) if "srv" in server_ref else None
-        ),
+        on_shutdown=handle.request_exit,
     )
-    config_holder.append(app.state.config_box)
+    handle.bind_config_box(app.state.config_box)
 
     display_host = (
         "127.0.0.1" if host in {"0.0.0.0", ""} else (f"[{host}]" if ":" in host else host)
@@ -888,7 +945,7 @@ def prepare_web_server(
         security=security,
         base_url=base_url,
         launch_url=launch_url,
-        _server_ref=server_ref,
+        _handle=handle,
     )
 
 

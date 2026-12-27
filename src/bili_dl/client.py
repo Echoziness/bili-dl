@@ -1,7 +1,17 @@
-"""Public SDK facade: BiliClient orchestrates auth, media, subtitles, comments, and batches."""
+"""Public SDK facade: BiliClient orchestrates auth, media, subtitles, comments, and batches.
+
+SDK contract:
+- Query / in-memory build methods (``resolve_video``, ``list_subtitles``, ``inspect_video``,
+  ``build_digest``, ``fetch_list``) raise :class:`BiliError` on failure and return typed
+  immutable domain values (carrying ``warnings: tuple[WarningInfo, ...]`` when applicable).
+- Execution / persistence methods (``download_*``, ``save_*``, ``export_list``, ``run``,
+  ``run_batch``) return :class:`TaskResult` or :class:`BatchResult` instead of raising
+  operational :class:`BiliError`s.
+"""
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,7 +26,7 @@ from .auth.service import AuthService, AuthStatus, LoginResult, LogoutResult
 from .auth.store import FileSessionStore, MemorySessionStore, SessionSnapshot, SessionStore
 from .content.comments import CommentService
 from .content.cover import CoverService
-from .content.digest import DigestService
+from .content.digest import DigestService, VideoDigest
 from .content.lists import ListService, VideoList
 from .content.subtitles import SubtitleService, SubtitleTrack
 from .core.config import AppConfig, load_config
@@ -37,9 +47,18 @@ from .core.models import (
     TaskStatus,
 )
 from .core.paths import default_config_file
+from .core.requests import RequestDefaults
 from .core.wbi import WbiSigner
 from .media.service import MediaService
 from .targets.resolver import PageMeta, VideoMeta, resolve_video_meta
+
+_TASK_REQUEST_TYPES = (
+    MediaRequest,
+    SubtitleRequest,
+    CoverRequest,
+    DigestRequest,
+    CommentRequest,
+)
 
 
 @dataclass(frozen=True)
@@ -70,7 +89,7 @@ class VideoInspection:
 
 
 class BiliClient:
-    """Thread-friendly, zero-UI SDK facade shared by CLI, TUI, GUI, and third-party callers."""
+    """Thread-safe, zero-UI SDK facade shared by CLI, TUI, GUI, and third-party callers."""
 
     def __init__(
         self,
@@ -85,6 +104,7 @@ class BiliClient:
         page_delay: Optional[float] = None,
     ) -> None:
         self.config = config or AppConfig()
+        self.defaults = RequestDefaults(self.config)
         self.proxy = self.config.resolved_proxy(proxy)
         self._transport = transport
 
@@ -115,6 +135,7 @@ class BiliClient:
             else ListService(self.config, page_delay=page_delay)
         )
 
+        self._lock = threading.RLock()
         self._http: Optional[BiliHttpClient] = None
         self._http_fingerprint: Optional[str] = None
         self._wbi: Optional[WbiSigner] = None
@@ -137,11 +158,13 @@ class BiliClient:
         )
 
     def close(self) -> None:
-        if self._http is not None:
-            self._http.close()
+        with self._lock:
+            http = self._http
             self._http = None
             self._http_fingerprint = None
             self._wbi = None
+        if http is not None:
+            http.close()
 
     def __enter__(self) -> BiliClient:
         return self
@@ -166,19 +189,25 @@ class BiliClient:
                     on_event, WarningEvent(task_id="auth", code=warn.code, message=warn.message)
                 )
             )
-        if self._http is None or self._http_fingerprint != credential.fingerprint:
-            if self._http is not None:
-                self._http.close()
-            self._http = BiliHttpClient(
-                proxy=self.proxy,
-                timeout=self.config.network.timeout,
-                cookies=credential.to_httpx_cookies(),
-                transport=self._transport,
-            )
-            self._http_fingerprint = credential.fingerprint
-            self._wbi = WbiSigner(self._http)
-        assert self._wbi is not None
-        return credential, self._http, self._wbi
+        old_http: Optional[BiliHttpClient] = None
+        with self._lock:
+            http = self._http
+            wbi = self._wbi
+            if http is None or wbi is None or self._http_fingerprint != credential.fingerprint:
+                old_http = http
+                http = BiliHttpClient(
+                    proxy=self.proxy,
+                    timeout=self.config.network.timeout,
+                    cookies=credential.to_httpx_cookies(),
+                    transport=self._transport,
+                )
+                wbi = WbiSigner(http)
+                self._http = http
+                self._http_fingerprint = credential.fingerprint
+                self._wbi = wbi
+        if old_http is not None:
+            old_http.close()
+        return credential, http, wbi
 
     # ── Authentication ────────────────────────────────────────────────────
 
@@ -206,7 +235,7 @@ class BiliClient:
         self.close()
         return result
 
-    # ── Metadata & Discovery ──────────────────────────────────────────────
+    # ── Metadata & In-Memory Builders (raise BiliError) ───────────────────
 
     def resolve_video(self, target: str, *, parts: Optional[str] = None) -> VideoMeta:
         _cred, http, _wbi = self._ensure_http()
@@ -241,110 +270,6 @@ class BiliClient:
         except BiliError as exc:
             return VideoInspection(meta=meta, subtitle_probed=False, subtitle_warning=exc.message)
 
-    # ── Downloads ─────────────────────────────────────────────────────────
-
-    def download_media(
-        self,
-        target: str,
-        request: Optional[MediaRequest] = None,
-        *,
-        on_event: Optional[EventSink] = None,
-        cancel: Optional[CancelToken] = None,
-    ) -> TaskResult:
-        req = request or MediaRequest(
-            mode=self.config.download.mode,
-            conflict=self.config.download.conflict,
-            quality=self.config.download.quality,
-            vcodec=self.config.download.vcodec,
-            acodec=self.config.download.acodec,
-            filename_template=self.config.download.filename_template,
-        )
-        if req.mode == MediaMode.SUBTITLE:
-            return self.download_subtitles(
-                target,
-                SubtitleRequest(
-                    output_dir=req.output_dir,
-                    languages=self.config.subtitles.languages,
-                    conflict=req.conflict,
-                    filename_template=req.filename_template,
-                    parts=req.parts,
-                ),
-                on_event=on_event,
-                cancel=cancel,
-            )
-
-        try:
-            cred, http, wbi = self._ensure_http(on_event=on_event)
-        except BiliError as exc:
-            return TaskResult(target=target, status=TaskStatus.FAILED, error=exc.to_info())
-
-        return self.media.download(
-            target,
-            req,
-            credential=cred,
-            http=http,
-            wbi=wbi,
-            on_event=on_event,
-            cancel=cancel,
-        )
-
-    def download_subtitles(
-        self,
-        target: str,
-        request: Optional[SubtitleRequest] = None,
-        *,
-        on_event: Optional[EventSink] = None,
-        cancel: Optional[CancelToken] = None,
-    ) -> TaskResult:
-        req = request or SubtitleRequest(
-            languages=self.config.subtitles.languages,
-            conflict=self.config.download.conflict,
-            filename_template=self.config.download.filename_template,
-        )
-        try:
-            _cred, http, wbi = self._ensure_http(on_event=on_event)
-        except BiliError as exc:
-            return TaskResult(target=target, status=TaskStatus.FAILED, error=exc.to_info())
-        return self.subtitles.download(http, wbi, target, req, on_event=on_event, cancel=cancel)
-
-    def download_cover(
-        self,
-        target: str,
-        request: Optional[CoverRequest] = None,
-        *,
-        on_event: Optional[EventSink] = None,
-        cancel: Optional[CancelToken] = None,
-    ) -> TaskResult:
-        req = request or CoverRequest(
-            conflict=self.config.download.conflict,
-            filename_template=self.config.download.filename_template,
-        )
-        try:
-            _cred, http, _wbi = self._ensure_http(on_event=on_event)
-        except BiliError as exc:
-            return TaskResult(target=target, status=TaskStatus.FAILED, error=exc.to_info())
-        return self.cover.download(http, target, req, on_event=on_event, cancel=cancel)
-
-    def download_comments(
-        self,
-        target: str,
-        request: Optional[CommentRequest] = None,
-        *,
-        on_event: Optional[EventSink] = None,
-        cancel: Optional[CancelToken] = None,
-    ) -> TaskResult:
-        req = request or CommentRequest(
-            sort=self.config.comments.sort,
-            fields=self.config.comments.fields,
-            conflict=self.config.download.conflict,
-            filename_template=self.config.download.filename_template,
-        )
-        try:
-            _cred, http, wbi = self._ensure_http(on_event=on_event)
-        except BiliError as exc:
-            return TaskResult(target=target, status=TaskStatus.FAILED, error=exc.to_info())
-        return self.comments.download(http, wbi, target, req, on_event=on_event, cancel=cancel)
-
     def build_digest(
         self,
         target: str,
@@ -352,53 +277,11 @@ class BiliClient:
         *,
         on_event: Optional[EventSink] = None,
         cancel: Optional[CancelToken] = None,
-    ) -> dict[str, Any]:
-        """Build a single-document structured JSON digest (metadata + subtitles + comments)."""
-        req = request or DigestRequest(
-            languages=self.config.subtitles.languages,
-            conflict=self.config.download.conflict,
-            filename_template=self.config.download.filename_template,
-        )
+    ) -> VideoDigest:
+        """Build an in-memory :class:`VideoDigest` (metadata + subtitles + comments + warnings)."""
+        req = request or self.defaults.digest()
         _cred, http, wbi = self._ensure_http(on_event=on_event)
-        payload, _warnings = self.digest.build(
-            http, wbi, target, req, on_event=on_event, cancel=cancel
-        )
-        return payload
-
-    def save_digest_payload(
-        self,
-        payload: dict[str, Any],
-        request: Optional[DigestRequest] = None,
-        *,
-        target: Optional[str] = None,
-        on_event: Optional[EventSink] = None,
-    ) -> TaskResult:
-        """Atomically persist a digest payload returned by :meth:`build_digest`."""
-        req = request or DigestRequest(
-            languages=self.config.subtitles.languages,
-            conflict=self.config.download.conflict,
-            filename_template=self.config.download.filename_template,
-        )
-        return self.digest.publish_payload(payload, req, target=target, on_event=on_event)
-
-    def download_digest(
-        self,
-        target: str,
-        request: Optional[DigestRequest] = None,
-        *,
-        on_event: Optional[EventSink] = None,
-        cancel: Optional[CancelToken] = None,
-    ) -> TaskResult:
-        req = request or DigestRequest(
-            languages=self.config.subtitles.languages,
-            conflict=self.config.download.conflict,
-            filename_template=self.config.download.filename_template,
-        )
-        try:
-            _cred, http, wbi = self._ensure_http(on_event=on_event)
-        except BiliError as exc:
-            return TaskResult(target=target, status=TaskStatus.FAILED, error=exc.to_info())
-        return self.digest.download(http, wbi, target, req, on_event=on_event, cancel=cancel)
+        return self.digest.build(http, wbi, target, req, on_event=on_event, cancel=cancel)
 
     def fetch_list(
         self,
@@ -409,12 +292,120 @@ class BiliClient:
         cancel: Optional[CancelToken] = None,
     ) -> VideoList:
         """Fetch bounded video items from a collection, series, favorite folder, or UP space."""
-        req = request or ListRequest(conflict=self.config.download.conflict)
+        req = request or self.defaults.list()
         _cred, http, wbi = self._ensure_http(on_event=on_event)
-        vlist, _warnings = self.lists.fetch(
-            http, wbi, target, req, on_event=on_event, cancel=cancel
-        )
-        return vlist
+        return self.lists.fetch(http, wbi, target, req, on_event=on_event, cancel=cancel)
+
+    # ── Execution & Persistence (return TaskResult / BatchResult) ─────────
+
+    def _dispatch_request(
+        self,
+        cred: Credential,
+        http: BiliHttpClient,
+        wbi: WbiSigner,
+        target: str,
+        request: TaskRequest,
+        *,
+        on_event: Optional[EventSink] = None,
+        cancel: Optional[CancelToken] = None,
+    ) -> TaskResult:
+        if isinstance(request, MediaRequest):
+            if request.mode == MediaMode.SUBTITLE:
+                sub_req = self.defaults.subtitle_from_media(request)
+                return self.subtitles.download(
+                    http, wbi, target, sub_req, on_event=on_event, cancel=cancel
+                )
+            return self.media.download(
+                target,
+                request,
+                credential=cred,
+                http=http,
+                wbi=wbi,
+                on_event=on_event,
+                cancel=cancel,
+            )
+        if isinstance(request, SubtitleRequest):
+            return self.subtitles.download(
+                http, wbi, target, request, on_event=on_event, cancel=cancel
+            )
+        if isinstance(request, CoverRequest):
+            return self.cover.download(http, target, request, on_event=on_event, cancel=cancel)
+        if isinstance(request, DigestRequest):
+            return self.digest.download(
+                http, wbi, target, request, on_event=on_event, cancel=cancel
+            )
+        if isinstance(request, CommentRequest):
+            return self.comments.download(
+                http, wbi, target, request, on_event=on_event, cancel=cancel
+            )
+        raise TypeError(f"Unsupported TaskRequest type: {type(request).__name__}")
+
+    def download_media(
+        self,
+        target: str,
+        request: Optional[MediaRequest] = None,
+        *,
+        on_event: Optional[EventSink] = None,
+        cancel: Optional[CancelToken] = None,
+    ) -> TaskResult:
+        req = request or self.defaults.media()
+        return self.run(target, req, on_event=on_event, cancel=cancel)
+
+    def download_subtitles(
+        self,
+        target: str,
+        request: Optional[SubtitleRequest] = None,
+        *,
+        on_event: Optional[EventSink] = None,
+        cancel: Optional[CancelToken] = None,
+    ) -> TaskResult:
+        req = request or self.defaults.subtitle()
+        return self.run(target, req, on_event=on_event, cancel=cancel)
+
+    def download_cover(
+        self,
+        target: str,
+        request: Optional[CoverRequest] = None,
+        *,
+        on_event: Optional[EventSink] = None,
+        cancel: Optional[CancelToken] = None,
+    ) -> TaskResult:
+        req = request or self.defaults.cover()
+        return self.run(target, req, on_event=on_event, cancel=cancel)
+
+    def download_comments(
+        self,
+        target: str,
+        request: Optional[CommentRequest] = None,
+        *,
+        on_event: Optional[EventSink] = None,
+        cancel: Optional[CancelToken] = None,
+    ) -> TaskResult:
+        req = request or self.defaults.comments()
+        return self.run(target, req, on_event=on_event, cancel=cancel)
+
+    def download_digest(
+        self,
+        target: str,
+        request: Optional[DigestRequest] = None,
+        *,
+        on_event: Optional[EventSink] = None,
+        cancel: Optional[CancelToken] = None,
+    ) -> TaskResult:
+        req = request or self.defaults.digest()
+        return self.run(target, req, on_event=on_event, cancel=cancel)
+
+    def save_digest(
+        self,
+        digest: VideoDigest,
+        request: Optional[DigestRequest] = None,
+        *,
+        target: Optional[str] = None,
+        on_event: Optional[EventSink] = None,
+    ) -> TaskResult:
+        """Atomically persist a :class:`VideoDigest` returned by :meth:`build_digest`."""
+        req = request or self.defaults.digest()
+        return self.digest.publish(digest, req, target=target, on_event=on_event)
 
     def save_list(
         self,
@@ -425,7 +416,7 @@ class BiliClient:
         on_event: Optional[EventSink] = None,
     ) -> TaskResult:
         """Atomically persist a :class:`VideoList` returned by :meth:`fetch_list`."""
-        req = request or ListRequest(conflict=self.config.download.conflict)
+        req = request or self.defaults.list()
         return self.lists.publish_list(vlist, req, target=target, on_event=on_event)
 
     def export_list(
@@ -437,7 +428,7 @@ class BiliClient:
         cancel: Optional[CancelToken] = None,
     ) -> TaskResult:
         """Export a collection, series, favorite folder, or UP space into a ``--batch`` file."""
-        req = request or ListRequest(conflict=self.config.download.conflict)
+        req = request or self.defaults.list()
         try:
             _cred, http, wbi = self._ensure_http(on_event=on_event)
         except BiliError as exc:
@@ -453,15 +444,15 @@ class BiliClient:
         cancel: Optional[CancelToken] = None,
     ) -> TaskResult:
         """Execute any typed single-target request through one unified SDK entry point."""
-        if isinstance(request, MediaRequest):
-            return self.download_media(target, request, on_event=on_event, cancel=cancel)
-        if isinstance(request, SubtitleRequest):
-            return self.download_subtitles(target, request, on_event=on_event, cancel=cancel)
-        if isinstance(request, CoverRequest):
-            return self.download_cover(target, request, on_event=on_event, cancel=cancel)
-        if isinstance(request, DigestRequest):
-            return self.download_digest(target, request, on_event=on_event, cancel=cancel)
-        return self.download_comments(target, request, on_event=on_event, cancel=cancel)
+        if not isinstance(request, _TASK_REQUEST_TYPES):
+            raise TypeError(f"Unsupported TaskRequest type: {type(request).__name__}")
+        try:
+            cred, http, wbi = self._ensure_http(on_event=on_event)
+        except BiliError as exc:
+            return TaskResult(target=target, status=TaskStatus.FAILED, error=exc.to_info())
+        return self._dispatch_request(
+            cred, http, wbi, target, request, on_event=on_event, cancel=cancel
+        )
 
     def run_batch(
         self,
@@ -471,33 +462,19 @@ class BiliClient:
         on_event: Optional[EventSink] = None,
         cancel: Optional[CancelToken] = None,
     ) -> BatchResult:
-        """Execute any typed request sequentially across multiple targets."""
-        return self.download_batch(
-            targets,
-            media_request=request if isinstance(request, MediaRequest) else None,
-            subtitle_request=request if isinstance(request, SubtitleRequest) else None,
-            cover_request=request if isinstance(request, CoverRequest) else None,
-            digest_request=request if isinstance(request, DigestRequest) else None,
-            comment_request=request if isinstance(request, CommentRequest) else None,
-            on_event=on_event,
-            cancel=cancel,
-        )
-
-    def download_batch(
-        self,
-        targets: Sequence[str],
-        *,
-        media_request: Optional[MediaRequest] = None,
-        subtitle_request: Optional[SubtitleRequest] = None,
-        cover_request: Optional[CoverRequest] = None,
-        comment_request: Optional[CommentRequest] = None,
-        digest_request: Optional[DigestRequest] = None,
-        on_event: Optional[EventSink] = None,
-        cancel: Optional[CancelToken] = None,
-    ) -> BatchResult:
-        """Sequentially process multiple targets with single upfront auth verification."""
+        """Execute any typed request sequentially across multiple targets with upfront auth."""
+        if not isinstance(request, _TASK_REQUEST_TYPES):
+            raise TypeError(f"Unsupported TaskRequest type: {type(request).__name__}")
         if not targets:
             return BatchResult(items=())
+        if cancel is not None and cancel.is_cancelled:
+            cancelled = CancelledError().to_info()
+            return BatchResult(
+                items=tuple(
+                    TaskResult(target=t, status=TaskStatus.CANCELLED, error=cancelled)
+                    for t in targets
+                )
+            )
 
         try:
             cred, http, wbi = self._ensure_http(on_event=on_event)
@@ -519,57 +496,10 @@ class BiliClient:
                         error=CancelledError().to_info(),
                     )
                 )
-                continue
-            if comment_request is not None:
-                res = self.comments.download(
-                    http, wbi, target, comment_request, on_event=on_event, cancel=cancel
-                )
-            elif digest_request is not None:
-                res = self.digest.download(
-                    http, wbi, target, digest_request, on_event=on_event, cancel=cancel
-                )
-            elif cover_request is not None:
-                res = self.cover.download(
-                    http, target, cover_request, on_event=on_event, cancel=cancel
-                )
-            elif subtitle_request is not None:
-                res = self.subtitles.download(
-                    http, wbi, target, subtitle_request, on_event=on_event, cancel=cancel
-                )
-            else:
-                req = media_request or MediaRequest(
-                    mode=self.config.download.mode,
-                    conflict=self.config.download.conflict,
-                    quality=self.config.download.quality,
-                    vcodec=self.config.download.vcodec,
-                    acodec=self.config.download.acodec,
-                    filename_template=self.config.download.filename_template,
-                )
-                if req.mode == MediaMode.SUBTITLE:
-                    res = self.subtitles.download(
-                        http,
-                        wbi,
-                        target,
-                        SubtitleRequest(
-                            output_dir=req.output_dir,
-                            languages=self.config.subtitles.languages,
-                            conflict=req.conflict,
-                            filename_template=req.filename_template,
-                            parts=req.parts,
-                        ),
-                        on_event=on_event,
-                        cancel=cancel,
-                    )
-                else:
-                    res = self.media.download(
-                        target,
-                        req,
-                        credential=cred,
-                        http=http,
-                        wbi=wbi,
-                        on_event=on_event,
-                        cancel=cancel,
-                    )
+                break
+            res = self._dispatch_request(
+                cred, http, wbi, target, request, on_event=on_event, cancel=cancel
+            )
             results.append(res)
             if res.status == TaskStatus.CANCELLED:
                 break

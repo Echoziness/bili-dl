@@ -1,7 +1,7 @@
 """Unified HTTP transport backed by httpx[socks].
 
 All Bilibili authentication and content APIs share this boundary for browser
-headers, connection pooling, explicit proxy semantics (including SOCKS4/5),
+headers, connection pooling, explicit proxy semantics (including SOCKS5/5h),
 decompression, system TLS verification, and display-safe error classification.
 """
 
@@ -10,6 +10,7 @@ from __future__ import annotations
 import http.cookiejar
 import json
 import ssl
+import threading
 import urllib.parse
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -74,6 +75,7 @@ class BiliHttpClient:
         self.timeout = timeout
         self._transport = transport
         self._headers = {"User-Agent": USER_AGENT, "Referer": REFERER}
+        self._lock = threading.RLock()
         self._client = self._build_client(cookies=cookies)
         self._public_client: Optional[BiliHttpClient] = None
 
@@ -109,19 +111,22 @@ class BiliHttpClient:
 
     def public(self) -> BiliHttpClient:
         """Return a cookie-less sibling client for share redirects and CDN fetches."""
-        if self._public_client is None:
-            self._public_client = BiliHttpClient(
-                proxy=self.proxy,
-                timeout=self.timeout,
-                cookies=None,
-                transport=self._transport,
-            )
-        return self._public_client
+        with self._lock:
+            if self._public_client is None:
+                self._public_client = BiliHttpClient(
+                    proxy=self.proxy,
+                    timeout=self.timeout,
+                    cookies=None,
+                    transport=self._transport,
+                )
+            return self._public_client
 
     def close(self) -> None:
-        if self._public_client is not None:
-            self._public_client.close()
+        with self._lock:
+            public_client = self._public_client
             self._public_client = None
+        if public_client is not None:
+            public_client.close()
         self._client.close()
 
     def __enter__(self) -> BiliHttpClient:

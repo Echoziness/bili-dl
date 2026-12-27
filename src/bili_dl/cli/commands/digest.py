@@ -7,10 +7,10 @@ from typing import Optional
 
 import click
 
-from ...content.digest import format_digest
 from ...core.errors import BiliError
 from ...core.events import CancelToken
-from ...core.models import CommentDepth, CommentSort, ConflictPolicy, DigestFormat, DigestRequest
+from ...core.models import CommentDepth, CommentSort, ConflictPolicy, DigestFormat
+from ...core.requests import RequestDefaults
 from ...targets.resolver import read_batch_file
 from ..context import CliContext, common_options
 from ..presenter import (
@@ -194,30 +194,30 @@ def digest_cmd(
         if overwrite
         else (ConflictPolicy(conflict) if conflict else cfg.download.conflict)
     )
-    req = DigestRequest(
+    req = RequestDefaults(cfg).digest(
         output_dir=output_dir,
         output_format=eff_format,
         comment_depth=eff_depth,
         comment_sort=CommentSort(comment_sort),
         comment_limit=comment_limit,
-        languages=languages or cfg.subtitles.languages,
+        languages=languages,
         all_subtitle_tracks=all_subtitles,
         parts=parts,
         conflict=eff_conflict,
-        filename_template=template or cfg.download.filename_template,
+        filename_template=template,
     )
     cancel = CancelToken()
 
     if to_stdout:
         try:
             with ctx.build_client(cfg) as client, sigint_to_cancel(cancel):
-                payload = client.build_digest(
+                digest = client.build_digest(
                     targets[0], req, on_event=presenter.on_event, cancel=cancel
                 )
         except BiliError as exc:
             presenter.present_error(exc)
             raise SystemExit(exit_code_for_error(exc)) from None
-        click.echo(format_digest(payload, eff_format))
+        click.echo(digest.format(eff_format))
         raise SystemExit(EXIT_OK)
 
     with ctx.build_client(cfg) as client, sigint_to_cancel(cancel), presenter.progress_scope():
@@ -227,9 +227,7 @@ def digest_cmd(
             )
             presenter.present_task_result(res)
             raise SystemExit(exit_code_for_result(res))
-        batch = client.download_batch(
-            targets, digest_request=req, on_event=presenter.on_event, cancel=cancel
-        )
+        batch = client.run_batch(targets, req, on_event=presenter.on_event, cancel=cancel)
         for item in batch.items:
             presenter.present_task_result(item)
         presenter.present_batch_result(batch)

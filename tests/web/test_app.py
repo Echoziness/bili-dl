@@ -14,6 +14,7 @@ from bili_dl.auth.qr import QrSession
 from bili_dl.auth.service import AuthStatus, LoginResult, LogoutResult
 from bili_dl.cli.app import cli
 from bili_dl.client import VideoInspection
+from bili_dl.content.digest import VideoDigest
 from bili_dl.content.lists import ListItem, VideoList
 from bili_dl.content.subtitles import SubtitleTrack
 from bili_dl.core.config import AppConfig, PathsConfig
@@ -121,36 +122,38 @@ class _FakeClient:
         *,
         on_event: Optional[EventSink] = None,
         cancel: Optional[CancelToken] = None,
-    ) -> dict[str, Any]:
+    ) -> VideoDigest:
         self.build_digest_calls += 1
         if on_event:
             on_event(StageEvent(task_id="d1", stage="resolving", detail=target))
-        return {
-            "schema_version": 1,
-            "video": {
-                "bvid": "BV1ra411d7xU",
-                "aid": 12345,
-                "url": "https://www.bilibili.com/video/BV1ra411d7xU",
-                "title": "Test Video",
-                "owner": {"name": "UP"},
-                "parts": [{"part": 1, "cid": 101, "title": "P1"}],
-            },
-            "subtitles": {
-                "status": "ok",
-                "tracks": [{"part": 1, "lan": "ai-zh", "is_ai": True, "lines": ["00:01 hi"]}],
-            },
-            "comments": {
-                "status": "ok",
-                "depth": "standard",
-                "sort": "hot",
-                "fetched": 1,
-                "items": [],
-            },
-        }
+        return VideoDigest(
+            payload={
+                "schema_version": 1,
+                "video": {
+                    "bvid": "BV1ra411d7xU",
+                    "aid": 12345,
+                    "url": "https://www.bilibili.com/video/BV1ra411d7xU",
+                    "title": "Test Video",
+                    "owner": {"name": "UP"},
+                    "parts": [{"part": 1, "cid": 101, "title": "P1"}],
+                },
+                "subtitles": {
+                    "status": "ok",
+                    "tracks": [{"part": 1, "lan": "ai-zh", "is_ai": True, "lines": ["00:01 hi"]}],
+                },
+                "comments": {
+                    "status": "ok",
+                    "depth": "standard",
+                    "sort": "hot",
+                    "fetched": 1,
+                    "items": [],
+                },
+            }
+        )
 
-    def save_digest_payload(
+    def save_digest(
         self,
-        payload: dict[str, Any],
+        digest: VideoDigest,
         request: Optional[DigestRequest] = None,
         *,
         target: Optional[str] = None,
@@ -379,6 +382,25 @@ def test_resolve_digest_cache_list_and_unified_batch_run(tmp_path: Path) -> None
         list_id = app.state.runtime._list_cache.cache_id
         assert tc.post("/api/tasks/list/save", json={"cache_id": list_id}).status_code == 200
         assert fake.saved_list_calls == 1
+
+        # /api/classify delegates to Core targets.classify_input (no hand-rolled JS regex).
+        assert tc.post("/api/classify", json={"text": ""}).json()["kind"] == "empty"
+        assert (
+            tc.post("/api/classify", json={"text": "【分享标题】\nhttps://b23.tv/abc123"}).json()[
+                "kind"
+            ]
+            == "video"
+        )
+        assert (
+            tc.post("/api/classify", json={"text": "# 标题\nBV1ra411d7xU\n"}).json()["kind"]
+            == "video"
+        )
+        assert tc.post("/api/classify", json={"text": "ml123456"}).json()["kind"] == "list"
+        batch_cls = tc.post(
+            "/api/classify", json={"text": "# head\nBV1ra411d7xU\nBV1Got26ZE5K\n"}
+        ).json()
+        assert batch_cls["kind"] == "batch" and batch_cls["count"] == 2
+        assert tc.post("/api/classify", json={"text": "not-a-url"}).json()["kind"] == "invalid"
 
         # Unified /api/tasks/run handles both batch text (ignoring # comments) and single target.
         assert (

@@ -159,22 +159,34 @@ def validate_list_target(raw: str) -> None:
         parse_list_reference(raw)
 
 
+def _classify_single(text: str) -> Literal["video", "list", "invalid"]:
+    try:
+        parse_list_reference(text)
+        return "list"
+    except BiliError:
+        pass
+    if is_short_link(text):
+        return "video"
+    try:
+        parse_reference(text)
+        return "video"
+    except BiliError:
+        return "invalid"
+
+
 def classify_input(raw: str) -> Literal["video", "list", "batch", "invalid"]:
     """Classify arbitrary user input into single video, list URL, multi-line batch, or invalid."""
     trimmed = raw.strip()
     if not trimmed:
         return "invalid"
-    if "\n" in trimmed and len(parse_batch_text(trimmed)) > 1:
-        return "batch"
-    try:
-        parse_list_reference(trimmed)
-        return "list"
-    except BiliError:
-        pass
-    if is_short_link(trimmed):
-        return "video"
-    try:
-        parse_reference(trimmed)
-        return "video"
-    except BiliError:
+    if "\n" in trimmed:
+        lines = parse_batch_text(trimmed)
+        if not lines:
+            return "invalid"
+        valid_kinds = [kind for line in lines if (kind := _classify_single(line)) != "invalid"]
+        if len(valid_kinds) > 1:
+            return "batch"
+        if len(valid_kinds) == 1:
+            return valid_kinds[0]
         return "invalid"
+    return _classify_single(trimmed)

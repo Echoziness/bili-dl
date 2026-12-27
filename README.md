@@ -168,12 +168,12 @@ with BiliClient.from_default_config() as client:
     res = client.download_media("BV1ra411d7xU", MediaRequest(mode=MediaMode.ALL))
     print(res.status, res.artifacts)
 
-    # 2. 直接在内存构建结构化摘要字典，供 AI / Agent 消费
+    # 2. 直接在内存构建结构化摘要对象，供 AI / Agent 消费
     digest = client.build_digest(
         "BV1ra411d7xU",
         DigestRequest(comment_depth=CommentDepth.STANDARD),
     )
-    print(digest["video"]["title"], digest["comments"]["fetched"])
+    print(digest.payload["video"]["title"], digest.payload["comments"]["fetched"])
 
 # 也可直接传入内存凭证（不读写本地会话文件）
 cred = Credential(sessdata="...", bili_jct="...")

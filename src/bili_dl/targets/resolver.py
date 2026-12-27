@@ -25,7 +25,7 @@ _BILI_HOSTS = frozenset({"bilibili.com", "www.bilibili.com", "m.bilibili.com"})
 _COVER_HOSTS = ("hdslb.com", "bilibili.com")
 _SHORT_HOSTS = frozenset({"b23.tv", "www.b23.tv"})
 _URL_IN_TEXT = re.compile(r"https?://[^\s<>]+")
-_TRAILING_PUNCT = "，。；！）】),.;!]"
+_TRAILING_PUNCT = "，。；！）】),.;!]\"'”’》」』"
 _BV_RE = re.compile(r"BV[0-9A-Za-z]{10}")
 _AV_RE = re.compile(r"av([0-9]{1,20})", flags=re.IGNORECASE)
 _VIDEO_PATH_RE = re.compile(r"/video/([^/]+)/?")
@@ -208,6 +208,10 @@ def extract_reference_text(raw: str) -> str:
     match = _URL_IN_TEXT.search(text)
     if match:
         return match.group(0).rstrip(_TRAILING_PUNCT)
+    if "\n" in text:
+        lines = parse_batch_text(text)
+        if len(lines) == 1:
+            return lines[0]
     return text
 
 

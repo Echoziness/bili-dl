@@ -9,16 +9,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v6
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
-          cache: pip
-      - run: pip install -e . pytest ruff mypy
-      - run: ruff check src tests scripts
-      - run: ruff format --check src tests scripts
-      - run: mypy src/bili_dl
-      - run: pytest
-      - run: python scripts/release.py check "$GITHUB_REF_NAME"
+      - run: uv sync --locked
+      - run: uv run ruff check src tests scripts packaging
+      - run: uv run ruff format --check src tests scripts packaging
+      - run: uv run mypy src/bili_dl
+      - run: uv run pytest
+      - run: uv run python scripts/release.py check "$GITHUB_REF_NAME"
 
   publish:
     needs: test

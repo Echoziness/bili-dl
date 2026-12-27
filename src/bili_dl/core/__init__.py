@@ -117,6 +117,7 @@ from .paths import (
     ensure_dir,
     expand_path,
 )
+from .requests import RequestDefaults
 from .wbi import WbiSigner, encode_signed_query, extract_keys, mixin_key, sign_params
 
 __all__ = [
@@ -185,6 +186,7 @@ __all__ = [
     "QrExpiredError",
     "QualityPreference",
     "RateLimitedError",
+    "RequestDefaults",
     "SessionExpiredError",
     "StageEvent",
     "SubtitleDefaults",

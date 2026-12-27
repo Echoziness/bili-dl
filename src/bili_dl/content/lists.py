@@ -10,7 +10,14 @@ from datetime import UTC, datetime
 from typing import Any, Optional
 
 from ..core.config import AppConfig
-from ..core.errors import BiliError, CancelledError, ConfigError, ErrorCode, RateLimitedError
+from ..core.errors import (
+    BiliError,
+    CancelledError,
+    ConfigError,
+    ErrorCode,
+    InvalidReferenceError,
+    RateLimitedError,
+)
 from ..core.events import (
     ArtifactEvent,
     CancelToken,
@@ -81,6 +88,7 @@ class VideoList:
     total_count: Optional[int] = None
     truncated: bool = False
     items: tuple[ListItem, ...] = ()
+    warnings: tuple[WarningInfo, ...] = ()
 
     @property
     def valid_count(self) -> int:
@@ -182,16 +190,23 @@ def _parse_archives(raw_list: object) -> tuple[list[ListItem], int]:
 # ── Per-source page fetchers (flat, single-responsibility) ────────────────
 
 
+def _require_id(value: Optional[int], label: str) -> int:
+    if value is None or value < 1:
+        raise InvalidReferenceError(f"列表链接缺少有效的{label}")
+    return value
+
+
 def _fetch_collection_page(
     http: BiliHttpClient, _wbi: WbiSigner, ref: ParsedListReference, pn: int, ps: int
 ) -> _Page:
-    assert ref.mid is not None and ref.list_id is not None
+    mid = _require_id(ref.mid, "UP 主 UID")
+    season_id = _require_id(ref.list_id, "合集 ID")
     data = unwrap_api_data(
         http.get_json(
             COLLECTION_API,
             params={
-                "mid": ref.mid,
-                "season_id": ref.list_id,
+                "mid": mid,
+                "season_id": season_id,
                 "sort_reverse": "false",
                 "page_num": pn,
                 "page_size": ps,
@@ -232,13 +247,14 @@ def _prefetch_series_title(http: BiliHttpClient, ref: ParsedListReference) -> Op
 def _fetch_series_page(
     http: BiliHttpClient, _wbi: WbiSigner, ref: ParsedListReference, pn: int, ps: int
 ) -> _Page:
-    assert ref.mid is not None and ref.list_id is not None
+    mid = _require_id(ref.mid, "UP 主 UID")
+    series_id = _require_id(ref.list_id, "系列 ID")
     data = unwrap_api_data(
         http.get_json(
             SERIES_ARCHIVES_API,
             params={
-                "mid": ref.mid,
-                "series_id": ref.list_id,
+                "mid": mid,
+                "series_id": series_id,
                 "only_normal": "true",
                 "sort": "desc",
                 "pn": pn,
@@ -256,12 +272,12 @@ def _fetch_series_page(
 def _fetch_favorite_page(
     http: BiliHttpClient, _wbi: WbiSigner, ref: ParsedListReference, pn: int, ps: int
 ) -> _Page:
-    assert ref.list_id is not None
+    media_id = _require_id(ref.list_id, "收藏夹 ID")
     data = unwrap_api_data(
         http.get_json(
             FAVORITE_LIST_API,
             params={
-                "media_id": ref.list_id,
+                "media_id": media_id,
                 "pn": pn,
                 "ps": ps,
                 "order": "mtime",
@@ -345,12 +361,12 @@ def _fetch_watchlater_page(
 def _fetch_space_page(
     _http: BiliHttpClient, wbi: WbiSigner, ref: ParsedListReference, pn: int, ps: int
 ) -> _Page:
-    assert ref.mid is not None
+    mid = _require_id(ref.mid, "UP 主 UID")
     data = unwrap_api_data(
         wbi.get_signed_json(
             SPACE_ARCHIVES_API,
             {
-                "mid": ref.mid,
+                "mid": mid,
                 "pn": pn,
                 "ps": ps,
                 "tid": 0,
@@ -493,7 +509,7 @@ class ListService:
         *,
         on_event: Optional[EventSink] = None,
         cancel: Optional[CancelToken] = None,
-    ) -> tuple[VideoList, list[WarningInfo]]:
+    ) -> VideoList:
         """Fetch bounded video items from a collection, series, favorite, UP space, or watchlater."""
         if type(request.max_items) is not int or not (1 <= request.max_items <= MAX_LIST_LIMIT):
             raise ConfigError(
@@ -581,19 +597,17 @@ class ListService:
         if source.title_from_owner and owner:
             title = f"{owner} 的投稿"
 
-        return (
-            VideoList(
-                kind=ref.kind,
-                source_url=ref.canonical_url,
-                title=title,
-                owner_name=owner,
-                owner_mid=owner_mid,
-                list_id=ref.list_id,
-                total_count=total,
-                truncated=truncated,
-                items=tuple(items),
-            ),
-            warnings,
+        return VideoList(
+            kind=ref.kind,
+            source_url=ref.canonical_url,
+            title=title,
+            owner_name=owner,
+            owner_mid=owner_mid,
+            list_id=ref.list_id,
+            total_count=total,
+            truncated=truncated,
+            items=tuple(items),
+            warnings=tuple(warnings),
         )
 
     def publish_list(
@@ -602,7 +616,6 @@ class ListService:
         request: ListRequest,
         *,
         target: Optional[str] = None,
-        warnings: tuple[WarningInfo, ...] = (),
         on_event: Optional[EventSink] = None,
         cancel: Optional[CancelToken] = None,
         task_id: Optional[str] = None,
@@ -610,6 +623,7 @@ class ListService:
         """Atomically persist an already-fetched :class:`VideoList` as a batch manifest."""
         tid = task_id or uuid.uuid4().hex[:8]
         effective_target = target or vlist.source_url
+        warnings = vlist.warnings
         try:
             explicit_file = (
                 expand_path(request.output_file) if request.output_file is not None else None
@@ -644,9 +658,9 @@ class ListService:
             with staging_dir(out_dir) as stage:
                 tmp_path = stage / "list.txt"
                 tmp_path.write_text(content, encoding="utf-8", newline="\n")
-                if cancel is not None:
-                    cancel.raise_if_cancelled()
-                published, skipped = atomic_publish(tmp_path, desired_path, request.conflict)
+                published, skipped = atomic_publish(
+                    tmp_path, desired_path, request.conflict, cancel=cancel
+                )
 
             art = Artifact(ArtifactKind.LIST, published, skipped=skipped, metadata=meta)
             emit_event(on_event, ArtifactEvent(task_id=tid, artifact=art))
@@ -685,10 +699,8 @@ class ListService:
                     emit_event(on_event, ArtifactEvent(task_id=task_id, artifact=art))
                     return TaskResult(target, TaskStatus.SKIPPED, artifacts=(art,))
 
-            vlist, fetch_warnings = self.fetch(
-                http, wbi, target, request, on_event=on_event, cancel=cancel
-            )
-            warnings.extend(fetch_warnings)
+            vlist = self.fetch(http, wbi, target, request, on_event=on_event, cancel=cancel)
+            warnings.extend(vlist.warnings)
             if cancel is not None:
                 cancel.raise_if_cancelled()
 
@@ -696,7 +708,6 @@ class ListService:
                 vlist,
                 request,
                 target=target,
-                warnings=tuple(warnings),
                 on_event=on_event,
                 cancel=cancel,
                 task_id=task_id,

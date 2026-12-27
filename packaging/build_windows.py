@@ -24,14 +24,18 @@ DIST_DIR = ROOT / "dist"
 BUILD_DIR = ROOT / "build"
 ICON_PATH = ROOT / "packaging" / "assets" / "bili-dl.ico"
 
+BTBN_LGPL_TAG = "autobuild-2026-11-30-12-45"
+BTBN_LGPL_FILENAME = "ffmpeg-n8.1.3-1018-g945159fc5b-win64-lgpl-8.1.zip"
 BTBN_LGPL_URL = (
-    "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/"
-    "ffmpeg-master-latest-win64-lgpl.zip"
+    f"https://github.com/BtbN/FFmpeg-Builds/releases/download/{BTBN_LGPL_TAG}/{BTBN_LGPL_FILENAME}"
 )
-FFMPEG_SOURCE_URL = "https://github.com/BtbN/FFmpeg-Builds"
+BTBN_LGPL_SHA256 = "a38f0e8a61686838186ac51e7b81afe3e23a5950b5e9346b38114689da8e02bc"
+FFMPEG_SOURCE_URL = f"https://github.com/BtbN/FFmpeg-Builds/releases/tag/{BTBN_LGPL_TAG}"
 LGPL_21_NOTICE = (
     "FFmpeg in this portable bundle is an unmodified LGPL build from BtbN/FFmpeg-Builds.\n"
+    f"Pinned release tag: {BTBN_LGPL_TAG}\n"
     f"Download URL: {BTBN_LGPL_URL}\n"
+    f"Archive SHA-256: {BTBN_LGPL_SHA256}\n"
     f"Upstream builds & source references: {FFMPEG_SOURCE_URL}\n"
     "FFmpeg source code: https://ffmpeg.org/download.html\n\n"
     "bili-dl invokes ffmpeg.exe strictly as an external command-line subprocess.\n"
@@ -158,15 +162,39 @@ def generate_icon(path: Path) -> None:
     print(f"[packaging] Generated icon: {path}")
 
 
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def ensure_lgpl_ffmpeg() -> Path:
-    zip_cache = CACHE_DIR / "ffmpeg-win64-lgpl.zip"
+    zip_cache = CACHE_DIR / BTBN_LGPL_FILENAME
     ffmpeg_exe = CACHE_DIR / "ffmpeg" / "bin" / "ffmpeg.exe"
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
-    if not ffmpeg_exe.is_file():
-        if not zip_cache.is_file():
-            print(f"[packaging] Downloading BtbN LGPL FFmpeg: {BTBN_LGPL_URL}")
-            urllib.request.urlretrieve(BTBN_LGPL_URL, zip_cache)
+    need_extract = not ffmpeg_exe.is_file()
+    if zip_cache.is_file() and _sha256_file(zip_cache) != BTBN_LGPL_SHA256:
+        print(f"[packaging] Cached archive checksum mismatch; removing {zip_cache}")
+        zip_cache.unlink()
+        need_extract = True
+
+    if not zip_cache.is_file():
+        print(f"[packaging] Downloading pinned BtbN LGPL FFmpeg: {BTBN_LGPL_URL}")
+        urllib.request.urlretrieve(BTBN_LGPL_URL, zip_cache)
+        need_extract = True
+
+    actual_sha = _sha256_file(zip_cache)
+    if actual_sha != BTBN_LGPL_SHA256:
+        zip_cache.unlink(missing_ok=True)
+        raise RuntimeError(
+            f"FFmpeg archive SHA-256 mismatch: expected {BTBN_LGPL_SHA256}, got {actual_sha}"
+        )
+    print(f"[packaging] Verified FFmpeg archive SHA-256: {actual_sha}")
+
+    if need_extract:
         ffmpeg_exe.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(zip_cache) as zf:
             members = [m for m in zf.namelist() if m.endswith("/bin/ffmpeg.exe")]
@@ -200,16 +228,15 @@ def ensure_lgpl_ffmpeg() -> Path:
         LGPL_21_NOTICE + f"\nVerified build:\n{first_line}\n",
         encoding="utf-8",
     )
-    # Extract upstream LICENSE.txt if bundled inside BtbN archive.
-    if zip_cache.is_file():
-        with zipfile.ZipFile(zip_cache) as zf:
-            lic_members = [m for m in zf.namelist() if m.endswith("/LICENSE.txt")]
-            if lic_members:
-                with (
-                    zf.open(lic_members[0]) as src,
-                    (licenses_dir / "LICENSE-FFmpeg-LGPL.txt").open("wb") as dst,
-                ):
-                    shutil.copyfileobj(src, dst)
+    with zipfile.ZipFile(zip_cache) as zf:
+        lic_members = [m for m in zf.namelist() if m.endswith("/LICENSE.txt")]
+        if not lic_members:
+            raise RuntimeError("Could not find upstream LICENSE.txt inside FFmpeg archive")
+        with (
+            zf.open(lic_members[0]) as src,
+            (licenses_dir / "LICENSE-FFmpeg-LGPL.txt").open("wb") as dst,
+        ):
+            shutil.copyfileobj(src, dst)
     return ffmpeg_exe
 
 
@@ -260,6 +287,17 @@ def verify_bundle(bundle_dir: Path) -> None:
     bundled_ffmpeg = internal / "bin" / "ffmpeg.exe"
     if not bundled_ffmpeg.is_file():
         raise RuntimeError("Missing _internal/bin/ffmpeg.exe in bundle")
+
+    licenses_dir = internal / "THIRD-PARTY-LICENSES"
+    for required_license in (
+        "LICENSE-bili-dl.txt",
+        "FFMPEG-SOURCE.txt",
+        "LICENSE-FFmpeg-LGPL.txt",
+    ):
+        if not (licenses_dir / required_license).is_file():
+            raise RuntimeError(
+                f"Missing required license notice in bundle: _internal/THIRD-PARTY-LICENSES/{required_license}"
+            )
 
     res = subprocess.run(
         [str(bundled_ffmpeg), "-version"],

@@ -10,7 +10,8 @@ import click
 from ...content.lists import render_batch_manifest
 from ...core.errors import BiliError
 from ...core.events import CancelToken
-from ...core.models import DEFAULT_LIST_MAX_ITEMS, MAX_LIST_LIMIT, ConflictPolicy, ListRequest
+from ...core.models import DEFAULT_LIST_MAX_ITEMS, MAX_LIST_LIMIT, ConflictPolicy
+from ...core.requests import RequestDefaults
 from ..context import CliContext, common_options
 from ..presenter import (
     EXIT_OK,
@@ -109,7 +110,7 @@ def list_cmd(
         and output_path.suffix.lower() == ".txt"
         and not output_path.is_dir()
     )
-    req = ListRequest(
+    req = RequestDefaults(cfg).list(
         output_dir=None if is_file else output_path,
         output_file=output_path if is_file else None,
         max_items=max_items,

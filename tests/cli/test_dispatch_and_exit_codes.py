@@ -103,7 +103,7 @@ def test_cli_exit_code_contract(
         def __exit__(self, *_a: Any) -> None:
             return None
 
-        def download_media(self, target: str, *_a: Any, **_kw: Any) -> TaskResult:
+        def run(self, target: str, *_a: Any, **_kw: Any) -> TaskResult:
             err = ErrorInfo(error_code, "stub") if error_code is not None else None
             return TaskResult(target=target, status=status, error=err)
 
@@ -124,7 +124,7 @@ def test_cli_json_mode_emits_valid_ndjson_per_line(
         def __exit__(self, *_a: Any) -> None:
             return None
 
-        def download_media(self, target: str, _req: Any, **kw: Any) -> TaskResult:
+        def run(self, target: str, _req: Any, **kw: Any) -> TaskResult:
             kw["on_event"](StageEvent("t1", "downloading", target))
             kw["on_event"](ProgressEvent("t1", "音频", 100, 100))
             art = Artifact(ArtifactKind.AUDIO, tmp_path / "a.m4a")
@@ -153,7 +153,7 @@ def test_default_download_group_routes_b23_short_link(monkeypatch: pytest.Monkey
         def __exit__(self, *_a: Any) -> None:
             return None
 
-        def download_media(self, target: str, *_a: Any, **_kw: Any) -> TaskResult:
+        def run(self, target: str, *_a: Any, **_kw: Any) -> TaskResult:
             seen.append(target)
             return TaskResult(target=target, status=TaskStatus.SUCCEEDED)
 

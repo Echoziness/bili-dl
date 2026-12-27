@@ -286,21 +286,21 @@ def test_digest_standard_builds_single_structured_json_with_up_and_pinned_marker
 def test_digest_comment_depth_none_and_brief_avoid_unnecessary_requests() -> None:
     seen_none: list[str] = []
     with BiliHttpClient(proxy="", transport=_build_transport(seen_requests=seen_none)) as http:
-        payload, warnings = DigestService(AppConfig(), page_delay=0.0).build(
+        digest = DigestService(AppConfig(), page_delay=0.0).build(
             http, WbiSigner(http), BV, DigestRequest(comment_depth=CommentDepth.NONE)
         )
-    assert warnings == ()
-    assert payload["comments"] == {"status": "disabled", "depth": "none", "items": []}
+    assert digest.warnings == ()
+    assert digest.payload["comments"] == {"status": "disabled", "depth": "none", "items": []}
     assert not any("/x/v2/reply/" in req for req in seen_none)
 
     seen_brief: list[str] = []
     with BiliHttpClient(proxy="", transport=_build_transport(seen_requests=seen_brief)) as http:
-        payload_b, _ = DigestService(AppConfig(), page_delay=0.0).build(
+        digest_b = DigestService(AppConfig(), page_delay=0.0).build(
             http, WbiSigner(http), BV, DigestRequest(comment_depth=CommentDepth.BRIEF)
         )
-    assert payload_b["comments"]["depth"] == "brief"
-    assert payload_b["comments"]["fetched"] == 3
-    assert all("replies" not in item for item in payload_b["comments"]["items"])
+    assert digest_b.payload["comments"]["depth"] == "brief"
+    assert digest_b.payload["comments"]["fetched"] == 3
+    assert all("replies" not in item for item in digest_b.payload["comments"]["items"])
     assert not any("/x/v2/reply/reply" in req for req in seen_brief)
 
 
@@ -336,13 +336,13 @@ def test_digest_respects_preset_budgets_and_missing_subtitles() -> None:
         proxy="",
         transport=_build_transport(subtitles=[], main_pages=main_pages, reply_pages=reply_pages),
     ) as http:
-        payload, warnings = DigestService(AppConfig(), page_delay=0.0).build(
+        digest = DigestService(AppConfig(), page_delay=0.0).build(
             http, WbiSigner(http), BV, DigestRequest(comment_depth=CommentDepth.STANDARD)
         )
 
-    assert warnings == ()
-    assert payload["subtitles"] == {"status": "unavailable", "tracks": []}
-    comments = payload["comments"]
+    assert digest.warnings == ()
+    assert digest.payload["subtitles"] == {"status": "unavailable", "tracks": []}
+    comments = digest.payload["comments"]
     assert comments["fetched"] == 20
     assert comments["truncated"] is True
     assert comments["stopped_reason"] == "limit"
@@ -353,24 +353,24 @@ def test_digest_respects_preset_budgets_and_missing_subtitles() -> None:
 
 def test_digest_gracefully_aborts_on_comment_and_reply_rate_limits() -> None:
     with BiliHttpClient(proxy="", transport=_build_transport(rate_limit_main=True)) as http:
-        payload, warnings = DigestService(AppConfig(), page_delay=0.0).build(
+        digest = DigestService(AppConfig(), page_delay=0.0).build(
             http, WbiSigner(http), BV, DigestRequest(comment_sort=CommentSort.HOT)
         )
-    assert payload["video"]["bvid"] == BV
-    assert payload["subtitles"]["status"] == "ok"
-    assert payload["comments"]["status"] == "rate_limited"
-    assert payload["comments"]["stopped_reason"] == "rate_limited"
-    assert any(w.code == "comment_rate_limited" for w in warnings)
+    assert digest.payload["video"]["bvid"] == BV
+    assert digest.payload["subtitles"]["status"] == "ok"
+    assert digest.payload["comments"]["status"] == "rate_limited"
+    assert digest.payload["comments"]["stopped_reason"] == "rate_limited"
+    assert any(w.code == "comment_rate_limited" for w in digest.warnings)
 
     with BiliHttpClient(proxy="", transport=_build_transport(rate_limit_reply_id="20")) as http:
-        payload2, warnings2 = DigestService(AppConfig(), page_delay=0.0).build(
+        digest2 = DigestService(AppConfig(), page_delay=0.0).build(
             http, WbiSigner(http), BV, DigestRequest()
         )
-    assert payload2["comments"]["status"] == "partial"
-    assert payload2["comments"]["stopped_reason"] == "rate_limited"
-    assert len(payload2["comments"]["items"][0]["replies"]) == 2
-    assert "replies" not in payload2["comments"]["items"][1]
-    assert any(w.code == "comment_rate_limited" for w in warnings2)
+    assert digest2.payload["comments"]["status"] == "partial"
+    assert digest2.payload["comments"]["stopped_reason"] == "rate_limited"
+    assert len(digest2.payload["comments"]["items"][0]["replies"]) == 2
+    assert "replies" not in digest2.payload["comments"]["items"][1]
+    assert any(w.code == "comment_rate_limited" for w in digest2.warnings)
 
 
 def test_digest_conflict_skip_invalid_limit_and_session_expired(tmp_path: Path) -> None:
@@ -415,10 +415,10 @@ def test_digest_exact_reply_limit_not_marked_truncated() -> None:
         proxy="",
         transport=_build_transport(subtitles=[], main_pages=main_pages, reply_pages=reply_pages),
     ) as http:
-        payload, _ = DigestService(AppConfig(), page_delay=0.0).build(
+        digest = DigestService(AppConfig(), page_delay=0.0).build(
             http, WbiSigner(http), BV, DigestRequest(comment_depth=CommentDepth.STANDARD)
         )
 
-    item = payload["comments"]["items"][0]
+    item = digest.payload["comments"]["items"][0]
     assert len(item["replies"]) == 5
     assert "replies_truncated" not in item

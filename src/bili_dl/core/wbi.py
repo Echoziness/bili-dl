@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import threading
 import time
 import urllib.parse
 from collections.abc import Mapping
@@ -164,21 +165,25 @@ class WbiSigner:
 
     def __init__(self, http: BiliHttpClient) -> None:
         self._http = http
+        self._lock = threading.RLock()
         self._keys: Optional[tuple[str, str]] = None
 
     @property
     def keys(self) -> Optional[tuple[str, str]]:
-        return self._keys
+        with self._lock:
+            return self._keys
 
     def refresh_keys(self) -> tuple[str, str]:
-        payload = self._http.get_json(NAV_API, timeout=AUTH_TIMEOUT)
-        self._keys = extract_keys(payload)
-        return self._keys
+        with self._lock:
+            payload = self._http.get_json(NAV_API, timeout=AUTH_TIMEOUT)
+            self._keys = extract_keys(payload)
+            return self._keys
 
     def ensure_keys(self) -> tuple[str, str]:
-        if self._keys is None:
-            return self.refresh_keys()
-        return self._keys
+        with self._lock:
+            if self._keys is None:
+                return self.refresh_keys()
+            return self._keys
 
     def sign(
         self,
@@ -198,10 +203,14 @@ class WbiSigner:
         timeout: Optional[float] = None,
     ) -> dict[str, Any]:
         """Fetch a WBI-signed endpoint, refreshing keys once if Bilibili returns -403."""
-        query = encode_signed_query(self.sign(params))
+        used_keys = self.ensure_keys()
+        query = encode_signed_query(sign_params(params, used_keys[0], used_keys[1]))
         payload = self._http.get_json(f"{endpoint}?{query}", headers=headers, timeout=timeout)
         if payload.get("code") == -403:
-            self.refresh_keys()
-            query = encode_signed_query(self.sign(params))
+            with self._lock:
+                if self._keys == used_keys:
+                    self.refresh_keys()
+                refreshed = self.ensure_keys()
+            query = encode_signed_query(sign_params(params, refreshed[0], refreshed[1]))
             payload = self._http.get_json(f"{endpoint}?{query}", headers=headers, timeout=timeout)
         return payload

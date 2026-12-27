@@ -7,7 +7,6 @@ Command-line entry point: :func:`bili_dl.cli.main`.
 from __future__ import annotations
 
 from .auth import (
-    AuthService,
     AuthStatus,
     CookieRecord,
     Credential,
@@ -27,6 +26,7 @@ from .content import (
     CommentDepthBudget,
     ListItem,
     SubtitleTrack,
+    VideoDigest,
     VideoList,
     format_digest,
     render_batch_manifest,
@@ -85,6 +85,7 @@ from .core import (
     QrExpiredError,
     QualityPreference,
     RateLimitedError,
+    RequestDefaults,
     SessionExpiredError,
     StageEvent,
     SubtitleDefaults,
@@ -132,7 +133,6 @@ __all__ = [
     "AudioCodecPreference",
     "AuthError",
     "AuthLockError",
-    "AuthService",
     "AuthStatus",
     "BatchResult",
     "BiliClient",
@@ -189,6 +189,7 @@ __all__ = [
     "QualityPreference",
     "RateLimitedError",
     "RenewalState",
+    "RequestDefaults",
     "SessionExpiredError",
     "SessionSnapshot",
     "SessionStore",
@@ -204,6 +205,7 @@ __all__ = [
     "TaskStatus",
     "UnsupportedTargetError",
     "VideoCodecPreference",
+    "VideoDigest",
     "VideoInspection",
     "VideoList",
     "VideoMeta",

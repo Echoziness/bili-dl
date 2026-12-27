@@ -285,7 +285,7 @@ def test_list_service_all_kinds_pagination_rate_limit_and_export(tmp_path: Path)
     with BiliHttpClient(transport=httpx.MockTransport(handler)) as http:
         wbi = WbiSigner(http)
 
-        col, _ = svc.fetch(
+        col = svc.fetch(
             http,
             wbi,
             "https://space.bilibili.com/14710405/channel/collectiondetail?sid=99",
@@ -295,7 +295,7 @@ def test_list_service_all_kinds_pagination_rate_limit_and_export(tmp_path: Path)
             col.title == "星尘合集" and [i.bvid for i in col.items] == [BV1, BV2] and col.truncated
         )
 
-        ser, _ = svc.fetch(
+        ser = svc.fetch(
             http,
             wbi,
             "https://space.bilibili.com/14710405/lists/77?type=series",
@@ -303,9 +303,7 @@ def test_list_service_all_kinds_pagination_rate_limit_and_export(tmp_path: Path)
         )
         assert ser.title == "系列 77" and len(ser.items) == 2
 
-        wl, _ = svc.fetch(
-            http, wbi, "https://www.bilibili.com/watchlater", ListRequest(max_items=10)
-        )
+        wl = svc.fetch(http, wbi, "https://www.bilibili.com/watchlater", ListRequest(max_items=10))
         assert wl.title == "稍后再看" and [i.bvid for i in wl.items] == [BV3]
 
         fav_res = svc.export(http, wbi, "ml123456", ListRequest(output_dir=tmp_path, max_items=10))
@@ -395,3 +393,31 @@ def test_sdk_fetch_and_export_list_with_first_page_rate_limit(tmp_path: Path) ->
             and fail.error is not None
             and fail.error.code == ErrorCode.RATE_LIMITED
         )
+
+
+def test_classify_input_handles_mobile_share_commented_single_and_quotes() -> None:
+    from bili_dl import classify_input
+    from bili_dl.targets import extract_reference_text, parse_reference
+
+    # Two-line mobile share text must resolve as single video/list, not batch.
+    assert classify_input("【超燃教程】\nhttps://b23.tv/abc123") == "video"
+    assert (
+        classify_input("【合集推荐】\nhttps://space.bilibili.com/14710405/lists/99?type=season")
+        == "list"
+    )
+    # Single-item manifest with # header comments.
+    assert classify_input(f"# 合集\n{BV1}\n") == "video"
+    assert parse_reference(f"# 合集\n{BV1}\n").bvid == BV1
+    assert classify_input("# 收藏\nml123456\n") == "list"
+    assert parse_list_reference("# 收藏\nml123456\n").list_id == 123456
+    # Multi-item manifest remains batch.
+    assert classify_input(f"# header\n{BV1}\n{BV2}\n") == "batch"
+    # Trailing CJK / ASCII quotes and book-title marks stripped cleanly.
+    for wrapped in (
+        f'"https://www.bilibili.com/video/{BV1}"',
+        f"《https://www.bilibili.com/video/{BV1}》",
+        f"「https://www.bilibili.com/video/{BV1}」",
+        f"“https://www.bilibili.com/video/{BV1}”",
+    ):
+        assert extract_reference_text(wrapped) == f"https://www.bilibili.com/video/{BV1}"
+        assert classify_input(wrapped) == "video"

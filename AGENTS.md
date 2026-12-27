@@ -12,17 +12,20 @@
 ## 工程红线与门禁
 
 - **先对齐再动手**：新增子系统、跨层改动或较大重构前，先明确边界、复用点与取舍并对齐方案，不急着堆代码。
-- **Core 唯一事实源**：跨前端（CLI/TUI/Web/桌面壳）共享的输入校验、短链判定、状态归约、序列化、默认上限与请求派发一律下沉 Core SDK，禁止前端各自复制判断或私定业务上限；跨领域横切原语（如 `core/http.py::unwrap_api_data`/`host_matches_domain`/`is_bili_domain`、`core/wbi.py::WbiSigner.get_signed_json`、`core/fs.py::atomic_publish(cancel=...)`）一律直接复用，禁止在领域层或前端复制平行 helper。
+- **根因优先与演进复利**：修 Bug 或重构前先追问「为什么当前设计会允许这个问题存在」，优先修复根因模型与抽象边界，拒绝用局部兜底、兼容壳或把运行期诊断塞进外部导出 Schema 来打补丁；每次改动都须让后续扩展（新内容域、新前端）复用同一模式、零特例，而不是累加分散复杂度。
+- **零历史包袱原则**：不为不存在的旧调用方保留双轨过渡层或平行旧入口；当旧接口破坏对称性与类型安全时，优先对齐业界最佳实践一次性收口，保持整套 SDK 像一个模子刻出来的一样一致。
+- **领域模型与导出 Schema 分离**：内存领域值对象（`VideoMeta`/`VideoInspection`/`VideoDigest`/`VideoList`，全部 `frozen=True`）与外部导出格式（Markdown/JSON Schema）职责严格分离，运行期非致命诊断统一走 `.warnings: tuple[WarningInfo, ...]`、`TaskResult.warnings` 与 `EventSink`，绝不污染导出 Schema。
+- **Core 唯一事实源**：跨前端（CLI/TUI/Web/桌面壳）共享的输入校验、输入分类（`targets.classify_input` / Web `POST /api/classify`）、短链判定、请求装配（`core/requests.py::RequestDefaults`）、状态归约、序列化、默认上限与请求派发一律下沉 Core SDK，禁止前端各自复制判断、手写正则或直接构造 `*Request(`；跨领域横切原语（如 `core/http.py::unwrap_api_data`/`host_matches_domain`/`is_bili_domain`、`core/wbi.py::WbiSigner.get_signed_json`、`core/fs.py::atomic_publish(cancel=...)`）一律直接复用，禁止在领域层或前端复制平行 helper。
 - **顺应框架原生机制**：Starlette 使用原生 `exception_handlers` 与纯 ASGI 中间件（禁止 `BaseHTTPMiddleware`）；Textual 配色走 `Theme.variables`，样式做精确覆写（禁止 `*` 通配符覆写 `scrollbar-size`，且 Textual 的单边 `margin-*` 会重置四边，组合类必须用原子 `margin`）；Windows 便携包与 WebView2/.NET 依赖走微软官方原生配置（`bili-dl.exe.config`），不以未文档化环境变量或外围补丁掩盖根因。
 - **扁平、清晰、可审计**：拒绝巨型嵌套闭包工厂、用自然语言/异常文案做分支判断、以及运行时 `assert` 替代类型安全构造；错误与限流状态一律用结构化字段/错误码表达。
 - **克制膨胀、即刻清理与提交前自审**：不造平行轮子，改动落地时同步删除被替代的旧代码、僵尸参数与冗余辅助函数；每批改动跑绿测试后须自查 `git diff`，清理补丁式标志位与重复代码，让后续迭代更轻松而非更沉重。
-- **自动化门禁强制生效**：`pyproject.toml` 启用 Ruff `C901`（`max-complexity = 18`），`tests/test_architecture_guard.py` 强制校验分层依赖、前端禁直连底层 `*Service`、单函数嵌套定义上限（`<= 4`）、前端禁写 `"b23.tv"` 字符串比较、`web/` 禁 `BaseHTTPMiddleware`、`tui/styles.tcss` 禁 `*` 覆写 `scrollbar-size`、`media/` 禁 Hook `yt_dlp` 内部提取器、`src/` 禁异常文本 `in str(exc)` 分支、以及 WBI 接口统一走 `get_signed_json()`。
+- **自动化门禁强制生效**：`pyproject.toml` 启用 Ruff `C901`（`max-complexity = 18`），`tests/test_architecture_guard.py` 强制校验分层依赖、前端禁直连底层 `*Service`、顶层 `bili_dl.__all__` 禁泄露 `*Service`、`BiliClient` 公开方法禁返裸 `dict`、公开领域值对象必须 `frozen=True` 且两段式构建产物与 `TaskResult` 统一暴露 `warnings`、前端禁直接构造 `*Request(`（统一经 `RequestDefaults`）、`src/` 禁运行时 `assert`、单函数嵌套定义上限（`<= 4`）、前端禁写 `"b23.tv"` 字符串比较、`web/` 禁 `BaseHTTPMiddleware`、`tui/styles.tcss` 禁 `*` 覆写 `scrollbar-size`、`media/` 禁 Hook `yt_dlp` 内部提取器、`src/` 禁异常文本 `in str(exc)` 分支、以及 WBI 接口统一走 `get_signed_json()`。
 
 ## 架构与关键行为
 
 ### SDK、事件与展示
 
-- Core 全同步、无全局可变状态，通过 `CancelToken`（协作取消）、`EventSink`（`StageEvent`/`ProgressEvent`/`WarningEvent`/`ArtifactEvent`）和类型化 `TaskResult`/`BatchResult`/`BiliError` 与前端解耦，可直接置于异步 TUI/GUI 的工作线程运行。
+- Core 全同步、线程安全（`BiliClient`/`BiliHttpClient`/`WbiSigner` 内置轻量 `RLock`）、无全局可变状态：查询/内存构建型方法（`resolve_video`/`list_subtitles`/`inspect_video`/`build_digest`→`VideoDigest`/`fetch_list`→`VideoList`）抛 `BiliError` 并通过不可变领域值对象承载 `.warnings`；执行/落盘型方法（`download_*`/`save_digest`/`save_list`/`export_list`/`run`/`run_batch`）返回类型化 `TaskResult`/`BatchResult`，配合 `CancelToken` 与 `EventSink` 直接运行在异步 TUI/GUI 工作线程。
 - CLI 人类消息发到 stderr，帮助、版本、`config show/path` 和 `--json` NDJSON 事件流发到 stdout；遵循 `--no-color`、`NO_COLOR`、`TERM=dumb`。
 - 规范子命令树：`download` / `comments` / `info` / `cover` / `digest` / `list` / `web` / `auth (login|status|logout)` / `config (init|show|path)` / `tui`；同时通过 `DefaultDownloadGroup` 支持 `bili-dl <URL>` / `bili-dl -a/-v/-s <URL>` 快捷直达。无参数且 stdin 为 TTY 时打开全屏 Textual 交互工作台，不预先探测网络、登录或媒体工具；非 TTY 或 `TERM=dumb` 直接报用法错误（退出码 `2`）。
 - 退出码契约：`0` 成功/跳过、`1` 失败或 `PARTIAL` 部分完成、`2` 参数/配置错误、`3` 未登录或会话失效、`130` 取消。

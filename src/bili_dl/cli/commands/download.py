@@ -13,11 +13,11 @@ from ...core.models import (
     AudioCodecPreference,
     ConflictPolicy,
     MediaMode,
-    MediaRequest,
     QualityPreference,
-    SubtitleRequest,
+    TaskRequest,
     VideoCodecPreference,
 )
+from ...core.requests import RequestDefaults
 from ...targets.resolver import read_batch_file
 from ..context import CliContext, common_options
 from ..presenter import (
@@ -184,52 +184,38 @@ def download_cmd(
     )
     cancel = CancelToken()
 
-    with ctx.build_client(cfg) as client, sigint_to_cancel(cancel), presenter.progress_scope():
-        if mode == MediaMode.SUBTITLE:
-            sub_req = SubtitleRequest(
-                output_dir=output_dir,
-                languages=sub_langs or cfg.subtitles.languages,
-                all_tracks=all_subs,
-                conflict=eff_conflict,
-                filename_template=template or cfg.download.filename_template,
-                parts=parts,
-            )
-            if len(targets) == 1:
-                res = client.download_subtitles(
-                    targets[0], sub_req, on_event=presenter.on_event, cancel=cancel
-                )
-                presenter.present_task_result(res)
-                raise SystemExit(exit_code_for_result(res))
-            batch = client.download_batch(
-                targets, subtitle_request=sub_req, on_event=presenter.on_event, cancel=cancel
-            )
-            for item in batch.items:
-                presenter.present_task_result(item)
-            presenter.present_batch_result(batch)
-            raise SystemExit(exit_code_for_result(batch))
-
-        media_req = MediaRequest(
+    defaults = RequestDefaults(cfg)
+    req: TaskRequest
+    if mode == MediaMode.SUBTITLE:
+        req = defaults.subtitle(
+            output_dir=output_dir,
+            languages=sub_langs,
+            all_tracks=all_subs,
+            conflict=eff_conflict,
+            filename_template=template,
+            parts=parts,
+        )
+    else:
+        req = defaults.media(
             mode=mode,
             output_dir=output_dir,
             audio_dir=audio_dir,
             conflict=eff_conflict,
-            quality=QualityPreference(quality) if quality else cfg.download.quality,
-            vcodec=VideoCodecPreference(vcodec) if vcodec else cfg.download.vcodec,
-            acodec=AudioCodecPreference(acodec) if acodec else cfg.download.acodec,
+            quality=QualityPreference(quality) if quality else None,
+            vcodec=VideoCodecPreference(vcodec) if vcodec else None,
+            acodec=AudioCodecPreference(acodec) if acodec else None,
             format_override=format_override,
-            filename_template=template or cfg.download.filename_template,
+            filename_template=template,
             parts=parts,
             embed_metadata=not no_metadata,
         )
+
+    with ctx.build_client(cfg) as client, sigint_to_cancel(cancel), presenter.progress_scope():
         if len(targets) == 1:
-            res = client.download_media(
-                targets[0], media_req, on_event=presenter.on_event, cancel=cancel
-            )
+            res = client.run(targets[0], req, on_event=presenter.on_event, cancel=cancel)
             presenter.present_task_result(res)
             raise SystemExit(exit_code_for_result(res))
-        batch = client.download_batch(
-            targets, media_request=media_req, on_event=presenter.on_event, cancel=cancel
-        )
+        batch = client.run_batch(targets, req, on_event=presenter.on_event, cancel=cancel)
         for item in batch.items:
             presenter.present_task_result(item)
         presenter.present_batch_result(batch)

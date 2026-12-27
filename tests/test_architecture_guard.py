@@ -305,3 +305,101 @@ def test_wbi_callers_use_get_signed_json_instead_of_manual_sign() -> None:
     assert not offenders, "Route WBI requests through WbiSigner.get_signed_json():\n" + (
         "\n".join(offenders)
     )
+
+
+def test_src_never_uses_runtime_assert() -> None:
+    """Production code must never use ``assert`` for control flow or type narrowing."""
+    offenders: list[str] = []
+    for py_file in sorted(SRC_ROOT.rglob("*.py")):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assert):
+                offenders.append(f"{py_file.relative_to(SRC_ROOT)}:{node.lineno}")
+    assert not offenders, "Remove runtime assert statements from src/:\n" + "\n".join(offenders)
+
+
+def test_frontends_build_requests_via_core_defaults() -> None:
+    """CLI, TUI, and Web must assemble typed requests via Core RequestDefaults, not directly."""
+    request_types = frozenset(
+        {
+            "MediaRequest",
+            "SubtitleRequest",
+            "CoverRequest",
+            "CommentRequest",
+            "DigestRequest",
+            "ListRequest",
+        }
+    )
+    offenders: list[str] = []
+    for pkg in ("cli", "tui", "web"):
+        for py_file in sorted((SRC_ROOT / pkg).rglob("*.py")):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                if isinstance(node.func, ast.Name) and node.func.id in request_types:
+                    name = node.func.id
+                elif isinstance(node.func, ast.Attribute) and node.func.attr in request_types:
+                    name = node.func.attr
+                else:
+                    continue
+                offenders.append(f"{py_file.relative_to(SRC_ROOT)}:{node.lineno} calls {name}()")
+    assert not offenders, "Assemble requests via bili_dl.core.requests.RequestDefaults:\n" + (
+        "\n".join(offenders)
+    )
+
+
+def test_bili_client_public_methods_never_return_bare_dict() -> None:
+    """Public BiliClient methods must return typed domain objects, never bare dicts."""
+    client_file = SRC_ROOT / "client.py"
+    tree = ast.parse(client_file.read_text(encoding="utf-8"), filename=str(client_file))
+    offenders: list[str] = []
+    for node in tree.body:
+        if not isinstance(node, ast.ClassDef) or node.name != "BiliClient":
+            continue
+        for item in node.body:
+            if not isinstance(item, ast.FunctionDef) or item.name.startswith("_"):
+                continue
+            ret = item.returns
+            if ret is None:
+                continue
+            root_name = (
+                ret.id
+                if isinstance(ret, ast.Name)
+                else (
+                    ret.value.id
+                    if isinstance(ret, ast.Subscript) and isinstance(ret.value, ast.Name)
+                    else ""
+                )
+            )
+            if root_name in {"dict", "Dict", "Mapping"}:
+                offenders.append(f"BiliClient.{item.name}() returns bare {root_name}")
+    assert not offenders, "Return typed frozen dataclasses from BiliClient instead:\n" + (
+        "\n".join(offenders)
+    )
+
+
+def test_sdk_domain_value_objects_are_frozen_and_carry_uniform_warnings() -> None:
+    """Public domain value objects must be frozen dataclasses, with uniform warnings on builders."""
+    import dataclasses
+
+    from bili_dl import TaskResult, VideoDigest, VideoInspection, VideoList, VideoMeta
+
+    for cls in (VideoMeta, VideoInspection, VideoDigest, VideoList, TaskResult):
+        assert dataclasses.is_dataclass(cls), f"{cls.__name__} must be a dataclass"
+        params = getattr(cls, "__dataclass_params__", None)
+        assert params is not None and params.frozen, f"{cls.__name__} must be frozen=True"
+
+    for cls in (VideoDigest, VideoList, TaskResult):
+        field_names = {f.name for f in dataclasses.fields(cls)}
+        assert "warnings" in field_names, (
+            f"{cls.__name__} must expose a uniform `warnings` field for non-fatal diagnostics"
+        )
+
+
+def test_top_level_package_never_exports_low_level_services() -> None:
+    """Keep the top-level SDK surface focused on BiliClient and domain models, not *Service."""
+    import bili_dl
+
+    leaked = [name for name in bili_dl.__all__ if name.endswith("Service")]
+    assert not leaked, f"Top-level bili_dl.__all__ leaks low-level Services: {leaked}"

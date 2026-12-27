@@ -9,7 +9,8 @@ import click
 
 from ...core.errors import BiliError
 from ...core.events import CancelToken
-from ...core.models import ConflictPolicy, CoverRequest
+from ...core.models import ConflictPolicy
+from ...core.requests import RequestDefaults
 from ...targets.resolver import read_batch_file
 from ..context import CliContext, common_options
 from ..presenter import (
@@ -100,10 +101,10 @@ def cover_cmd(
         if overwrite
         else (ConflictPolicy(conflict) if conflict else cfg.download.conflict)
     )
-    req = CoverRequest(
+    req = RequestDefaults(cfg).cover(
         output_dir=output_dir,
         conflict=eff_conflict,
-        filename_template=template or cfg.download.filename_template,
+        filename_template=template,
     )
     cancel = CancelToken()
 
@@ -112,9 +113,7 @@ def cover_cmd(
             res = client.download_cover(targets[0], req, on_event=presenter.on_event, cancel=cancel)
             presenter.present_task_result(res)
             raise SystemExit(exit_code_for_result(res))
-        batch = client.download_batch(
-            targets, cover_request=req, on_event=presenter.on_event, cancel=cancel
-        )
+        batch = client.run_batch(targets, req, on_event=presenter.on_event, cancel=cancel)
         for item in batch.items:
             presenter.present_task_result(item)
         presenter.present_batch_result(batch)

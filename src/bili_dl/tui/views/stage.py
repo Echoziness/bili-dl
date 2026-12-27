@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Optional
 
 from rich.text import Text
@@ -20,17 +21,14 @@ from ...core.models import (
     CommentRequest,
     CommentSort,
     ConflictPolicy,
-    CoverRequest,
     DigestFormat,
-    DigestRequest,
     MediaMode,
-    MediaRequest,
     QualityPreference,
-    SubtitleRequest,
     TaskRequest,
     TaskResult,
     TaskStatus,
 )
+from ...core.requests import RequestDefaults
 from ...targets.lists import classify_input
 from ...targets.resolver import VideoMeta
 from ..runner import (
@@ -475,10 +473,7 @@ class MainStage(VerticalScroll):
         self.query_one("#stage-options", Collapsible).collapsed = False
         self.query_one(f"#{widget_id}", Input).focus()
 
-    def _build_comment_request(self, out_dir: object) -> Optional[tuple[str, CommentRequest]]:
-        from pathlib import Path
-
-        assert isinstance(out_dir, Path)
+    def _build_comment_request(self, out_dir: Path) -> Optional[tuple[str, CommentRequest]]:
         scope = self.query_one("#opt-cmt-scope", PillGroup).value
         root_id: Optional[str] = None
         reply_limit: Optional[int] = DEFAULT_REPLY_LIMIT
@@ -506,14 +501,12 @@ class MainStage(VerticalScroll):
             limit = None if parsed_lim == 0 else parsed_lim
 
         label = "楼中楼" if root_id else ("完整回复树" if scope == "tree" else "主评论")
-        return label, CommentRequest(
+        return label, RequestDefaults(self._config).comments(
             output_dir=out_dir,
             root_id=root_id,
             sort=CommentSort(self.query_one("#opt-cmt-sort", PillGroup).value),
             limit=limit,
             fields=CommentFields(self.query_one("#opt-cmt-fields", PillGroup).value),
-            conflict=self._config.download.conflict,
-            filename_template=self._config.download.filename_template,
             with_replies=(scope == "tree"),
             reply_limit=reply_limit,
         )
@@ -528,7 +521,7 @@ class MainStage(VerticalScroll):
             return
 
         target = self._resolved_target
-        dl = self._config.download
+        defaults = RequestDefaults(self._config)
         out_dir = self._config.resolved_output_dir()
         raw_parts = self.query_one("#opt-parts", Input).value.strip()
         if raw_parts and (err := validate_parts(raw_parts)):
@@ -540,46 +533,33 @@ class MainStage(VerticalScroll):
         if action in {"video", "audio", "all"}:
             mode = MediaMode(action)
             subject, label = "媒体下载", f"下载 ({mode.value}) · {target}"
-            req = MediaRequest(
+            req = defaults.media(
                 mode=mode,
                 output_dir=out_dir,
                 audio_dir=self._config.resolved_audio_dir(),
-                conflict=dl.conflict,
-                quality=dl.quality,
-                vcodec=dl.vcodec,
-                acodec=dl.acodec,
-                filename_template=dl.filename_template,
                 parts=parts,
                 embed_metadata=self._embed_metadata,
             )
         elif action == "cover":
             subject, label = "封面保存", f"保存封面 · {target}"
-            req = CoverRequest(
-                output_dir=out_dir, conflict=dl.conflict, filename_template=dl.filename_template
-            )
+            req = defaults.cover(output_dir=out_dir)
         elif action == "subtitle":
             if self._has_subtitles is False:
                 self.app.notify("该视频暂无在线字幕。", severity="warning")
                 return
             subject, label = "字幕下载", f"下载字幕 · {target}"
-            req = SubtitleRequest(
+            req = defaults.subtitle(
                 output_dir=out_dir,
-                languages=self._config.subtitles.languages,
                 all_tracks=(self.query_one("#opt-sub-strategy", PillGroup).value == "all"),
-                conflict=dl.conflict,
-                filename_template=dl.filename_template,
                 parts=parts,
             )
         elif action == "digest":
             subject, label = "AI 摘要导出", f"导出 AI 摘要 · {target}"
-            req = DigestRequest(
+            req = defaults.digest(
                 output_dir=out_dir,
                 output_format=DigestFormat(self.query_one("#opt-digest-format", PillGroup).value),
                 comment_depth=CommentDepth(self.query_one("#opt-digest-depth", PillGroup).value),
-                languages=self._config.subtitles.languages,
                 parts=parts,
-                conflict=dl.conflict,
-                filename_template=dl.filename_template,
             )
         elif action == "comments":
             built = self._build_comment_request(out_dir)
