@@ -13,6 +13,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 import zipfile
 import zlib
@@ -26,15 +27,22 @@ ICON_PATH = ROOT / "packaging" / "assets" / "bili-dl.ico"
 
 BTBN_LGPL_TAG = "autobuild-2026-11-30-12-45"
 BTBN_LGPL_FILENAME = "ffmpeg-n8.1.3-1018-g945159fc5b-win64-lgpl-8.1.zip"
+ARCHIVE_MIRROR_TAG = "deps-ffmpeg-8.1"
+ARCHIVE_MIRROR_URL = (
+    f"https://github.com/Echoziness/bili-dl/releases/download/"
+    f"{ARCHIVE_MIRROR_TAG}/{BTBN_LGPL_FILENAME}"
+)
 BTBN_LGPL_URL = (
     f"https://github.com/BtbN/FFmpeg-Builds/releases/download/{BTBN_LGPL_TAG}/{BTBN_LGPL_FILENAME}"
 )
+FFMPEG_DOWNLOAD_URLS: tuple[str, ...] = (ARCHIVE_MIRROR_URL, BTBN_LGPL_URL)
 BTBN_LGPL_SHA256 = "a38f0e8a61686838186ac51e7b81afe3e23a5950b5e9346b38114689da8e02bc"
 FFMPEG_SOURCE_URL = f"https://github.com/BtbN/FFmpeg-Builds/releases/tag/{BTBN_LGPL_TAG}"
 LGPL_21_NOTICE = (
     "FFmpeg in this portable bundle is an unmodified LGPL build from BtbN/FFmpeg-Builds.\n"
-    f"Pinned release tag: {BTBN_LGPL_TAG}\n"
-    f"Download URL: {BTBN_LGPL_URL}\n"
+    f"Pinned upstream tag: {BTBN_LGPL_TAG}\n"
+    f"Upstream download URL: {BTBN_LGPL_URL}\n"
+    f"Long-term mirror URL: {ARCHIVE_MIRROR_URL}\n"
     f"Archive SHA-256: {BTBN_LGPL_SHA256}\n"
     f"Upstream builds & source references: {FFMPEG_SOURCE_URL}\n"
     "FFmpeg source code: https://ffmpeg.org/download.html\n\n"
@@ -182,9 +190,28 @@ def ensure_lgpl_ffmpeg() -> Path:
         need_extract = True
 
     if not zip_cache.is_file():
-        print(f"[packaging] Downloading pinned BtbN LGPL FFmpeg: {BTBN_LGPL_URL}")
-        urllib.request.urlretrieve(BTBN_LGPL_URL, zip_cache)
-        need_extract = True
+        tmp_zip = zip_cache.with_suffix(".zip.part")
+        errors: list[str] = []
+        for url in FFMPEG_DOWNLOAD_URLS:
+            print(f"[packaging] Downloading pinned LGPL FFmpeg: {url}")
+            try:
+                urllib.request.urlretrieve(url, tmp_zip)
+                actual_sha = _sha256_file(tmp_zip)
+                if actual_sha != BTBN_LGPL_SHA256:
+                    tmp_zip.unlink(missing_ok=True)
+                    errors.append(
+                        f"{url}: SHA-256 mismatch (expected {BTBN_LGPL_SHA256}, got {actual_sha})"
+                    )
+                    continue
+                tmp_zip.replace(zip_cache)
+                need_extract = True
+                break
+            except (urllib.error.URLError, OSError) as exc:
+                tmp_zip.unlink(missing_ok=True)
+                errors.append(f"{url}: {exc}")
+        else:
+            detail = "\n  ".join(errors)
+            raise RuntimeError(f"Failed to download verified LGPL FFmpeg archive:\n  {detail}")
 
     actual_sha = _sha256_file(zip_cache)
     if actual_sha != BTBN_LGPL_SHA256:
