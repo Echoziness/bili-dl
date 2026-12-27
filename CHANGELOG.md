@@ -7,9 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.3] - 2026-12-27
+
+### Changed
+
+- **Core single source of truth for request assembly, input classification & typed SDK value objects** (`core/requests.py`, `client.py`, `content/digest.py`, `content/lists.py`, `targets/`, `cli/`, `tui/`, `web/`, `tests/test_architecture_guard.py`):
+  - Added `RequestDefaults` (`BiliClient.defaults`) as the sole request-assembly source across CLI, TUI, Web, and SDK (including unified `MediaMode.SUBTITLE` conversion), enforced by new AST architecture guards banning direct `*Request(` construction in frontends and runtime `assert` statements across `src/`.
+  - Replaced bare `dict` / `(data, warnings)` tuples with symmetric immutable domain value objects: `BiliClient.build_digest()` now returns `VideoDigest(payload, warnings)` paired with `save_digest()`, and `VideoList` natively carries `warnings` propagated through `fetch_list()` / `save_list()`.
+  - Consolidated batch execution onto `BiliClient.run_batch()` (removing legacy 5-kwarg `download_batch()`), raised `TypeError` on unknown `TaskRequest` types in `run()`/`run_batch()`, trimmed low-level `AuthService` from top-level `bili_dl.__all__`, added lightweight `RLock` thread safety to `BiliClient`, `BiliHttpClient`, and `WbiSigner`, and removed unused `media/cdn.py::prefer_commercial_url`.
+  - Added `POST /api/classify` backed by `targets.classify_input()` and deleted the hand-rolled JS `classifyInput` regex in `web/static/app.js`; replaced closure container lists/dicts in `web/app.py` with `_ServerHandle`.
+
 ### Fixed
 
 - **Slow UPOS mirror failover & Web cancel button stability** (`media/cdn.py`, `media/stream.py`, `web/static/app.js`): Interleaved distinct CDN hostnames within the same tier so failover switches to a different mirror pool immediately; added sustained low-speed detection (`< 512 KiB/s` over 4s after warmup when another non-PCDN mirror remains) to seamlessly resume via HTTP `Range` without ever downgrading into PCDN for slowness or aborting single-node connections; updated the Web/Desktop task dock to mutate progress text, live download speed, and progress bar in place instead of recreating the Cancel button on every SSE progress event.
+- **Input classification edge cases** (`targets/lists.py`, `targets/resolver.py`): Fixed `classify_input()` and `extract_reference_text()` for two-line mobile share text (`【标题】\nhttps://b23.tv/...`) and `#`-commented single-item manifests, and expanded `_TRAILING_PUNCT` to strip CJK/ASCII quotes and book-title marks.
+
+### Security
+
+- **Desktop shell Win64 ctypes, reveal allowlist & pinned LGPL FFmpeg build** (`web/desktop.py`, `web/app.py`, `web/runtime.py`, `web/security.py`, `packaging/build_windows.py`, `.github/workflows/`, `pyproject.toml`):
+  - Declared explicit Win64 `ctypes.WinDLL(..., use_last_error=True)` `HANDLE`/`HWND` signatures and `ctypes.get_last_error()` in `web/desktop.py`, ensuring single-instance mutex release in `finally`.
+  - Restricted `reveal_in_file_manager()` to absolute `%SYSTEMROOT%\explorer.exe` while rejecting `\\` / `//` UNC paths, and restricted `POST /api/desktop/reveal` to configured `output_dir`/`audio_dir` or recorded runtime artifacts.
+  - Pinned `packaging/build_windows.py` to an immutable long-term retained BtbN LGPL FFmpeg release tag (`autobuild-2026-11-30-12-45`) with mandatory SHA-256 verification and `verify_bundle()` assertions for all bundled license files; aligned CI/publish workflows (`packaging/` lint + `uv sync --locked`) and included `README.en.md` in sdist.
 
 ## [1.5.2] - 2026-12-27
 
@@ -1093,7 +1111,8 @@ the system *larger* without making it *simpler*.
 - `--version` is now exposed as `-V` (capital), since `-v` is taken by
   `--video`. Matches yt-dlp / curl / pip convention.
 
-[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.5.2...HEAD
+[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.5.3...HEAD
+[1.5.3]: https://github.com/Echoziness/bili-dl/compare/v1.5.2...v1.5.3
 [1.5.2]: https://github.com/Echoziness/bili-dl/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/Echoziness/bili-dl/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/Echoziness/bili-dl/compare/v1.4.8...v1.5.0
