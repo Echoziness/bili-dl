@@ -7,12 +7,13 @@ without Core knowing anything about terminal formatting or UI widgets.
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Optional, TypeAlias
 
 from .errors import CancelledError
-from .models import Artifact
+from .models import Artifact, WarningInfo
 
 
 class CancelToken:
@@ -159,3 +160,46 @@ def emit_event(sink: Optional[EventSink], event: Event) -> None:
     """Safely deliver an event when a subscriber is attached."""
     if sink is not None:
         sink(event)
+
+
+def sleep_or_cancel(delay: float, cancel: Optional[CancelToken] = None) -> None:
+    """Sleep up to *delay* seconds while honoring cooperative cancellation."""
+    if delay <= 0:
+        return
+    if cancel is not None:
+        if cancel.wait(delay):
+            cancel.raise_if_cancelled()
+        return
+    time.sleep(delay)
+
+
+class WarningCollector:
+    """Collect non-fatal :class:`WarningInfo` items while streaming :class:`WarningEvent`."""
+
+    def __init__(
+        self,
+        task_id: str,
+        on_event: Optional[EventSink] = None,
+        *,
+        initial: Sequence[WarningInfo] = (),
+    ) -> None:
+        self._task_id = task_id
+        self._on_event = on_event
+        self._items: list[WarningInfo] = list(initial)
+
+    def __call__(self, code: str, message: str) -> None:
+        info = WarningInfo(code, message)
+        self._items.append(info)
+        emit_event(
+            self._on_event,
+            WarningEvent(task_id=self._task_id, code=code, message=message),
+        )
+
+    def as_tuple(self) -> tuple[WarningInfo, ...]:
+        return tuple(self._items)
+
+    def __bool__(self) -> bool:
+        return bool(self._items)
+
+    def __getitem__(self, index: int) -> WarningInfo:
+        return self._items[index]

@@ -19,7 +19,7 @@ from ..core.events import (
     CancelToken,
     EventSink,
     StageEvent,
-    WarningEvent,
+    WarningCollector,
     emit_event,
 )
 from ..core.fs import (
@@ -39,7 +39,6 @@ from ..core.models import (
     MediaRequest,
     TaskResult,
     TaskStatus,
-    WarningInfo,
 )
 from ..core.wbi import WbiSigner
 from ..targets.resolver import VideoMeta, resolve_target, resolve_video_meta
@@ -120,13 +119,8 @@ class MediaService:
     ) -> TaskResult:
         """Download video and/or audio for *target* (single part, multi-P, or direct URL)."""
         task_id = uuid.uuid4().hex[:8]
-        warnings: list[WarningInfo] = []
+        warnings = WarningCollector(task_id, on_event)
         artifacts: list[Artifact] = []
-
-        def add_warning(code: str, message: str) -> None:
-            info = WarningInfo(code, message)
-            warnings.append(info)
-            emit_event(on_event, WarningEvent(task_id=task_id, code=code, message=message))
 
         try:
             if cancel is not None:
@@ -137,7 +131,7 @@ class MediaService:
             format_selector = ytdlp_adapter.build_format_selector(request)
             ffmpeg_bin = self.ffmpeg_executable()
             if ffmpeg_bin is None:
-                add_warning(
+                warnings(
                     "ffmpeg_unavailable",
                     "ffmpeg 不可用，DASH 合并可能失败，将跳过独立音频提取与容器整理",
                 )
@@ -172,7 +166,7 @@ class MediaService:
                     task_id=task_id,
                     on_event=on_event,
                     cancel=cancel,
-                    add_warning=add_warning,
+                    add_warning=warnings,
                 )
                 cover_cache = stack.enter_context(
                     LazyCoverCache(
@@ -181,7 +175,7 @@ class MediaService:
                         http=active_http,
                         proxy=self.proxy,
                         timeout=self.config.network.timeout,
-                        add_warning=add_warning,
+                        add_warning=warnings,
                     )
                 )
 
@@ -212,7 +206,7 @@ class MediaService:
                     target=target,
                     status=TaskStatus.PARTIAL,
                     artifacts=tuple(artifacts),
-                    warnings=tuple(warnings),
+                    warnings=warnings.as_tuple(),
                     error=partial_error.to_info(),
                 )
             if artifacts and all(item.skipped for item in artifacts):
@@ -220,20 +214,20 @@ class MediaService:
                     target=target,
                     status=TaskStatus.SKIPPED,
                     artifacts=tuple(artifacts),
-                    warnings=tuple(warnings),
+                    warnings=warnings.as_tuple(),
                 )
             return TaskResult(
                 target=target,
                 status=TaskStatus.SUCCEEDED,
                 artifacts=tuple(artifacts),
-                warnings=tuple(warnings),
+                warnings=warnings.as_tuple(),
             )
         except CancelledError as exc:
             return TaskResult(
                 target=target,
                 status=TaskStatus.CANCELLED,
                 artifacts=tuple(artifacts),
-                warnings=tuple(warnings),
+                warnings=warnings.as_tuple(),
                 error=exc.to_info(),
             )
         except BiliError as exc:
@@ -241,7 +235,7 @@ class MediaService:
                 target=target,
                 status=TaskStatus.PARTIAL if artifacts else TaskStatus.FAILED,
                 artifacts=tuple(artifacts),
-                warnings=tuple(warnings),
+                warnings=warnings.as_tuple(),
                 error=exc.to_info(),
             )
 

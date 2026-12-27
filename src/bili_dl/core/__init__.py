@@ -53,8 +53,10 @@ from .events import (
     EventSink,
     ProgressEvent,
     StageEvent,
+    WarningCollector,
     WarningEvent,
     emit_event,
+    sleep_or_cancel,
 )
 from .fs import (
     ALLOWED_TEMPLATE_FIELDS,
@@ -223,6 +225,7 @@ __all__ = [
     "TaskStatus",
     "UnsupportedTargetError",
     "VideoCodecPreference",
+    "WarningCollector",
     "WarningEvent",
     "WarningInfo",
     "WbiError",
@@ -249,6 +252,7 @@ __all__ = [
     "resolve_proxy",
     "sanitize_segment",
     "sign_params",
+    "sleep_or_cancel",
     "staging_dir",
     "strip_proxy_credentials",
     "unwrap_api_data",

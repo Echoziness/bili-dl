@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -26,8 +25,9 @@ from ..core.events import (
     CancelToken,
     EventSink,
     StageEvent,
-    WarningEvent,
+    WarningCollector,
     emit_event,
+    sleep_or_cancel,
 )
 from ..core.fs import (
     DEFAULT_SINGLE_TEMPLATE,
@@ -331,13 +331,7 @@ class DigestService:
         self.page_delay = page_delay
 
     def _sleep(self, cancel: Optional[CancelToken]) -> None:
-        if self.page_delay <= 0:
-            return
-        if cancel is not None:
-            if cancel.wait(self.page_delay):
-                cancel.raise_if_cancelled()
-        else:
-            time.sleep(self.page_delay)
+        sleep_or_cancel(self.page_delay, cancel)
 
     @staticmethod
     def _validate_request(request: DigestRequest) -> None:
@@ -697,12 +691,7 @@ class DigestService:
         """Assemble the structured digest in memory without writing to disk."""
         self._validate_request(request)
         task_id = _task_id or uuid.uuid4().hex[:8]
-        warnings: list[WarningInfo] = []
-
-        def add_warning(code: str, message: str) -> None:
-            info = WarningInfo(code, message)
-            warnings.append(info)
-            emit_event(on_event, WarningEvent(task_id=task_id, code=code, message=message))
+        warnings = WarningCollector(task_id, on_event)
 
         if cancel is not None:
             cancel.raise_if_cancelled()
@@ -721,7 +710,7 @@ class DigestService:
             task_id=task_id,
             on_event=on_event,
             cancel=cancel,
-            add_warning=add_warning,
+            add_warning=warnings,
         )
         comments = self._collect_comments(
             http,
@@ -731,7 +720,7 @@ class DigestService:
             task_id=task_id,
             on_event=on_event,
             cancel=cancel,
-            add_warning=add_warning,
+            add_warning=warnings,
         )
 
         payload: dict[str, Any] = {
@@ -741,7 +730,7 @@ class DigestService:
             "subtitles": subtitles,
             "comments": comments,
         }
-        return VideoDigest(payload=payload, warnings=tuple(warnings))
+        return VideoDigest(payload=payload, warnings=warnings.as_tuple())
 
     def _resolve_dest(
         self,
@@ -794,12 +783,7 @@ class DigestService:
         """Atomically persist an already-built :class:`VideoDigest` to disk."""
         tid = task_id or uuid.uuid4().hex[:8]
         payload = digest.payload
-        warnings = list(digest.warnings)
-
-        def add_warning(code: str, message: str) -> None:
-            info = WarningInfo(code, message)
-            warnings.append(info)
-            emit_event(on_event, WarningEvent(task_id=tid, code=code, message=message))
+        warnings = WarningCollector(tid, on_event, initial=digest.warnings)
 
         raw_video = payload.get("video")
         video: dict[str, Any] = raw_video if isinstance(raw_video, dict) else {}
@@ -828,11 +812,11 @@ class DigestService:
                     target=effective_target,
                     status=TaskStatus.SKIPPED,
                     artifacts=(art,),
-                    warnings=tuple(warnings),
+                    warnings=warnings.as_tuple(),
                 )
 
             emit_event(on_event, StageEvent(task_id=tid, stage="publishing", detail=dest.name))
-            with staging_dir(output_dir, on_warning=add_warning) as stage:
+            with staging_dir(output_dir, on_warning=warnings) as stage:
                 staged_file = stage / f"digest.{ext}"
                 with staged_file.open("w", encoding="utf-8", newline="\n") as handle:
                     handle.write(digest.format(request.output_format))
@@ -859,20 +843,20 @@ class DigestService:
                 target=effective_target,
                 status=TaskStatus.SKIPPED if skipped else TaskStatus.SUCCEEDED,
                 artifacts=(art,),
-                warnings=tuple(warnings),
+                warnings=warnings.as_tuple(),
             )
         except CancelledError as exc:
             return TaskResult(
                 target=effective_target,
                 status=TaskStatus.CANCELLED,
-                warnings=tuple(warnings),
+                warnings=warnings.as_tuple(),
                 error=exc.to_info(),
             )
         except BiliError as exc:
             return TaskResult(
                 target=effective_target,
                 status=TaskStatus.FAILED,
-                warnings=tuple(warnings),
+                warnings=warnings.as_tuple(),
                 error=exc.to_info(),
             )
 

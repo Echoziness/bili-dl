@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -26,8 +25,9 @@ from ..core.events import (
     EventSink,
     ProgressEvent,
     StageEvent,
-    WarningEvent,
+    WarningCollector,
     emit_event,
+    sleep_or_cancel,
 )
 from ..core.fs import (
     DEFAULT_SINGLE_TEMPLATE,
@@ -46,7 +46,6 @@ from ..core.models import (
     ConflictPolicy,
     TaskResult,
     TaskStatus,
-    WarningInfo,
 )
 from ..core.wbi import WbiSigner
 from ..targets.resolver import VideoMeta, resolve_video_meta
@@ -299,13 +298,7 @@ class CommentService:
         self.page_delay = page_delay
 
     def _sleep(self, cancel: Optional[CancelToken]) -> None:
-        if self.page_delay <= 0:
-            return
-        if cancel is not None:
-            if cancel.wait(self.page_delay):
-                cancel.raise_if_cancelled()
-        else:
-            time.sleep(self.page_delay)
+        sleep_or_cancel(self.page_delay, cancel)
 
     def _fetch_root_replies(
         self,
@@ -537,12 +530,7 @@ class CommentService:
         cancel: Optional[CancelToken] = None,
     ) -> TaskResult:
         task_id = uuid.uuid4().hex[:8]
-        warnings: list[WarningInfo] = []
-
-        def add_warning(code: str, message: str) -> None:
-            info = WarningInfo(code, message)
-            warnings.append(info)
-            emit_event(on_event, WarningEvent(task_id=task_id, code=code, message=message))
+        warnings = WarningCollector(task_id, on_event)
 
         try:
             if cancel is not None:
@@ -603,7 +591,7 @@ class CommentService:
             if spec.root_id is not None:
                 header["root_comment"] = first_page.root
 
-            with staging_dir(output_dir, on_warning=add_warning) as stage:
+            with staging_dir(output_dir, on_warning=warnings) as stage:
                 staged_json = stage / "comments.json"
                 with _CommentJsonWriter(staged_json, header, spec.items_key) as writer:
                     stats = self._stream_pages(
@@ -615,7 +603,7 @@ class CommentService:
                         task_id=task_id,
                         on_event=on_event,
                         cancel=cancel,
-                        add_warning=add_warning,
+                        add_warning=warnings,
                     )
                     result_meta = stats.build_result_meta(spec)
                     writer.finish(result_meta)
@@ -633,26 +621,26 @@ class CommentService:
                     target=target,
                     status=TaskStatus.PARTIAL,
                     artifacts=(art,),
-                    warnings=tuple(warnings),
+                    warnings=warnings.as_tuple(),
                     error=stats.first_reply_error.to_info(),
                 )
             return TaskResult(
                 target=target,
                 status=TaskStatus.SUCCEEDED,
                 artifacts=(art,),
-                warnings=tuple(warnings),
+                warnings=warnings.as_tuple(),
             )
         except CancelledError as exc:
             return TaskResult(
                 target=target,
                 status=TaskStatus.CANCELLED,
-                warnings=tuple(warnings),
+                warnings=warnings.as_tuple(),
                 error=exc.to_info(),
             )
         except BiliError as exc:
             return TaskResult(
                 target=target,
                 status=TaskStatus.FAILED,
-                warnings=tuple(warnings),
+                warnings=warnings.as_tuple(),
                 error=exc.to_info(),
             )

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -24,8 +23,9 @@ from ..core.events import (
     EventSink,
     ProgressEvent,
     StageEvent,
-    WarningEvent,
+    WarningCollector,
     emit_event,
+    sleep_or_cancel,
 )
 from ..core.fs import atomic_publish, resolve_destination, sanitize_segment, staging_dir
 from ..core.http import DEFAULT_TIMEOUT, BiliHttpClient, unwrap_api_data
@@ -492,13 +492,7 @@ class ListService:
         self.page_delay = max(0.0, float(page_delay))
 
     def _sleep(self, cancel: Optional[CancelToken]) -> None:
-        if self.page_delay <= 0:
-            return
-        if cancel is not None:
-            if cancel.wait(self.page_delay):
-                cancel.raise_if_cancelled()
-            return
-        time.sleep(self.page_delay)
+        sleep_or_cancel(self.page_delay, cancel)
 
     @staticmethod
     def _append_page_items(
@@ -552,7 +546,7 @@ class ListService:
         ) or source.default_title(ref)
         items: list[ListItem] = []
         seen: set[str] = set()
-        warnings: list[WarningInfo] = []
+        warnings = WarningCollector(task_id, on_event)
         owner, owner_mid = "", ref.mid
         total: Optional[int] = None
         truncated = False
@@ -572,10 +566,7 @@ class ListService:
                 if pn == 1:
                     raise
                 msg = f"后续分页触发 B 站风控或限流，已保留前 {len(items)} 条记录"
-                warnings.append(WarningInfo(code="list_rate_limited", message=msg))
-                emit_event(
-                    on_event, WarningEvent(task_id=task_id, code="list_rate_limited", message=msg)
-                )
+                warnings("list_rate_limited", msg)
                 truncated = True
                 break
 
@@ -630,7 +621,7 @@ class ListService:
             total_count=total,
             truncated=truncated,
             items=tuple(items),
-            warnings=tuple(warnings),
+            warnings=warnings.as_tuple(),
         )
 
     def publish_list(
@@ -646,12 +637,7 @@ class ListService:
         """Atomically persist an already-fetched :class:`VideoList` as a batch manifest."""
         tid = task_id or uuid.uuid4().hex[:8]
         effective_target = target or vlist.source_url
-        warnings = list(vlist.warnings)
-
-        def add_warning(code: str, message: str) -> None:
-            info = WarningInfo(code, message)
-            warnings.append(info)
-            emit_event(on_event, WarningEvent(task_id=tid, code=code, message=message))
+        warnings = WarningCollector(tid, on_event, initial=vlist.warnings)
 
         try:
             explicit_file = (
@@ -679,12 +665,12 @@ class ListService:
                     effective_target,
                     TaskStatus.SKIPPED,
                     artifacts=(art,),
-                    warnings=tuple(warnings),
+                    warnings=warnings.as_tuple(),
                 )
 
             content = render_batch_manifest(vlist, note=warnings[0].message if warnings else None)
             emit_event(on_event, StageEvent(task_id=tid, stage="writing", detail=dest.name))
-            with staging_dir(out_dir, on_warning=add_warning) as stage:
+            with staging_dir(out_dir, on_warning=warnings) as stage:
                 tmp_path = stage / "list.txt"
                 tmp_path.write_text(content, encoding="utf-8", newline="\n")
                 published, skipped = atomic_publish(
@@ -694,17 +680,22 @@ class ListService:
             art = Artifact(ArtifactKind.LIST, published, skipped=skipped, metadata=meta)
             emit_event(on_event, ArtifactEvent(task_id=tid, artifact=art))
             status = TaskStatus.SKIPPED if skipped else TaskStatus.SUCCEEDED
-            return TaskResult(effective_target, status, artifacts=(art,), warnings=tuple(warnings))
+            return TaskResult(
+                effective_target, status, artifacts=(art,), warnings=warnings.as_tuple()
+            )
         except CancelledError as exc:
             return TaskResult(
                 effective_target,
                 TaskStatus.CANCELLED,
-                warnings=tuple(warnings),
+                warnings=warnings.as_tuple(),
                 error=exc.to_info(),
             )
         except BiliError as exc:
             return TaskResult(
-                effective_target, TaskStatus.FAILED, warnings=tuple(warnings), error=exc.to_info()
+                effective_target,
+                TaskStatus.FAILED,
+                warnings=warnings.as_tuple(),
+                error=exc.to_info(),
             )
 
     def export(

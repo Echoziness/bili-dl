@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import time
 import urllib.parse
 import uuid
 from collections.abc import Sequence
@@ -25,8 +24,9 @@ from ..core.events import (
     CancelToken,
     EventSink,
     StageEvent,
-    WarningEvent,
+    WarningCollector,
     emit_event,
+    sleep_or_cancel,
 )
 from ..core.fs import (
     DEFAULT_MULTI_TEMPLATE,
@@ -45,7 +45,6 @@ from ..core.models import (
     SubtitleRequest,
     TaskResult,
     TaskStatus,
-    WarningInfo,
 )
 from ..core.wbi import WbiSigner
 from ..targets.resolver import PageMeta, VideoMeta, resolve_video_meta
@@ -235,12 +234,8 @@ class SubtitleService:
         for idx, page in enumerate(resolved.selected_parts):
             if cancel is not None:
                 cancel.raise_if_cancelled()
-            if idx > 0 and page_delay > 0:
-                if cancel is not None:
-                    if cancel.wait(page_delay):
-                        cancel.raise_if_cancelled()
-                else:
-                    time.sleep(page_delay)
+            if idx > 0:
+                sleep_or_cancel(page_delay, cancel)
             results.append((page, fetch_part_tracks(signer, resolved.aid, page.cid)))
         return results
 
@@ -256,12 +251,7 @@ class SubtitleService:
     ) -> TaskResult:
         task_id = uuid.uuid4().hex[:8]
         artifacts: list[Artifact] = []
-        warnings: list[WarningInfo] = []
-
-        def add_warning(code: str, message: str) -> None:
-            info = WarningInfo(code, message)
-            warnings.append(info)
-            emit_event(on_event, WarningEvent(task_id=task_id, code=code, message=message))
+        warnings = WarningCollector(task_id, on_event)
 
         try:
             if cancel is not None:
@@ -341,7 +331,7 @@ class SubtitleService:
                     payload = public_http.get_json(track.url, timeout=DEFAULT_TIMEOUT)
                     srt_text = cues_to_srt(payload.get("body"))
 
-                    with staging_dir(output_dir, on_warning=add_warning) as stage:
+                    with staging_dir(output_dir, on_warning=warnings) as stage:
                         staged_srt = stage / "subtitle.srt"
                         # Fixed UTF-8 BOM + CRLF on all platforms for player compatibility.
                         atomic_write_text(
@@ -363,20 +353,20 @@ class SubtitleService:
                     target=target,
                     status=TaskStatus.SKIPPED,
                     artifacts=tuple(artifacts),
-                    warnings=tuple(warnings),
+                    warnings=warnings.as_tuple(),
                 )
             return TaskResult(
                 target=target,
                 status=TaskStatus.SUCCEEDED,
                 artifacts=tuple(artifacts),
-                warnings=tuple(warnings),
+                warnings=warnings.as_tuple(),
             )
         except CancelledError as exc:
             return TaskResult(
                 target=target,
                 status=TaskStatus.CANCELLED,
                 artifacts=tuple(artifacts),
-                warnings=tuple(warnings),
+                warnings=warnings.as_tuple(),
                 error=exc.to_info(),
             )
         except BiliError as exc:
@@ -384,6 +374,6 @@ class SubtitleService:
                 target=target,
                 status=TaskStatus.PARTIAL if artifacts else TaskStatus.FAILED,
                 artifacts=tuple(artifacts),
-                warnings=tuple(warnings),
+                warnings=warnings.as_tuple(),
                 error=exc.to_info(),
             )
