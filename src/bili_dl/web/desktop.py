@@ -118,11 +118,17 @@ def reveal_in_file_manager(path: Path) -> bool:
     return True
 
 
+def _load_windll(name: str) -> Any:
+    if sys.platform != "win32":
+        raise RuntimeError("Windows DLL loader is only available on win32")
+    return ctypes.WinDLL(name, use_last_error=True)
+
+
 @lru_cache(maxsize=1)
 def _win_kernel32() -> Any:
     from ctypes import wintypes
 
-    dll = ctypes.WinDLL("kernel32", use_last_error=True)
+    dll = _load_windll("kernel32")
     dll.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
     dll.CreateMutexW.restype = wintypes.HANDLE
     dll.CloseHandle.argtypes = [wintypes.HANDLE]
@@ -134,7 +140,7 @@ def _win_kernel32() -> Any:
 def _win_user32() -> Any:
     from ctypes import wintypes
 
-    dll = ctypes.WinDLL("user32", use_last_error=True)
+    dll = _load_windll("user32")
     dll.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
     dll.FindWindowW.restype = wintypes.HWND
     dll.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
@@ -150,7 +156,7 @@ def _win_user32() -> Any:
 def _win_dwmapi() -> Any:
     from ctypes import wintypes
 
-    dll = ctypes.WinDLL("dwmapi", use_last_error=True)
+    dll = _load_windll("dwmapi")
     dll.DwmSetWindowAttribute.argtypes = [
         wintypes.HWND,
         wintypes.DWORD,
