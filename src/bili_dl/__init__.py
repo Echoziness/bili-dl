@@ -124,7 +124,7 @@ from .targets import (
     parse_list_reference,
 )
 
-__version__ = "1.5.5"
+__version__ = "1.5.6"
 
 __all__ = [
     "COMMENT_DEPTH_PRESETS",

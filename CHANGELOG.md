@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.6] - 2026-12-27
+
 ### Changed
 
 - **Domain service cleanup & zero `C901` waivers** (`content/comments.py`, `media/postprocess.py`, `media/service.py`, `auth/service.py`, `content/{cover,digest,lists,subtitles}.py`):
@@ -1177,7 +1179,8 @@ the system *larger* without making it *simpler*.
 - `--version` is now exposed as `-V` (capital), since `-v` is taken by
   `--video`. Matches yt-dlp / curl / pip convention.
 
-[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.5.5...HEAD
+[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.5.6...HEAD
+[1.5.6]: https://github.com/Echoziness/bili-dl/compare/v1.5.5...v1.5.6
 [1.5.5]: https://github.com/Echoziness/bili-dl/compare/v1.5.4...v1.5.5
 [1.5.4]: https://github.com/Echoziness/bili-dl/compare/v1.5.3...v1.5.4
 [1.5.3]: https://github.com/Echoziness/bili-dl/compare/v1.5.2...v1.5.3
