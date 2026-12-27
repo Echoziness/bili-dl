@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **CI determinism & atomic release pipeline** (`.github/workflows/ci.yml`, `.github/workflows/publish.yml`):
+  - Unified all CI jobs (`lint`, `test` matrix, `coverage`) onto `uv sync --locked` so pull-request checks match the locked release environment.
+  - Split `publish.yml` into pre-publish `build-dist` + `build-windows` verification gates so PyPI publication only runs after both Python distributions and the Windows portable bundle succeed.
+
 ## [1.5.6] - 2026-12-27
 
 ### Changed
