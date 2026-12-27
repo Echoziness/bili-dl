@@ -11,10 +11,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v6
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
           cache: pip
+      - run: uv lock --check
       - run: pip install -e . ruff mypy
       - run: ruff check src tests scripts packaging
       - run: ruff format --check src tests scripts packaging
@@ -53,4 +55,4 @@ jobs:
           cache: pip
       - run: pip install -e . pytest coverage
       - run: coverage run -m pytest -q
-      - run: coverage report --include="src/bili_dl/*" --fail-under=70
+      - run: coverage report --include="src/bili_dl/*" --fail-under=80
