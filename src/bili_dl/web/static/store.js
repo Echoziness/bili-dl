@@ -25,7 +25,6 @@ export const store = {
   resolvedTarget: "",
   resolvedInput: "",
   parts: new Set(),
-  hasSubtitles: false,
   smartInfo: null,
   digestCache: null,
   listCache: null,

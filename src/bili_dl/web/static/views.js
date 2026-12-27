@@ -73,7 +73,6 @@ export function renderVideoCard() {
   const { video, subtitles, subtitle_warning } = store.resolved;
   const tracks = (subtitles || []).flatMap((s) => s.tracks || []);
   const hasSubtitles = tracks.length > 0;
-  store.hasSubtitles = hasSubtitles;
 
   const subBtn = $("btn-dl-sub");
   subBtn.disabled = !hasSubtitles;

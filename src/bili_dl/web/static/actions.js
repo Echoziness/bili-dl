@@ -31,7 +31,6 @@ export function resetStage() {
     resolvedTarget: "",
     resolvedInput: "",
     parts: new Set(),
-    hasSubtitles: false,
     smartInfo: null,
     digestCache: null,
   });

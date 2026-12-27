@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Extracted media cover caching, FFmpeg container post-processing, and atomic publishing into `media/postprocess.py` with `EntryPublishSpec`, merged duplicated `SKIP` + `acodec` local-video reuse probing into a single pass, forwarded `max_bytes=20MiB` directly to `get_bytes()`, and tightened local test URL detection with `urlsplit()` hostname matching.
   - Decomposed `AuthService._renew_if_due_locked()` into explicit state-machine step methods, bringing production `# noqa: C901` suppressions to zero.
   - Standardized `staging_dir(..., on_warning=...)` and `atomic_publish(..., cancel=...)` propagation across all content publishers (plus 20 MiB streaming cap on `CoverService`), enforced via new AST architecture guards.
+- **Cross-cutting polish & consistency cleanup** (`core/events.py`, `content/`, `targets/resolver.py`, `media/stream.py`, `cli/presenter.py`, `web/static/`):
+  - Aligned `STAGE_LABELS` with all emitted `StageEvent` stages (`subtitles`, `digest_subtitles`, `digest_comments`, `digest_replies`), removed obsolete unused stage keys, and added an AST guard preventing future drift.
+  - Replaced duplicated `add_warning` closures and cancel-aware sleep helpers across domain services with shared `WarningCollector` and `sleep_or_cancel()` in `core/events.py`; replaced manual domain suffix checks in `content/subtitles.py` and `targets/resolver.py` with `core/http.py::host_matches_domain`.
+  - Fixed `cli/presenter.py::exit_code_for_result()` so batch failures map all structured error codes (including `EXIT_CONFIG`) identically to single-target runs.
+  - Replaced the 6-tuple return and private pass-through parameters on `DigestService.build()`, bundled `ListService` page-fetcher arguments into `_PageFetchContext` and `media/stream.py` transfer arguments into `_StreamTarget`, and removed dead render-time `store.hasSubtitles` mutation in the Web UI.
 
 ## [1.5.5] - 2026-12-27
 
