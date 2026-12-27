@@ -1,0 +1,99 @@
+name: Live Bilibili Read-Only Smoke
+
+on:
+  schedule:
+    # Weekly Monday 03:17 UTC (11:17 Asia/Shanghai)
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: uv sync --locked
+      - name: Probe public video metadata (info --json)
+        shell: python
+        run: |
+          import json
+          import os
+          import subprocess
+
+          proc = subprocess.run(
+              ["uv", "run", "bili-dl", "--no-color", "--json", "info", "BV1ra411d7xU"],
+              capture_output=True,
+              text=True,
+              encoding="utf-8",
+              check=False,
+          )
+          if proc.returncode != 0:
+              raise SystemExit(
+                  f"bili-dl info failed (rc={proc.returncode}):\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+              )
+          records = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+          if not records:
+              raise SystemExit("bili-dl --json info produced empty output")
+          video = next((r.get("video", r) for r in reversed(records) if isinstance(r, dict)), {})
+          bvid = video.get("bvid")
+          aid = video.get("aid")
+          title = video.get("title")
+          if bvid != "BV1ra411d7xU" or not isinstance(aid, int) or aid <= 0 or not title:
+              raise SystemExit(f"Unexpected info payload: {records[-1]!r}")
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as fh:
+                  fh.write(f"### Live Smoke (`BV1ra411d7xU`)\n\n")
+                  fh.write(f"- `info --json`: OK (`aid={aid}`, `title={title}`)\n")
+      - name: Probe public AI digest (--format json --comment-depth brief --stdout)
+        shell: python
+        run: |
+          import json
+          import os
+          import subprocess
+
+          proc = subprocess.run(
+              [
+                  "uv",
+                  "run",
+                  "bili-dl",
+                  "--no-color",
+                  "digest",
+                  "BV1ra411d7xU",
+                  "--format",
+                  "json",
+                  "--comment-depth",
+                  "brief",
+                  "--stdout",
+              ],
+              capture_output=True,
+              text=True,
+              encoding="utf-8",
+              check=False,
+          )
+          if proc.returncode != 0:
+              raise SystemExit(
+                  f"bili-dl digest failed (rc={proc.returncode}):\nSTDOUT:\n{proc.stdout[:500]}\nSTDERR:\n{proc.stderr}"
+              )
+          payload = json.loads(proc.stdout)
+          if payload.get("schema_version") != 1:
+              raise SystemExit(f"Unexpected digest schema_version: {payload.get('schema_version')!r}")
+          video = payload.get("video") or {}
+          if video.get("bvid") != "BV1ra411d7xU" or not video.get("title"):
+              raise SystemExit(f"Unexpected digest video section: {video!r}")
+          subtitles = payload.get("subtitles") or {}
+          comments = payload.get("comments") or {}
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as fh:
+                  fh.write(
+                      f"- `digest --stdout`: OK (`subtitles={subtitles.get('status')}`, "
+                      f"`comments={comments.get('status')}`, `fetched={comments.get('fetched')}`)\n"
+                  )
