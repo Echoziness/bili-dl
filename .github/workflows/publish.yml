@@ -68,7 +68,7 @@ jobs:
           actual = os.environ["GITHUB_REF_NAME"]
           if actual != expected:
               raise SystemExit(f"tag {actual!r} does not match package version {expected!r}")
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: python-dist
           path: dist/*
@@ -96,7 +96,7 @@ jobs:
           sha = expected.with_suffix(".zip.sha256")
           if not expected.is_file() or not sha.is_file():
               raise SystemExit(f"Missing expected release assets: {expected}, {sha}")
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-portable
           path: |
