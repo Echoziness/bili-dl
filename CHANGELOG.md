@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.2] - 2026-12-27
+
+### Fixed
+
+- **Windows portable MOTW startup crash & WebView2 fallback** (`packaging/build_windows.py`, `web/desktop.py`): Added official .NET Framework host config `bili-dl.exe.config` (`<loadFromRemoteSources enabled="true" />`) alongside `bili-dl.exe` so portable `.zip` builds downloaded via browser launch cleanly without requiring manual file unblocking; scoped WebView2 startup fallback tightly to `webview.start()` failures (including `pythonnet`/`clr_loader` `RuntimeError`) without masking unrelated errors.
+- **Long-title filename collisions, Windows reserved names & POSIX file permissions** (`core/fs.py`): Rewrote `render_output_path` to reserve UTF-8 byte budget for identity fields (`{bvid}`, `{part}`, `{lan}`, `{root_id}`, extension) while truncating only `{title}`/`{part_title}`/`{owner}`; prefixed Windows reserved device names (`nul.txt` → `_nul.txt`) before the first dot; tightened format specifier width to prevent OOM; restored umask-derived permissions in `atomic_write_text` when `mode=None`.
+- **Media post-processing, cancel timing & multi-part partial status** (`media/`, `content/subtitles.py`): Made `extract_audio_single_pass` require an audio stream (`-map 0:a:0`) and skipped audio extraction cleanly on audio-less MP4s via ISO BMFF `hdlr` inspection; returned `TaskStatus.PARTIAL` in `ALL` mode when FFmpeg is unavailable; checked `CancelToken` before `atomic_publish`; preserved published artifacts as `PARTIAL` when multi-part media or subtitle downloads fail partway; fixed `yt-dlp` fallback default selector to `"bv+ba/b"`.
+- **Comment rate-limit propagation, WBI auto-resign & reply-limit boundary** (`content/`, `core/wbi.py`, `media/playurl.py`): Preserved `RateLimitedError` in `HOT` comment sorting and treated Bilibili `-401` risk responses as rate limits to short-circuit reply loops; routed `playurl.fetch_play_info` and space archive pagination through `WbiSigner.get_signed_json()` (with header passthrough) for `-403` auto-resign; fixed off-by-one false truncation when replies equal the configured limit.
+- **Auth renewal safety, proxy validation & HTTP/stream transfer checks** (`auth/`, `core/`, `media/stream.py`): Guarded `refresh_session()` against unchanged credential fingerprints before retiring the old session; cleared stale `pending_confirm_token` on deterministic server rejections while retaining it across transient network failures and re-reading store after lock timeouts; removed unsupported `socks4` scheme, validated proxy ports, and converted invalid-proxy errors into `ConfigError`; enforced streaming `max_bytes` cutoff in `get_bytes()`, restricted `resolve_redirect()` to trusted hosts/ports and stopped upon reaching `bilibili.com`; verified `expected_total` and exact written length across CDN `Range` failover with guaranteed retry after file reset.
+
 ## [1.5.1] - 2026-12-27
 
 ### Fixed
@@ -1079,7 +1089,8 @@ the system *larger* without making it *simpler*.
 - `--version` is now exposed as `-V` (capital), since `-v` is taken by
   `--video`. Matches yt-dlp / curl / pip convention.
 
-[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.5.1...HEAD
+[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.5.2...HEAD
+[1.5.2]: https://github.com/Echoziness/bili-dl/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/Echoziness/bili-dl/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/Echoziness/bili-dl/compare/v1.4.8...v1.5.0
 [1.4.8]: https://github.com/Echoziness/bili-dl/compare/v1.4.7...v1.4.8
