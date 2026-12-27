@@ -40,8 +40,9 @@ jobs:
               capture_output=True,
               text=True,
               encoding="utf-8",
-              check=True,
+              check=False,
           )
+          assert auth.returncode == 3, f"Expected EXIT_AUTH (3) when logged out, got {auth.returncode}: {auth.stdout!r}"
           lines = [json.loads(line) for line in auth.stdout.splitlines() if line.strip()]
           assert lines and lines[-1].get("logged_in") is False, f"Unexpected auth status: {lines!r}"
       - name: Probe live Bilibili public read-only protocols (BV1ra411d7xU)
