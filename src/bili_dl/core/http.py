@@ -11,14 +11,22 @@ import http.cookiejar
 import json
 import ssl
 import urllib.parse
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from types import TracebackType
 from typing import Any, Optional
 
 import httpx
 
-from .errors import ErrorCode, HttpStatusError, NetworkError, RateLimitedError, SessionExpiredError
+from .errors import (
+    ConfigError,
+    ErrorCode,
+    HttpStatusError,
+    InvalidReferenceError,
+    NetworkError,
+    RateLimitedError,
+    SessionExpiredError,
+)
 
 REFERER = "https://www.bilibili.com"
 USER_AGENT = (
@@ -28,6 +36,22 @@ USER_AGENT = (
 DEFAULT_TIMEOUT = 15.0
 AUTH_TIMEOUT = 5.0
 _MAX_REDIRECT_HOPS = 5
+DEFAULT_REDIRECT_DOMAINS: tuple[str, ...] = ("bilibili.com", "b23.tv", "bili2233.cn")
+DEFAULT_REDIRECT_STOP_DOMAINS: tuple[str, ...] = ("bilibili.com",)
+
+
+def host_matches_domain(host: str, domain: str) -> bool:
+    """Strictly match *host* against *domain* or any of its subdomains."""
+    normalized = host.strip().lstrip(".").rstrip(".").lower()
+    target = domain.strip().lstrip(".").rstrip(".").lower()
+    if not normalized or not target:
+        return False
+    return normalized == target or normalized.endswith(f".{target}")
+
+
+def is_bili_domain(domain: str) -> bool:
+    """Strictly match ``bilibili.com`` or any subdomain such as ``.bilibili.com``."""
+    return host_matches_domain(domain, "bilibili.com")
 
 
 def default_ssl_context() -> ssl.SSLContext:
@@ -72,7 +96,12 @@ class BiliHttpClient:
             kwargs["verify"] = default_ssl_context()
             if self.proxy:
                 kwargs["proxy"] = self.proxy
-        return httpx.Client(**kwargs)
+        try:
+            return httpx.Client(**kwargs)
+        except (ValueError, httpx.InvalidURL) as exc:
+            raise ConfigError(
+                ErrorCode.CONFIG_INVALID, "代理地址无效，无法初始化 HTTP 客户端"
+            ) from exc
 
     @property
     def cookies(self) -> httpx.Cookies:
@@ -106,34 +135,7 @@ class BiliHttpClient:
     ) -> None:
         self.close()
 
-    def _send(
-        self,
-        method: str,
-        url: str,
-        *,
-        params: Optional[Mapping[str, Any]] = None,
-        data: Optional[Mapping[str, Any]] = None,
-        headers: Optional[Mapping[str, str]] = None,
-        timeout: Optional[float] = None,
-    ) -> httpx.Response:
-        try:
-            response = self._client.request(
-                method,
-                url,
-                params=params,
-                data=data,
-                headers=headers,
-                timeout=self.timeout if timeout is None else timeout,
-            )
-        except httpx.TimeoutException as exc:
-            raise NetworkError(ErrorCode.NETWORK_ERROR, "网络请求超时") from exc
-        except httpx.ProxyError as exc:
-            raise NetworkError(ErrorCode.NETWORK_ERROR, "代理连接失败，请检查代理配置") from exc
-        except httpx.DecodingError as exc:
-            raise NetworkError(ErrorCode.BAD_RESPONSE, "B 站响应解压失败") from exc
-        except httpx.HTTPError as exc:
-            raise NetworkError(ErrorCode.NETWORK_ERROR, "网络连接失败") from exc
-
+    def _check_status(self, response: httpx.Response) -> None:
         status = response.status_code
         if status in {412, 429}:
             raise RateLimitedError(
@@ -148,6 +150,45 @@ class BiliHttpClient:
                 f"接口返回了未预期的重定向（HTTP {status}）",
                 status=status,
             )
+
+    @contextmanager
+    def _map_httpx_errors(
+        self,
+        *,
+        timeout_msg: str = "网络请求超时",
+        generic_msg: str = "网络连接失败",
+    ) -> Iterator[None]:
+        try:
+            yield
+        except httpx.TimeoutException as exc:
+            raise NetworkError(ErrorCode.NETWORK_ERROR, timeout_msg) from exc
+        except httpx.ProxyError as exc:
+            raise NetworkError(ErrorCode.NETWORK_ERROR, "代理连接失败，请检查代理配置") from exc
+        except httpx.DecodingError as exc:
+            raise NetworkError(ErrorCode.BAD_RESPONSE, "B 站响应解压失败") from exc
+        except httpx.HTTPError as exc:
+            raise NetworkError(ErrorCode.NETWORK_ERROR, generic_msg) from exc
+
+    def _send(
+        self,
+        method: str,
+        url: str,
+        *,
+        params: Optional[Mapping[str, Any]] = None,
+        data: Optional[Mapping[str, Any]] = None,
+        headers: Optional[Mapping[str, str]] = None,
+        timeout: Optional[float] = None,
+    ) -> httpx.Response:
+        with self._map_httpx_errors():
+            response = self._client.request(
+                method,
+                url,
+                params=params,
+                data=data,
+                headers=headers,
+                timeout=self.timeout if timeout is None else timeout,
+            )
+        self._check_status(response)
         return response
 
     def _decode_text(self, response: httpx.Response) -> str:
@@ -208,11 +249,24 @@ class BiliHttpClient:
         max_bytes: int = 32 * 1024 * 1024,
     ) -> tuple[bytes, str]:
         """Download binary content safely up to *max_bytes* and return ``(payload, content_type)``."""
-        response = self._send("GET", url, headers=headers, timeout=timeout)
-        content = response.content
-        if len(content) > max_bytes:
-            raise NetworkError(ErrorCode.BAD_RESPONSE, "下载资源体积超过安全上限")
-        return content, response.headers.get("content-type", "")
+        effective_timeout = self.timeout if timeout is None else timeout
+        buf = bytearray()
+        with (
+            self._map_httpx_errors(),
+            self._client.stream("GET", url, headers=headers, timeout=effective_timeout) as response,
+        ):
+            self._check_status(response)
+            raw_len = response.headers.get("content-length", "")
+            if raw_len.isdigit() and int(raw_len) > max_bytes:
+                raise NetworkError(ErrorCode.BAD_RESPONSE, "下载资源体积超过安全上限")
+            content_type = response.headers.get("content-type", "")
+            for chunk in response.iter_bytes():
+                if not chunk:
+                    continue
+                if len(buf) + len(chunk) > max_bytes:
+                    raise NetworkError(ErrorCode.BAD_RESPONSE, "下载资源体积超过安全上限")
+                buf.extend(chunk)
+        return bytes(buf), content_type
 
     @contextmanager
     def stream_get(
@@ -239,12 +293,17 @@ class BiliHttpClient:
         *,
         timeout: Optional[float] = None,
         max_hops: int = _MAX_REDIRECT_HOPS,
+        allowed_domains: Sequence[str] = DEFAULT_REDIRECT_DOMAINS,
+        stop_domains: Sequence[str] = DEFAULT_REDIRECT_STOP_DOMAINS,
     ) -> str:
         """Resolve a share-link redirect chain without reading large response bodies."""
         current = url
         effective_timeout = self.timeout if timeout is None else timeout
         for _ in range(max_hops):
-            try:
+            with self._map_httpx_errors(
+                timeout_msg="短链接解析超时",
+                generic_msg="短链接网络连接失败",
+            ):
                 with self._client.stream("HEAD", current, timeout=effective_timeout) as response:
                     status = response.status_code
                     location = response.headers.get("location")
@@ -252,18 +311,27 @@ class BiliHttpClient:
                     with self._client.stream("GET", current, timeout=effective_timeout) as response:
                         status = response.status_code
                         location = response.headers.get("location")
-            except httpx.TimeoutException as exc:
-                raise NetworkError(ErrorCode.NETWORK_ERROR, "短链接解析超时") from exc
-            except httpx.ProxyError as exc:
-                raise NetworkError(ErrorCode.NETWORK_ERROR, "代理连接失败，请检查代理配置") from exc
-            except httpx.HTTPError as exc:
-                raise NetworkError(ErrorCode.NETWORK_ERROR, "短链接网络连接失败") from exc
 
-            if 300 <= status < 400 and location:
+            if 300 <= status < 400 and isinstance(location, str) and location:
                 next_url = urllib.parse.urljoin(current, location.strip())
-                parsed = urllib.parse.urlsplit(next_url)
-                if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-                    raise NetworkError(ErrorCode.BAD_RESPONSE, "短链接重定向目标格式异常")
+                try:
+                    parsed = urllib.parse.urlsplit(next_url)
+                    port = parsed.port
+                except ValueError as exc:
+                    raise NetworkError(ErrorCode.BAD_RESPONSE, "短链接重定向目标格式异常") from exc
+                host = parsed.hostname or ""
+                if (
+                    parsed.scheme not in {"http", "https"}
+                    or not host
+                    or port not in {None, 80, 443}
+                    or (
+                        allowed_domains
+                        and not any(host_matches_domain(host, d) for d in allowed_domains)
+                    )
+                ):
+                    raise InvalidReferenceError("短链接重定向目标不受信任")
+                if any(host_matches_domain(host, d) for d in stop_domains):
+                    return next_url
                 current = next_url
                 continue
             if status in {412, 429}:

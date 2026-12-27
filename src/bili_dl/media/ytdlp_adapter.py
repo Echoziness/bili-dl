@@ -32,7 +32,7 @@ from ..core.models import (
 )
 from .cdn import sanitize_diagnostic
 
-FMT_AV_DEFAULT = "b/bv+ba/b"
+FMT_AV_DEFAULT = "bv+ba/b"
 FMT_AUDIO_DEFAULT = "ba[ext=m4a]/ba"
 
 DEFAULT_BUFFERSIZE = 65536

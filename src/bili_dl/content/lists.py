@@ -343,28 +343,25 @@ def _fetch_watchlater_page(
 
 
 def _fetch_space_page(
-    http: BiliHttpClient, wbi: WbiSigner, ref: ParsedListReference, pn: int, ps: int
+    _http: BiliHttpClient, wbi: WbiSigner, ref: ParsedListReference, pn: int, ps: int
 ) -> _Page:
     assert ref.mid is not None
-    signed = wbi.sign(
-        {
-            "mid": ref.mid,
-            "pn": pn,
-            "ps": ps,
-            "tid": 0,
-            "keyword": "",
-            "order": "pubdate",
-            "order_avoided": "true",
-            "platform": "web",
-            "web_location": "333.1387",
-            "special_type": "",
-            "index": 0,
-        }
-    )
     data = unwrap_api_data(
-        http.get_json(
+        wbi.get_signed_json(
             SPACE_ARCHIVES_API,
-            params=signed,
+            {
+                "mid": ref.mid,
+                "pn": pn,
+                "ps": ps,
+                "tid": 0,
+                "keyword": "",
+                "order": "pubdate",
+                "order_avoided": "true",
+                "platform": "web",
+                "web_location": "333.1387",
+                "special_type": "",
+                "index": 0,
+            },
             headers={
                 "Referer": f"https://space.bilibili.com/{ref.mid}/video",
                 "Origin": "https://space.bilibili.com",

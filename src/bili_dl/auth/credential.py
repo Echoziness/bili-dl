@@ -16,12 +16,7 @@ from typing import Any, Optional
 import httpx
 
 from ..core.errors import AuthError, ErrorCode
-
-
-def is_bili_domain(domain: str) -> bool:
-    """Strictly match ``bilibili.com`` or any subdomain such as ``.bilibili.com``."""
-    normalized = domain.strip().lstrip(".").lower()
-    return normalized == "bilibili.com" or normalized.endswith(".bilibili.com")
+from ..core.http import is_bili_domain as is_bili_domain
 
 
 @dataclass(frozen=True)

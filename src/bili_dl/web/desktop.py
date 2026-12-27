@@ -224,10 +224,10 @@ def _fallback_to_browser(
     proxy: Optional[str],
     preferred_port: Optional[int],
 ) -> int:
-    """Offer opening the local Web UI in the default browser if WebView2 Runtime is missing."""
+    """Offer opening the local Web UI in the default browser if WebView2 cannot start."""
     choice = _message_box(
         _WINDOW_TITLE,
-        "当前系统缺少 Microsoft Edge WebView2 运行组件，无法打开独立桌面窗口。\n\n"
+        "当前系统无法初始化桌面窗口（可能缺少 Microsoft Edge WebView2 运行组件或受系统策略限制）。\n\n"
         "是否立即改用系统默认浏览器打开 bili-dl？（功能完全一致）",
         flags=_MB_YESNO | _MB_ICONWARNING,
     )
@@ -259,12 +259,16 @@ def _fallback_to_browser(
     return 0
 
 
+class _WebViewStartError(RuntimeError):
+    """Raised exclusively when ``webview.start()`` fails to initialize the native GUI."""
+
+
 def _webview_exception_types(webview_mod: Any) -> tuple[type[BaseException], ...]:
     errors_mod = getattr(webview_mod, "errors", None)
     exc_cls = getattr(errors_mod, "WebViewException", None)
     if isinstance(exc_cls, type) and issubclass(exc_cls, BaseException):
-        return (exc_cls,)
-    return ()
+        return (exc_cls, RuntimeError)
+    return (RuntimeError,)
 
 
 def _import_webview() -> Any:
@@ -306,12 +310,16 @@ def _run_webview_loop(
     window.events.closed += prepared.request_shutdown
     window.events.shown += lambda: _apply_win_dark_titlebar(is_dark)
 
+    start_errors = _webview_exception_types(webview_mod)
     try:
-        webview_mod.start(
-            gui="edgechromium" if sys.platform == "win32" else None,
-            private_mode=False,
-            storage_path=str(storage_dir),
-        )
+        try:
+            webview_mod.start(
+                gui="edgechromium" if sys.platform == "win32" else None,
+                private_mode=False,
+                storage_path=str(storage_dir),
+            )
+        except start_errors as exc:
+            raise _WebViewStartError(str(exc)) from exc
     finally:
         prepared.request_shutdown()
         server_thread.join(timeout=5.0)
@@ -348,12 +356,10 @@ def run_desktop(
     with contextlib.suppress(OSError):
         storage_dir.mkdir(parents=True, exist_ok=True)
 
-    wv_errors = _webview_exception_types(webview_mod)
     try:
         _run_webview_loop(webview_mod, prepared, bridge, storage_dir)
-    except ConfigError:
-        raise
-    except wv_errors:
+    except _WebViewStartError:
+        _write_crash_log(traceback.format_exc())
         return _fallback_to_browser(
             config=config,
             config_path=config_path,

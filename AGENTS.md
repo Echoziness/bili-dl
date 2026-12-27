@@ -6,17 +6,17 @@
 
 - Python 3.11+、`src/` 布局、hatchling 构建；依赖及工具配置以 `pyproject.toml` 为准，开发环境由 `uv.lock` 复现。
 - **Core / SDK 优先**：`bili_dl.BiliClient`（`client.py`）是统一业务门面，编排 `core/`、`auth/`、`targets/`、`media/`、`content/`。
-- **独立平级前端**：`cli/`（Click + Rich / `--json`）、`tui/`（Textual 全屏响应式工作台）与 `web/`（Starlette + Uvicorn 极薄本地 Web 界面，零前端构建链）均为只消费公开 SDK 接口的薄前端，彼此不耦合；`tui/` 与 `web/` 在 CLI 入口惰性导入，CLI 快捷命令与 SDK 不加载二者。
-- `tests/test_architecture_guard.py` 通过 AST 静态强制守卫：Core/领域层严禁导入 UI/CLI/Web 依赖（`click`/`rich`/`textual`/`prompt_toolkit`/`questionary`/`qrcode`/`starlette`/`uvicorn`/`bili_dl.cli`/`bili_dl.tui`/`bili_dl.web`），`yt_dlp` 与 `imageio_ffmpeg` 仅允许在 `media/` 中惰性导入；前端仅能经 `BiliClient` 门面消费业务服务。
+- **独立平级前端**：`cli/`（Click + Rich / `--json`）、`tui/`（Textual 全屏响应式工作台）与 `web/`（Starlette + Uvicorn 极薄本地 Web 界面，零前端构建链，含可选 Windows WebView2 桌面壳 `web/desktop.py`）均为只消费公开 SDK 接口的薄前端，彼此不耦合；`tui/` 与 `web/` 在 CLI 入口惰性导入，CLI 快捷命令与 SDK 不加载二者。
+- `tests/test_architecture_guard.py` 通过 AST 静态强制守卫：Core/领域层严禁导入 UI/CLI/Web 依赖（`click`/`rich`/`textual`/`prompt_toolkit`/`questionary`/`qrcode`/`starlette`/`uvicorn`/`webview`/`bili_dl.cli`/`bili_dl.tui`/`bili_dl.web`），`yt_dlp` 与 `imageio_ffmpeg` 仅允许在 `media/` 中惰性导入；前端仅能经 `BiliClient` 门面消费业务服务。
 
 ## 工程红线与门禁
 
 - **先对齐再动手**：新增子系统、跨层改动或较大重构前，先明确边界、复用点与取舍并对齐方案，不急着堆代码。
-- **Core 唯一事实源**：跨前端（CLI/TUI/Web/未来桌面端）共享的输入校验、短链判定、状态归约、序列化、默认上限与请求派发一律下沉 Core SDK，禁止前端各自复制判断或私定业务上限。
-- **顺应框架原生机制**：Starlette 使用原生 `exception_handlers` 与纯 ASGI 中间件（禁止 `BaseHTTPMiddleware`）；Textual 配色走 `Theme.variables`，样式做精确覆写（禁止 `*` 通配符覆写 `scrollbar-size`，且 Textual 的单边 `margin-*` 会重置四边，组合类必须用原子 `margin`）。不以补丁叠补丁的方式掩盖根因。
-- **扁平、清晰、可审计**：拒绝巨型嵌套闭包工厂、用自然语言/中文错误文案做分支判断、以及运行时 `assert` 替代类型安全构造；错误与限流状态一律用结构化字段/错误码表达。
-- **克制膨胀与即刻清理**：不造平行轮子，改动落地时同步删除被替代的旧代码与冗余辅助函数。
-- **自动化门禁强制生效**：`pyproject.toml` 启用 Ruff `C901`（`max-complexity = 18`），`tests/test_architecture_guard.py` 强制校验分层依赖、前端禁直连底层 `*Service`、单函数嵌套定义上限（`<= 4`）、前端禁写 `"b23.tv"` 字符串比较、`web/` 禁 `BaseHTTPMiddleware`、`tui/styles.tcss` 禁 `*` 覆写 `scrollbar-size` 及 `media/` 禁 Hook `yt_dlp` 内部提取器。
+- **Core 唯一事实源**：跨前端（CLI/TUI/Web/桌面壳）共享的输入校验、短链判定、状态归约、序列化、默认上限与请求派发一律下沉 Core SDK，禁止前端各自复制判断或私定业务上限；跨领域横切原语（如 `core/http.py::unwrap_api_data`/`host_matches_domain`/`is_bili_domain`、`core/wbi.py::WbiSigner.get_signed_json`、`core/fs.py::atomic_publish(cancel=...)`）一律直接复用，禁止在领域层或前端复制平行 helper。
+- **顺应框架原生机制**：Starlette 使用原生 `exception_handlers` 与纯 ASGI 中间件（禁止 `BaseHTTPMiddleware`）；Textual 配色走 `Theme.variables`，样式做精确覆写（禁止 `*` 通配符覆写 `scrollbar-size`，且 Textual 的单边 `margin-*` 会重置四边，组合类必须用原子 `margin`）；Windows 便携包与 WebView2/.NET 依赖走微软官方原生配置（`bili-dl.exe.config`），不以未文档化环境变量或外围补丁掩盖根因。
+- **扁平、清晰、可审计**：拒绝巨型嵌套闭包工厂、用自然语言/异常文案做分支判断、以及运行时 `assert` 替代类型安全构造；错误与限流状态一律用结构化字段/错误码表达。
+- **克制膨胀、即刻清理与提交前自审**：不造平行轮子，改动落地时同步删除被替代的旧代码、僵尸参数与冗余辅助函数；每批改动跑绿测试后须自查 `git diff`，清理补丁式标志位与重复代码，让后续迭代更轻松而非更沉重。
+- **自动化门禁强制生效**：`pyproject.toml` 启用 Ruff `C901`（`max-complexity = 18`），`tests/test_architecture_guard.py` 强制校验分层依赖、前端禁直连底层 `*Service`、单函数嵌套定义上限（`<= 4`）、前端禁写 `"b23.tv"` 字符串比较、`web/` 禁 `BaseHTTPMiddleware`、`tui/styles.tcss` 禁 `*` 覆写 `scrollbar-size`、`media/` 禁 Hook `yt_dlp` 内部提取器、`src/` 禁异常文本 `in str(exc)` 分支、以及 WBI 接口统一走 `get_signed_json()`。
 
 ## 架构与关键行为
 
@@ -31,7 +31,7 @@
 
 - 普通 UGC 音视频下载走原生直线主链路：`media/playurl.py`（WBI 签名 `/x/player/wbi/playurl` + 画质/编码选流 + `media/cdn.py::rank_stream_urls()` 商业 UPOS → 非 PCDN → PCDN 排序）→ `media/stream.py`（无 Cookie `http.public()` 流式下载、单流级节点故障转移与 `Range` 断点续传）→ `media/ffmpeg.py::mux_dash_streams()` 单遍无损封装（视+音+封面+元数据一次落盘，FLAC 源头 `-use_editlist 0`；`mode=ALL` 直接复用 staging 原始音频流封装 `.m4a`）。`media/ytdlp_adapter.py` 严禁 Hook `yt-dlp` 内部提取器，仅作为番剧、`--format` 自定义选择器、本地测试直链及非标准 DASH 流告警回退的纯公开 API 兼容层（登录凭证纯内存桥接 `ydl.cookiejar`，磁盘不写 Netscape 文件）。
 - 所有写入（媒体、字幕、评论）先落同卷隔离 `staging_dir`，全部校验完成后经 `atomic_publish` 原子替换；默认冲突策略为 `skip`（支持 `overwrite`/`rename`），后处理失败返回 `TaskStatus.PARTIAL` 而非 `SUCCEEDED`。
-- FFmpeg 由 `media/ffmpeg.py::find_ffmpeg()` 惰性解析：`IMAGEIO_FFMPEG_EXE`（须通过 `-version` 校验）优先，其次 imageio-ffmpeg 包内/Conda/PATH，并在无内置二进制平台（如 Termux / Alpine）自动回退 `shutil.which("ffmpeg")`；同一路径同时传给 `yt-dlp` 的 `ffmpeg_location` 和项目音频处理。捕获 FFmpeg 诊断固定 UTF-8 + `errors="replace"`。
+- FFmpeg 由 `media/ffmpeg.py::find_ffmpeg()` 惰性解析：`IMAGEIO_FFMPEG_EXE`（须通过 `-version` 校验）优先，其次冻结便携包 `_internal/bin/ffmpeg.exe`、imageio-ffmpeg 包内/Conda/PATH，并在无内置二进制平台（如 Termux / Alpine）自动回退 `shutil.which("ffmpeg")`；同一路径同时传给 `yt-dlp` 的 `ffmpeg_location` 和项目音频处理。捕获 FFmpeg 诊断固定 UTF-8 + `errors="replace"`，Windows 统一传 `CREATE_NO_WINDOW`、`stdin=DEVNULL` 与 `-nostdin`。
 - 音频提取（`extract_audio_single_pass`）与音频修复（`repair_audio_container`）均显式 `-f mp4 -movflags +faststart`，避免 `.m4a` 选中不支持 FLAC/E-AC-3 的 iPod 封装器；`media/isobmff.py` 通过有边界 ISO BMFF box 解析仅对 `fLaC` 设 `-use_editlist 0`，保留 AAC 编码延迟处理。
 - 含 FLAC 的合并视频经 `repair_flac_video_container()` 以 `-ignore_editlist 1` + `-movflags +faststart+negative_cts_offsets` 恢复被编辑列表隐藏的尾包，保留视频呈现时间线；失败保留视频，不提取不完整音轨。下载 MP4/M4A 时默认经无 Cookie `http.public()` 惰性缓存封面并以 `attached_pic` 与容器元数据一并写入（WebP 自动转单帧 JPEG；失败软降级告警，随 `--no-metadata` 统一关闭）。
 - 字幕经 `WbiSigner` 签名请求 `/x/player/wbi/v2`，支持默认首轨、按语言偏好选轨或全轨导出；CDN 与短链请求使用 cookie-less `http.public()`。SRT 固定 UTF-8 BOM + CRLF，测试验证原始字节。
@@ -43,7 +43,7 @@
 
 - 用户侧以扫码登录 + 每日自动续期为唯一主路径；SDK 侧采用 `Credential` + `SessionStore` Protocol（默认 `FileSessionStore` 存于与 `config.toml` 分离的本机状态目录 `default_session_dir()`，落盘单一原子 `session.json`（schema v2：Windows 当前用户原生 DPAPI 加密封装，POSIX 目录 `0o700` + 文件/锁 `0o600`）+ `.session.lock` 跨进程锁；支持 `MemorySessionStore` 内存注入）。退出登录（`logout`）先尽力调用 B 站 `passport.bilibili.com/login/exit/v2` 吊销远端会话再清除本地文件（断网或文件损坏均不阻塞清除）。
 - `is_bili_domain()` 严格匹配 `bilibili.com` 及其子域；`Credential.__repr__` 与异常消息永不暴露凭证、续期 token、签名 URL 或响应正文。
-- 全部 B 站认证、内容 API、CDN 与 `yt-dlp` 均始终强制启用系统 TLS 校验（全栈无 `--insecure` / `nocheckcertificate` 绕过开关）；HTTP 请求统一经 `core/http.py::BiliHttpClient`（基于 `httpx[socks]` + `ssl.create_default_context()`），支持 HTTP/HTTPS/SOCKS4/5，`proxy=""` 显式设 `trust_env=False` 直连且传给 `yt-dlp`。
+- 全部 B 站认证、内容 API、CDN 与 `yt-dlp` 均始终强制启用系统 TLS 校验（全栈无 `--insecure` / `nocheckcertificate` 绕过开关）；HTTP 请求统一经 `core/http.py::BiliHttpClient`（基于 `httpx[socks]` + `ssl.create_default_context()`），支持 HTTP/HTTPS/SOCKS5/5h，`proxy=""` 显式设 `trust_env=False` 直连且传给 `yt-dlp`。
 - 续期事务沿用四步原子状态机（先补完 `pending_confirm_token` → UTC 日限频检查 → `correspond` RSA-OAEP + `refresh` → `nav` 强校验 → 落盘新会话+待确认旧凭证 → `confirm` → 清除待确认）；锁竞争或网络失败降级告警，不阻断已有有效会话。`auth status` 严格只读。
 - 配置采用带版本号（`version = 1`）的分组 `config.toml` 与 `platformdirs` 跨平台路径，统一展开 `~` 与环境变量；加载严格校验类型并捕获 `TOMLDecodeError`/`OSError`，导出默认不覆盖已有文件且剥离代理认证信息。
 
@@ -53,8 +53,8 @@
 
 ```bash
 uv sync
-uv run ruff check src tests scripts
-uv run ruff format --check src tests scripts
+uv run ruff check src tests scripts packaging
+uv run ruff format --check src tests scripts packaging
 uv run mypy src/bili_dl
 uv run pytest
 ```

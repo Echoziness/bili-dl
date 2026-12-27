@@ -132,7 +132,7 @@ def test_parse_list_reference_rejections_and_short_link() -> None:
     cookies.set("SESSDATA", "secret", domain=".bilibili.com")
     with BiliHttpClient(cookies=cookies, transport=httpx.MockTransport(handler)) as http:
         ref = resolve_list_reference(http, "快看 https://b23.tv/abcXYZ！")
-    assert ref.kind == ListKind.FAVORITE and ref.list_id == 888 and seen_cookies == ["", ""]
+    assert ref.kind == ListKind.FAVORITE and ref.list_id == 888 and seen_cookies == [""]
 
 
 def test_render_batch_manifest_round_trip_and_sanitization(tmp_path: Path) -> None:

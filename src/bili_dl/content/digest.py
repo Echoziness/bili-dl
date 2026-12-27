@@ -511,10 +511,10 @@ class DigestService:
                 added_rep += 1
             if replies_truncated or rpage.end:
                 break
+            if rpage.reported_count is not None and len(replies_out) >= rpage.reported_count:
+                break
             if len(replies_out) >= reply_limit:
                 replies_truncated = True
-                break
-            if rpage.reported_count is not None and len(replies_out) >= rpage.reported_count:
                 break
             if added_rep == 0:
                 break

@@ -204,7 +204,7 @@ def test_fetch_play_info_signs_with_wbi_and_unwraps_data() -> None:
 
     with BiliHttpClient(transport=httpx.MockTransport(handler)) as http:
         wbi = WbiSigner(http)
-        data = playurl.fetch_play_info(http, wbi, bvid="BV1ra411d7xU", cid=12345)
+        data = playurl.fetch_play_info(wbi, bvid="BV1ra411d7xU", cid=12345)
 
     assert "dash" in data
     assert seen_params["bvid"] == "BV1ra411d7xU"
@@ -334,3 +334,78 @@ def test_download_stream_honors_cancel_and_redacts_errors(tmp_path: Path) -> Non
         )
     assert "SUPERSECRET" not in exc_info.value.message
     assert "502" in exc_info.value.message
+
+
+def test_fetch_play_info_retries_once_on_wbi_403() -> None:
+    nav_calls = 0
+    play_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal nav_calls, play_calls
+        if request.url.path == "/x/web-interface/nav":
+            nav_calls += 1
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "wbi_img": {
+                            "img_url": "https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png",
+                            "sub_url": "https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png",
+                        }
+                    },
+                },
+            )
+        if request.url.path == "/x/player/wbi/playurl":
+            play_calls += 1
+            if play_calls == 1:
+                return httpx.Response(200, json={"code": -403, "message": "stale"})
+            return httpx.Response(200, json={"code": 0, "data": _sample_play_info()})
+        return httpx.Response(404)
+
+    with BiliHttpClient(transport=httpx.MockTransport(handler)) as http:
+        data = playurl.fetch_play_info(WbiSigner(http), bvid="BV1ra411d7xU", cid=12345)
+    assert "dash" in data
+    assert nav_calls == 2 and play_calls == 2
+
+
+def test_download_stream_resets_when_failover_cdn_reports_mismatched_total(tmp_path: Path) -> None:
+    full_payload = b"ABCDEFGH" * 256  # 2048 bytes
+    seen: list[tuple[str, str | None]] = []
+
+    class DropAfterHalf(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b"X" * 512
+            raise httpx.ReadError("drop")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        rng = request.headers.get("range")
+        seen.append((request.url.host or "", rng))
+        if request.url.host == "cdn1.bilivideo.com":
+            return httpx.Response(
+                200,
+                headers={"Content-Length": "1024"},
+                stream=DropAfterHalf(),
+            )
+        if rng is not None:
+            # Backup CDN has a different total length (2048 vs 1024): must trigger reset & retry.
+            return httpx.Response(
+                206,
+                headers={"Content-Range": f"bytes 512-{len(full_payload) - 1}/{len(full_payload)}"},
+                content=full_payload[512:],
+            )
+        return httpx.Response(
+            200, headers={"Content-Length": str(len(full_payload))}, content=full_payload
+        )
+
+    dest = tmp_path / "mismatch.m4s"
+    with BiliHttpClient(transport=httpx.MockTransport(handler)) as http:
+        res = stream.download_stream(
+            http,
+            ["https://cdn1.bilivideo.com/v.m4s", "https://cdn2.bilivideo.com/v.m4s"],
+            dest,
+        )
+
+    assert res.bytes_written == len(full_payload)
+    assert dest.read_bytes() == full_payload
+    assert ("cdn2.bilivideo.com", None) in seen

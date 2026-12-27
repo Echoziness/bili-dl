@@ -228,3 +228,75 @@ def test_subtitle_service_includes_part_suffix_for_multi_part_video(tmp_path: Pa
         )
     assert res.status == TaskStatus.SUCCEEDED
     assert res.artifacts[0].path.name == f"多P演示 [{BV}] p2.ai-zh.srt"
+
+
+def test_subtitle_service_multipart_failure_preserves_published_artifacts_as_partial(
+    tmp_path: Path,
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/x/web-interface/nav":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "wbi_img": {
+                            "img_url": f"https://i0.hdslb.com/bfs/wbi/{IMG_KEY}.png",
+                            "sub_url": f"https://i0.hdslb.com/bfs/wbi/{SUB_KEY}.png",
+                        }
+                    },
+                },
+            )
+        if request.url.path == "/x/web-interface/view":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "aid": 12345,
+                        "bvid": BV,
+                        "title": "多P字幕部分失败",
+                        "owner": {"name": "作者"},
+                        "pages": [
+                            {"page": 1, "cid": 111, "part": "上"},
+                            {"page": 2, "cid": 222, "part": "下"},
+                        ],
+                    },
+                },
+            )
+        if request.url.path == "/x/player/wbi/v2":
+            cid = request.url.params.get("cid")
+            if cid == "222":
+                return httpx.Response(
+                    200, json={"code": 0, "data": {"subtitle": {"subtitles": []}}}
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "subtitle": {
+                            "subtitles": [
+                                {
+                                    "lan": "ai-zh",
+                                    "lan_doc": "中文",
+                                    "subtitle_url": "https://aisubtitle.hdslb.com/zh.json",
+                                }
+                            ]
+                        }
+                    },
+                },
+            )
+        if request.url.host == "aisubtitle.hdslb.com":
+            return httpx.Response(200, json={"body": [{"from": 0.0, "to": 1.0, "content": "hi"}]})
+        return httpx.Response(404)
+
+    svc = SubtitleService(AppConfig())
+    with BiliHttpClient(transport=httpx.MockTransport(handler)) as http:
+        res = svc.download(
+            http, WbiSigner(http), BV, SubtitleRequest(output_dir=tmp_path, parts="1,2")
+        )
+    assert res.status == TaskStatus.PARTIAL
+    assert len(res.artifacts) == 1
+    assert res.artifacts[0].path.exists()
+    assert res.error is not None

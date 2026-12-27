@@ -35,6 +35,13 @@ class StreamDownloadResult:
     used_fallback_cdn: bool
 
 
+@dataclass
+class _TransferState:
+    """Shared transfer expectations across Range retries and CDN failover hops."""
+
+    expected_total: Optional[int] = None
+
+
 class _RetryableStreamError(Exception):
     """Transient HTTP/network failure eligible for Range resume or CDN failover."""
 
@@ -84,6 +91,7 @@ def _stream_attempt(
     referer: str,
     timeout: float,
     offset: int,
+    state: _TransferState,
     label: str,
     task_id: str,
     on_event: Optional[EventSink],
@@ -97,6 +105,19 @@ def _stream_attempt(
     try:
         with public_http.stream_get(url, headers=headers, timeout=timeout) as response:
             total, append_mode = _parse_total_bytes(response.status_code, response.headers, offset)
+            if (
+                append_mode
+                and state.expected_total is not None
+                and total is not None
+                and total != state.expected_total
+            ):
+                raise _RetryableStreamError(
+                    "跨节点续传返回的资源总长度不一致，重置重试",
+                    reset_file=True,
+                )
+            if not append_mode or (state.expected_total is None and total is not None):
+                state.expected_total = total
+            effective_total = state.expected_total
             written = offset if append_mode else 0
             open_mode = "ab" if append_mode else "wb"
             started_at = time.monotonic()
@@ -119,8 +140,8 @@ def _stream_attempt(
                         elapsed = max(now - started_at, 1e-3)
                         speed = session_bytes / elapsed
                         eta = (
-                            max(0.0, (total - written) / speed)
-                            if total is not None and speed > 0
+                            max(0.0, (effective_total - written) / speed)
+                            if effective_total is not None and speed > 0
                             else None
                         )
                         emit_event(
@@ -129,7 +150,7 @@ def _stream_attempt(
                                 task_id=task_id,
                                 label=label,
                                 completed=written,
-                                total=total,
+                                total=effective_total,
                                 unit="bytes",
                                 speed=speed,
                                 eta_seconds=eta,
@@ -141,9 +162,64 @@ def _stream_attempt(
 
     if written <= 0:
         raise _RetryableStreamError("CDN 返回空响应体")
-    if total is not None and written < total:
-        raise _RetryableStreamError(f"流下载不完整（已写入 {written}/{total} 字节）")
-    return written, total
+    if effective_total is not None and written != effective_total:
+        raise _RetryableStreamError(
+            f"流下载长度异常（已写入 {written}/{effective_total} 字节）",
+            reset_file=(written > effective_total),
+        )
+    return written, effective_total
+
+
+def _reset_partial_file(dest: Path, state: _TransferState) -> None:
+    dest.unlink(missing_ok=True)
+    state.expected_total = None
+
+
+def _try_url(
+    public_http: BiliHttpClient,
+    url: str,
+    dest: Path,
+    *,
+    state: _TransferState,
+    referer: str,
+    timeout: float,
+    label: str,
+    task_id: str,
+    on_event: Optional[EventSink],
+    cancel: Optional[CancelToken],
+) -> tuple[Optional[tuple[int, Optional[int]]], str]:
+    """Attempt downloading *url* with optional Range resume and clean reset fallback."""
+    last_error = "未知下载错误"
+    # If resuming a partial file from an earlier hop fails with reset_file, grant a clean
+    # start from byte 0 rather than letting the stale partial file exhaust regular retries.
+    had_partial_on_entry = dest.exists() and dest.stat().st_size > 0
+    attempts = _RETRIES_PER_URL + (1 if had_partial_on_entry else 0)
+    for _ in range(attempts):
+        if cancel is not None:
+            cancel.raise_if_cancelled()
+        offset = dest.stat().st_size if dest.exists() else 0
+        try:
+            result = _stream_attempt(
+                public_http,
+                url,
+                dest,
+                referer=referer,
+                timeout=timeout,
+                offset=offset,
+                state=state,
+                label=label,
+                task_id=task_id,
+                on_event=on_event,
+                cancel=cancel,
+            )
+            return result, ""
+        except _RetryableStreamError as exc:
+            last_error = sanitize_diagnostic(str(exc))
+            if exc.reset_file:
+                _reset_partial_file(dest, state)
+            if exc.switch_url:
+                return None, last_error
+    return None, last_error
 
 
 def download_stream(
@@ -163,48 +239,39 @@ def download_stream(
         raise MediaError(ErrorCode.DOWNLOAD_FAILED, f"{label}没有可用的 CDN 下载地址")
 
     public_http = http.public()
+    state = _TransferState()
     last_error = "未知下载错误"
 
     for url_idx, url in enumerate(urls):
-        for _attempt in range(_RETRIES_PER_URL):
-            if cancel is not None:
-                cancel.raise_if_cancelled()
-            offset = dest.stat().st_size if dest.exists() else 0
-            try:
-                written, total = _stream_attempt(
-                    public_http,
-                    url,
-                    dest,
-                    referer=referer,
-                    timeout=timeout,
-                    offset=offset,
-                    label=label,
+        outcome, last_error = _try_url(
+            public_http,
+            url,
+            dest,
+            state=state,
+            referer=referer,
+            timeout=timeout,
+            label=label,
+            task_id=task_id,
+            on_event=on_event,
+            cancel=cancel,
+        )
+        if outcome is not None:
+            written, total = outcome
+            emit_event(
+                on_event,
+                ProgressEvent(
                     task_id=task_id,
-                    on_event=on_event,
-                    cancel=cancel,
-                )
-                emit_event(
-                    on_event,
-                    ProgressEvent(
-                        task_id=task_id,
-                        label=f"{label}完成",
-                        completed=written,
-                        total=total or written,
-                        unit="bytes",
-                    ),
-                )
-                return StreamDownloadResult(
-                    path=dest,
-                    bytes_written=written,
-                    used_url_index=url_idx,
-                    used_fallback_cdn=(url_idx > 0),
-                )
-            except _RetryableStreamError as exc:
-                last_error = sanitize_diagnostic(str(exc))
-                if exc.reset_file:
-                    dest.unlink(missing_ok=True)
-                if exc.switch_url:
-                    break
-                continue
+                    label=f"{label}完成",
+                    completed=written,
+                    total=total or written,
+                    unit="bytes",
+                ),
+            )
+            return StreamDownloadResult(
+                path=dest,
+                bytes_written=written,
+                used_url_index=url_idx,
+                used_fallback_cdn=(url_idx > 0),
+            )
 
     raise MediaError(ErrorCode.DOWNLOAD_FAILED, f"{label}下载失败：{last_error}")

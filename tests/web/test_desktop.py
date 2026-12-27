@@ -327,3 +327,93 @@ def test_web_runtime_extracts_first_batch_error_for_failed_and_partial() -> None
     assert done.wait(timeout=2.0)
     assert finished[0]["status"] == "partial"
     assert finished[0]["error"] == {"code": "auth_not_logged_in", "message": "请先登录"}
+
+
+def test_desktop_runtime_error_falls_back_with_fresh_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from bili_dl.web import desktop as desktop_mod
+
+    class _EventSlot:
+        def __iadd__(self, _fn: object) -> _EventSlot:
+            return self
+
+    class FakeWindow:
+        def __init__(self) -> None:
+            self.events = SimpleNamespace(
+                closing=_EventSlot(), closed=_EventSlot(), shown=_EventSlot()
+            )
+
+    fake_wv = SimpleNamespace(
+        errors=SimpleNamespace(WebViewException=Exception),
+        create_window=lambda *a, **kw: FakeWindow(),
+        start=lambda **kw: (_ for _ in ()).throw(
+            RuntimeError("Failed to resolve Python.Runtime.Loader.Initialize")
+        ),
+    )
+
+    served_urls: list[str] = []
+    crash_logs: list[str] = []
+    original_prepare = desktop_mod.prepare_web_server
+
+    def tracking_prepare(*args: object, **kwargs: object) -> object:
+        srv = original_prepare(*args, **kwargs)  # type: ignore[arg-type]
+        if kwargs.get("desktop") is None:
+            monkeypatch.setattr(srv, "serve", lambda **_kw: srv.sock.close())
+        return srv
+
+    monkeypatch.setattr(desktop_mod, "_import_webview", lambda: fake_wv)
+    monkeypatch.setattr(desktop_mod, "prepare_web_server", tracking_prepare)
+    monkeypatch.setattr(desktop_mod, "_message_box", lambda *a, **kw: desktop_mod._IDYES)
+    monkeypatch.setattr(desktop_mod.webbrowser, "open", lambda u: (served_urls.append(u), True)[1])
+    monkeypatch.setattr(
+        desktop_mod, "_write_crash_log", lambda text: (crash_logs.append(text), tmp_path / "l")[1]
+    )
+
+    rc = desktop_mod.run_desktop(
+        config=AppConfig(),
+        config_path=tmp_path / "config.toml",
+        session_dir=tmp_path,
+        single_instance=False,
+    )
+    assert rc == 0
+    assert len(served_urls) == 1
+    assert len(crash_logs) == 1 and "Python.Runtime.Loader.Initialize" in crash_logs[0]
+
+
+def test_packaging_writes_netfx_config_and_unrelated_runtime_error_not_swallowed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib.util
+    from types import SimpleNamespace
+
+    from bili_dl.web import desktop as desktop_mod
+
+    spec = importlib.util.spec_from_file_location(
+        "build_windows_mod", Path(__file__).resolve().parents[2] / "packaging" / "build_windows.py"
+    )
+    assert spec is not None and spec.loader is not None
+    build_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build_mod)
+
+    cfg_path = build_mod.write_netfx_config(tmp_path)
+    assert cfg_path == tmp_path / "bili-dl.exe.config"
+    assert '<loadFromRemoteSources enabled="true" />' in cfg_path.read_text(encoding="utf-8")
+
+    # RuntimeError raised outside webview.start() (e.g. create_window bug) must NOT be
+    # misclassified as a missing WebView2 runtime fallback.
+    fake_wv = SimpleNamespace(
+        errors=SimpleNamespace(WebViewException=Exception),
+        create_window=lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("unexpected bug")),
+        start=lambda **_kw: None,
+    )
+    monkeypatch.setattr(desktop_mod, "_import_webview", lambda: fake_wv)
+    with pytest.raises(RuntimeError, match="unexpected bug"):
+        desktop_mod.run_desktop(
+            config=AppConfig(),
+            config_path=tmp_path / "config.toml",
+            session_dir=tmp_path,
+            single_instance=False,
+        )

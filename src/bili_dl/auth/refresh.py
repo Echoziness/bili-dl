@@ -158,6 +158,11 @@ def refresh_session(
         message = str(payload.get("message") or "B 站拒绝刷新会话")
         raise AuthError(ErrorCode.AUTH_RENEWAL_FAILED, message)
     new_credential = Credential.from_cookie_jar(http.cookies)
+    if new_credential.fingerprint == credential.fingerprint:
+        raise AuthError(
+            ErrorCode.AUTH_RENEWAL_FAILED,
+            "B 站未返回新的登录凭证，已保留原会话",
+        )
     return RefreshCandidate(
         credential=new_credential,
         new_refresh_token=new_token,

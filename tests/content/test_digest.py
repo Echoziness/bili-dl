@@ -393,3 +393,32 @@ def test_digest_conflict_skip_invalid_limit_and_session_expired(tmp_path: Path) 
         pytest.raises(SessionExpiredError),
     ):
         svc.build(http, WbiSigner(http), BV, DigestRequest())
+
+
+def test_digest_exact_reply_limit_not_marked_truncated() -> None:
+    main_pages = [
+        {
+            "cursor": {"is_end": True, "all_count": 1, "pagination_reply": {}},
+            "replies": [_make_comment(10, uname="u", msg="热评", like=100, rcount=5)],
+        }
+    ]
+    reply_pages = {
+        "10": [
+            {
+                "page": {"num": 1, "size": 20, "count": 5},
+                "root": _make_comment(10, rcount=5),
+                "replies": [_make_comment(100 + j, root=10) for j in range(1, 6)],
+            }
+        ]
+    }
+    with BiliHttpClient(
+        proxy="",
+        transport=_build_transport(subtitles=[], main_pages=main_pages, reply_pages=reply_pages),
+    ) as http:
+        payload, _ = DigestService(AppConfig(), page_delay=0.0).build(
+            http, WbiSigner(http), BV, DigestRequest(comment_depth=CommentDepth.STANDARD)
+        )
+
+    item = payload["comments"]["items"][0]
+    assert len(item["replies"]) == 5
+    assert "replies_truncated" not in item

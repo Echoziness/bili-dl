@@ -10,7 +10,7 @@ from __future__ import annotations
 import struct
 from collections.abc import Iterator
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, Optional
 
 _CONTAINER_BOXES = frozenset({b"moov", b"trak", b"mdia", b"minf", b"stbl"})
 
@@ -59,6 +59,30 @@ def has_flac_sample_entry(path: Path) -> bool:
     except OSError:
         return False
     return False
+
+
+def has_audio_track(path: Path) -> Optional[bool]:
+    """Return ``True``/``False`` if *path* is an ISO BMFF container, or ``None`` if unknown."""
+    try:
+        file_size = path.stat().st_size
+        saw_hdlr = False
+        with path.open("rb") as stream:
+            pending = [(0, file_size)]
+            while pending:
+                start, end = pending.pop()
+                for kind, payload, box_end in iter_boxes(stream, start, end):
+                    if kind in {b"moov", b"trak", b"mdia"}:
+                        pending.append((payload, box_end))
+                    elif kind == b"hdlr" and payload + 12 <= box_end:
+                        stream.seek(payload + 8)
+                        handler_type = stream.read(4)
+                        if len(handler_type) == 4:
+                            saw_hdlr = True
+                            if handler_type == b"soun":
+                                return True
+        return False if saw_hdlr else None
+    except OSError:
+        return None
 
 
 def top_level_boxes(path: Path) -> list[bytes]:

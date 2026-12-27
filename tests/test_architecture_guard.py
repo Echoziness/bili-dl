@@ -251,3 +251,57 @@ def test_media_never_hooks_private_ytdlp_extractors() -> None:
                     f"{py_file.relative_to(SRC_ROOT)} calls add_info_extractor; "
                     "keep yt-dlp strictly hook-free"
                 )
+
+
+def test_src_never_branches_on_exception_message_substring() -> None:
+    """Branch on typed exceptions or ErrorCode, never ``'...' in str(exc)``."""
+    offenders: list[str] = []
+    for py_file in sorted(SRC_ROOT.rglob("*.py")):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for handler in (n for n in ast.walk(tree) if isinstance(n, ast.ExceptHandler) and n.name):
+            exc_name = handler.name
+            for node in ast.walk(handler):
+                if not isinstance(node, ast.Compare):
+                    continue
+                if not any(isinstance(op, (ast.In, ast.NotIn)) for op in node.ops):
+                    continue
+                for sub in ast.walk(node):
+                    if (
+                        isinstance(sub, ast.Call)
+                        and isinstance(sub.func, ast.Name)
+                        and sub.func.id == "str"
+                        and len(sub.args) == 1
+                        and isinstance(sub.args[0], ast.Name)
+                        and sub.args[0].id == exc_name
+                    ):
+                        offenders.append(
+                            f"{py_file.relative_to(SRC_ROOT)}:{node.lineno} "
+                            f"branches on str({exc_name})"
+                        )
+    assert not offenders, "Use typed exceptions/ErrorCode instead of string matching:\n" + (
+        "\n".join(offenders)
+    )
+
+
+def test_wbi_callers_use_get_signed_json_instead_of_manual_sign() -> None:
+    """Domain callers must use ``WbiSigner.get_signed_json()`` so -403 auto-resign stays uniform."""
+    offenders: list[str] = []
+    wbi_file = SRC_ROOT / "core" / "wbi.py"
+    for py_file in sorted(SRC_ROOT.rglob("*.py")):
+        if py_file == wbi_file:
+            continue
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "sign"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id in {"wbi", "signer", "_wbi", "_signer"}
+            ):
+                offenders.append(
+                    f"{py_file.relative_to(SRC_ROOT)}:{node.lineno} calls {node.func.value.id}.sign()"
+                )
+    assert not offenders, "Route WBI requests through WbiSigner.get_signed_json():\n" + (
+        "\n".join(offenders)
+    )

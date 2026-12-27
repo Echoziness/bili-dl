@@ -14,7 +14,13 @@ from typing import Any, Optional, TypeVar
 
 from ..auth.credential import Credential
 from ..core.config import AppConfig
-from ..core.errors import BiliError, CancelledError, MediaError, PostProcessError
+from ..core.errors import (
+    BiliError,
+    CancelledError,
+    DependencyMissingError,
+    MediaError,
+    PostProcessError,
+)
 from ..core.events import (
     ArtifactEvent,
     CancelToken,
@@ -45,7 +51,7 @@ from ..core.models import (
 from ..core.wbi import WbiSigner
 from ..targets.resolver import PageMeta, TargetKind, VideoMeta, resolve_target, resolve_video_meta
 from . import ffmpeg as ff
-from . import playurl, stream, ytdlp_adapter
+from . import isobmff, playurl, stream, ytdlp_adapter
 
 _MAX_EMBED_COVER_BYTES = 20 * 1024 * 1024
 _T = TypeVar("_T")
@@ -234,6 +240,7 @@ class MediaService:
         """Download video and/or audio for *target* (single part, multi-P, bangumi, or direct URL)."""
         task_id = uuid.uuid4().hex[:8]
         warnings: list[WarningInfo] = []
+        artifacts: list[Artifact] = []
 
         def add_warning(code: str, message: str) -> None:
             info = WarningInfo(code, message)
@@ -299,7 +306,6 @@ class MediaService:
                     )
                 )
 
-                artifacts: list[Artifact] = []
                 partial_error: Optional[BiliError] = None
                 for entry in plan:
                     if cancel is not None:
@@ -347,13 +353,15 @@ class MediaService:
             return TaskResult(
                 target=target,
                 status=TaskStatus.CANCELLED,
+                artifacts=tuple(artifacts),
                 warnings=tuple(warnings),
                 error=exc.to_info(),
             )
         except BiliError as exc:
             return TaskResult(
                 target=target,
-                status=TaskStatus.FAILED,
+                status=TaskStatus.PARTIAL if artifacts else TaskStatus.FAILED,
+                artifacts=tuple(artifacts),
                 warnings=tuple(warnings),
                 error=exc.to_info(),
             )
@@ -554,7 +562,7 @@ class MediaService:
         ctx: _EntryRunContext,
     ) -> tuple[list[Artifact], Optional[BiliError]]:
         emit_event(ctx.on_event, StageEvent(task_id=ctx.task_id, stage="downloading", detail=url))
-        play_info = playurl.fetch_play_info(http, wbi, bvid=bvid, cid=cid)
+        play_info = playurl.fetch_play_info(wbi, bvid=bvid, cid=cid)
         plan = playurl.select_play_plan(play_info, ctx.request)
         referer = f"https://www.bilibili.com/video/{bvid}"
 
@@ -654,7 +662,7 @@ class MediaService:
             StageEvent(task_id=ctx.task_id, stage="publishing", detail=video_dest.name),
         )
         published_video, skipped_video = atomic_publish(
-            staged_mp4, video_dest, ctx.request.conflict
+            staged_mp4, video_dest, ctx.request.conflict, cancel=ctx.cancel
         )
         v_art = Artifact(ArtifactKind.VIDEO, published_video, skipped=skipped_video)
         artifacts = [v_art]
@@ -776,7 +784,9 @@ class MediaService:
         emit_event(
             ctx.on_event, StageEvent(task_id=ctx.task_id, stage="publishing", detail=dest.name)
         )
-        published, skipped = atomic_publish(staged_file, dest, ctx.request.conflict)
+        published, skipped = atomic_publish(
+            staged_file, dest, ctx.request.conflict, cancel=ctx.cancel
+        )
         art = Artifact(ArtifactKind.AUDIO, published, skipped=skipped)
         emit_event(ctx.on_event, ArtifactEvent(task_id=ctx.task_id, artifact=art))
         return [art], partial_error
@@ -853,7 +863,7 @@ class MediaService:
             StageEvent(task_id=ctx.task_id, stage="publishing", detail=video_dest.name),
         )
         published_video, skipped_video = atomic_publish(
-            staged_file, video_dest, ctx.request.conflict
+            staged_file, video_dest, ctx.request.conflict, cancel=ctx.cancel
         )
         v_art = Artifact(ArtifactKind.VIDEO, published_video, skipped=skipped_video)
         artifacts.append(v_art)
@@ -885,6 +895,9 @@ class MediaService:
     ) -> tuple[Optional[Artifact], Optional[BiliError]]:
         if ctx.ffmpeg_bin is None:
             ctx.add_warning("ffmpeg_unavailable", "ffmpeg 不可用，跳过独立音频提取")
+            return None, DependencyMissingError("ffmpeg 不可用，无法提取独立音频")
+        if not is_raw_audio and isobmff.has_audio_track(source_media) is False:
+            ctx.add_warning("no_audio_track", "源视频不含音轨，已跳过独立音频提取")
             return None, None
         resolved_audio, skip_audio = resolve_destination(audio_dest, ctx.request.conflict)
         if skip_audio:
@@ -922,7 +935,7 @@ class MediaService:
                         add_warning=ctx.add_warning,
                     )
                 published_audio, skipped_audio = atomic_publish(
-                    staged_audio, audio_dest, ctx.request.conflict
+                    staged_audio, audio_dest, ctx.request.conflict, cancel=ctx.cancel
                 )
             a_art = Artifact(ArtifactKind.AUDIO, published_audio, skipped=skipped_audio)
             emit_event(ctx.on_event, ArtifactEvent(task_id=ctx.task_id, artifact=a_art))

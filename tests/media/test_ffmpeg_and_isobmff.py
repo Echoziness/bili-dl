@@ -353,3 +353,43 @@ def test_run_ffmpeg_isolates_stdin_and_sets_no_window_on_win32(
     assert isinstance(kwargs, dict)
     assert kwargs["stdin"] == subprocess.DEVNULL
     assert kwargs["creationflags"] == 0x08000000
+
+
+def test_isobmff_has_audio_track_and_extract_uses_mandatory_audio_map(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import struct
+
+    def _box(kind: bytes, payload: bytes) -> bytes:
+        return struct.pack(">I4s", len(payload) + 8, kind) + payload
+
+    def _hdlr(handler_type: bytes) -> bytes:
+        return _box(b"hdlr", b"\x00" * 8 + handler_type + b"\x00" * 12)
+
+    video_only = tmp_path / "video_only.mp4"
+    video_only.write_bytes(_box(b"moov", _box(b"trak", _box(b"mdia", _hdlr(b"vide")))))
+    av_file = tmp_path / "av.mp4"
+    av_file.write_bytes(
+        _box(
+            b"moov",
+            _box(b"trak", _box(b"mdia", _hdlr(b"vide")))
+            + _box(b"trak", _box(b"mdia", _hdlr(b"soun"))),
+        )
+    )
+    non_mp4 = tmp_path / "raw.bin"
+    non_mp4.write_bytes(b"not-an-iso-bmff-container")
+
+    assert isobmff.has_audio_track(video_only) is False
+    assert isobmff.has_audio_track(av_file) is True
+    assert isobmff.has_audio_track(non_mp4) is None
+
+    captured_cmds: list[list[str]] = []
+
+    def fake_run_ffmpeg(cmd: list[str]) -> tuple[int, str]:
+        captured_cmds.append(cmd)
+        Path(cmd[-1]).write_bytes(b"m4a")
+        return 0, ""
+
+    monkeypatch.setattr(ff, "_run_ffmpeg", fake_run_ffmpeg)
+    ff.extract_audio_single_pass(av_file, tmp_path / "out.m4a", "ffmpeg")
+    assert captured_cmds and "0:a:0" in captured_cmds[0] and "0:a:0?" not in captured_cmds[0]

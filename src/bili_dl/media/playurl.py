@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from ..core.http import BiliHttpClient, unwrap_api_data
+from ..core.http import unwrap_api_data
 from ..core.models import (
     AudioCodecPreference,
     MediaMode,
@@ -181,14 +181,14 @@ def _select_audio(
 
 
 def fetch_play_info(
-    http: BiliHttpClient,
     wbi: WbiSigner,
     *,
     bvid: str,
     cid: int,
 ) -> dict[str, Any]:
     """Fetch WBI-signed UGC playurl metadata for a resolved ``(bvid, cid)``."""
-    signed = wbi.sign(
+    payload = wbi.get_signed_json(
+        PLAYURL_API,
         {
             "bvid": bvid,
             "cid": cid,
@@ -196,9 +196,8 @@ def fetch_play_info(
             "fnval": _DASH_FNVAL,
             "fnver": 0,
             "fourk": 1,
-        }
+        },
     )
-    payload = http.get_json(PLAYURL_API, params=signed)
     return unwrap_api_data(payload, stage="获取播放地址")
 
 

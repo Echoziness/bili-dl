@@ -31,7 +31,7 @@ from .paths import (
 )
 
 CONFIG_SCHEMA_VERSION = 1
-_VALID_PROXY_SCHEMES = frozenset({"http", "https", "socks4", "socks5", "socks5h"})
+_VALID_PROXY_SCHEMES = frozenset({"http", "https", "socks5", "socks5h"})
 _TOP_LEVEL_KEYS = frozenset({"version", "paths", "network", "download", "subtitles", "comments"})
 
 
@@ -110,13 +110,16 @@ def validate_proxy(value: str) -> str:
         return ""
     try:
         parsed = urllib.parse.urlsplit(value)
+        port = parsed.port
     except ValueError as exc:
-        raise ConfigError(ErrorCode.CONFIG_INVALID, "代理地址格式无效") from exc
+        raise ConfigError(ErrorCode.CONFIG_INVALID, "代理地址格式或端口号无效") from exc
     if parsed.scheme.lower() not in _VALID_PROXY_SCHEMES or not parsed.hostname:
         raise ConfigError(
             ErrorCode.CONFIG_INVALID,
-            "代理地址必须包含有效协议（http/https/socks4/socks5/socks5h）与主机名",
+            "代理地址必须包含有效协议（http/https/socks5/socks5h）与主机名",
         )
+    if port is not None and port <= 0:
+        raise ConfigError(ErrorCode.CONFIG_INVALID, "代理端口号必须在 1-65535 之间")
     return value
 
 

@@ -10,6 +10,7 @@ import pytest
 
 from bili_dl.core import (
     AppConfig,
+    ArtifactKind,
     BiliHttpClient,
     ConflictPolicy,
     ErrorCode,
@@ -127,7 +128,7 @@ def test_media_service_native_dash_multip_skip_single_pass_mux_and_partial_audio
 
     fetched_cids: list[int] = []
 
-    def fake_fetch(_http: Any, _wbi: Any, *, bvid: str, cid: int) -> dict[str, Any]:
+    def fake_fetch(_wbi: Any, *, bvid: str, cid: int) -> dict[str, Any]:
         assert bvid == BV
         fetched_cids.append(cid)
         return {"dash": {}}
@@ -521,3 +522,144 @@ def test_media_service_soft_degrades_when_cover_download_fails(
     assert res.status == TaskStatus.SUCCEEDED
     assert mux_covers == [None]
     assert any(w.code == "cover_embed_skipped" for w in res.warnings)
+
+
+def test_fmt_av_default_prefers_dash_over_single_file() -> None:
+    assert ytdlp_adapter.FMT_AV_DEFAULT == "bv+ba/b"
+    assert ytdlp_adapter.build_format_selector(MediaRequest()) == "bv+ba/b"
+
+
+def test_media_service_all_without_ffmpeg_returns_partial(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def fake_dl(_url: str, *, staging_path: Path, **_kw: Any) -> StagedDownload:
+        p = staging_path / "download.mp4"
+        p.write_bytes(b"vid")
+        return StagedDownload(filepath=p, title="无FFmpeg", ext="mp4", bvid=BV)
+
+    monkeypatch.setattr(ytdlp_adapter, "download_to_staging", fake_dl)
+
+    svc = MediaService(AppConfig(), ffmpeg_bin=None, resolve_ffmpeg=False)
+    res = svc.download(
+        "http://127.0.0.1:9999/test.mp4",
+        MediaRequest(
+            mode=MediaMode.ALL,
+            output_dir=tmp_path / "vid",
+            audio_dir=tmp_path / "aud",
+        ),
+    )
+    assert res.status == TaskStatus.PARTIAL
+    assert len(res.artifacts) == 1 and res.artifacts[0].kind == ArtifactKind.VIDEO
+    assert res.error is not None and res.error.code == ErrorCode.DEPENDENCY_MISSING
+
+
+def test_media_service_skips_audio_extraction_for_audioless_mp4(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import struct
+
+    def _box(kind: bytes, payload: bytes) -> bytes:
+        return struct.pack(">I4s", len(payload) + 8, kind) + payload
+
+    video_only_mp4 = _box(
+        b"moov",
+        _box(b"trak", _box(b"mdia", _box(b"hdlr", b"\x00" * 8 + b"vide" + b"\x00" * 12))),
+    )
+
+    def fake_dl(_url: str, *, staging_path: Path, **_kw: Any) -> StagedDownload:
+        p = staging_path / "download.mp4"
+        p.write_bytes(video_only_mp4)
+        return StagedDownload(filepath=p, title="无音轨视频", ext="mp4", bvid=BV)
+
+    monkeypatch.setattr(ytdlp_adapter, "download_to_staging", fake_dl)
+    monkeypatch.setattr(ff, "repair_flac_video_container", lambda *_a, **_kw: False)
+    monkeypatch.setattr(ff, "embed_media_metadata", lambda *_a, **_kw: False)
+    monkeypatch.setattr(
+        ff,
+        "extract_audio_single_pass",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("must skip audio-less MP4")),
+    )
+
+    svc = MediaService(AppConfig(), ffmpeg_bin="ffmpeg")
+    res = svc.download(
+        "http://127.0.0.1:9999/silent.mp4",
+        MediaRequest(
+            mode=MediaMode.ALL,
+            output_dir=tmp_path / "vid",
+            audio_dir=tmp_path / "aud",
+            embed_metadata=False,
+        ),
+    )
+    assert res.status == TaskStatus.SUCCEEDED
+    assert len(res.artifacts) == 1 and res.artifacts[0].kind == ArtifactKind.VIDEO
+    assert any(w.code == "no_audio_track" for w in res.warnings)
+
+
+def test_media_service_multipart_failure_preserves_published_artifacts_as_partial(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def view_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/x/web-interface/view":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "aid": 55,
+                        "bvid": BV,
+                        "title": "多P部分失败",
+                        "owner": {"name": "作者"},
+                        "pages": [
+                            {"page": 1, "cid": 101, "part": "第一集"},
+                            {"page": 2, "cid": 102, "part": "第二集"},
+                        ],
+                    },
+                },
+            )
+        return httpx.Response(404)
+
+    def fake_play_info(_wbi: Any, *, bvid: str, cid: int) -> dict[str, Any]:
+        if cid == 102:
+            raise MediaError(ErrorCode.DOWNLOAD_FAILED, "P2 播放地址不可用")
+        return {"dash": {}}
+
+    monkeypatch.setattr(playurl, "fetch_play_info", fake_play_info)
+    monkeypatch.setattr(
+        playurl,
+        "select_play_plan",
+        lambda *_a, **_kw: PlayPlan(
+            video=DashStream(stream_id=80, urls=("https://upos-sz-estgoss.bilivideo.com/v.m4s",)),
+            audio=None,
+        ),
+    )
+    monkeypatch.setattr(
+        stream,
+        "download_stream",
+        lambda _h, _u, dest, **_kw: (
+            dest.write_bytes(b"v"),
+            StreamDownloadResult(dest, 1, 0, False),
+        )[1],
+    )
+    monkeypatch.setattr(
+        ff,
+        "mux_dash_streams",
+        lambda _v, _a, out, _e, **_kw: (out.write_bytes(b"p1-video"), out)[1],
+    )
+
+    svc = MediaService(AppConfig(), ffmpeg_bin="ffmpeg")
+    with BiliHttpClient(proxy="", transport=httpx.MockTransport(view_handler)) as http:
+        res = svc.download(
+            BV,
+            MediaRequest(
+                mode=MediaMode.VIDEO,
+                parts="1,2",
+                output_dir=tmp_path / "vid",
+                embed_metadata=False,
+            ),
+            http=http,
+        )
+
+    assert res.status == TaskStatus.PARTIAL
+    assert len(res.artifacts) == 1
+    assert res.artifacts[0].path.exists()
+    assert res.error is not None and "P2" in res.error.message

@@ -129,7 +129,8 @@ class CommentService:
                 if reply_page.end:
                     break
                 if reply_limit is not None and len(replies) >= reply_limit:
-                    truncated_by_limit = True
+                    if reported_latest is None or len(replies) < reported_latest:
+                        truncated_by_limit = True
                     break
                 if added == 0:
                     break

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -254,6 +255,10 @@ class AuthService:
                 return self._renew_if_due_locked(fallback_credential, warn)
         except AuthLockError:
             warn("renewal_skipped_locked", "另一项登录或续期操作正在进行，本次跳过自动续期")
+            with contextlib.suppress(AuthError):
+                latest = self.store.load()
+                if latest is not None:
+                    return latest.credential
             return fallback_credential
         except AuthError as exc:
             warn(str(exc.code), f"自动续期失败，继续使用当前会话：{exc.message}")
@@ -282,6 +287,18 @@ class AuthService:
             try:
                 with self._client(credential) as http:
                     refresh.confirm_refresh(http, credential, renewal.pending_confirm_token)
+            except NetworkError as exc:
+                warn(
+                    "renewal_confirm_pending", f"网络异常，暂未完成上次会话续期确认：{exc.message}"
+                )
+                return credential
+            except AuthError as exc:
+                # Server deterministically rejected the stale token (e.g. already confirmed or
+                # retired); clear pending_confirm_token so daily renewal is not permanently wedged.
+                warn(
+                    "renewal_confirm_pending_cleared",
+                    f"上次待确认续期凭证已失效，已自动清理标记：{exc.message}",
+                )
             except BiliError as exc:
                 warn("renewal_confirm_pending", f"无法完成上次会话续期确认：{exc.message}")
                 return credential
@@ -295,7 +312,7 @@ class AuthService:
             try:
                 self.store.save(snapshot)
             except AuthError as exc:
-                warn("renewal_state_save", f"已确认上次续期，但更新本地状态失败：{exc.message}")
+                warn("renewal_state_save", f"已处理上次续期确认，但更新本地状态失败：{exc.message}")
                 return credential
 
         today = self._utc_today()

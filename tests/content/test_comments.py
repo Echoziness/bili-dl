@@ -385,3 +385,116 @@ def test_reply_tree_aborts_immediately_on_rate_limit(tmp_path: Path) -> None:
     assert res.status == TaskStatus.FAILED
     assert res.error is not None and res.error.code == ErrorCode.RATE_LIMITED
     assert reply_calls == ["100"]
+
+
+def test_hot_comments_propagates_rate_limited_and_code_401(tmp_path: Path) -> None:
+    def handler_412(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/x/web-interface/nav":
+            return _nav_wbi_response()
+        if request.url.path == "/x/web-interface/view":
+            return _view_response(aid=9902, title="热门412")
+        if request.url.path == "/x/v2/reply/wbi/main":
+            return httpx.Response(412, text="blocked")
+        return httpx.Response(404)
+
+    svc = CommentService(AppConfig(), page_delay=0.0)
+    with BiliHttpClient(transport=httpx.MockTransport(handler_412)) as http:
+        res = svc.download(
+            http,
+            WbiSigner(http),
+            BV,
+            CommentRequest(output_dir=tmp_path, sort=CommentSort.HOT),
+        )
+    assert res.status == TaskStatus.FAILED
+    assert res.error is not None and res.error.code == ErrorCode.RATE_LIMITED
+
+    reply_calls: list[str] = []
+
+    def handler_401(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/x/web-interface/nav":
+            return _nav_wbi_response()
+        if request.url.path == "/x/web-interface/view":
+            return _view_response(aid=9903, title="风控401")
+        if request.url.path == "/x/v2/reply/wbi/main":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "cursor": {"is_end": True, "all_count": 2, "pagination_reply": {}},
+                        "replies": [
+                            _raw_comment("100", "第一条", rcount=1),
+                            _raw_comment("200", "第二条", rcount=1),
+                        ],
+                    },
+                },
+            )
+        if request.url.path == "/x/v2/reply/reply":
+            reply_calls.append(request.url.params["root"])
+            return httpx.Response(200, json={"code": -401, "message": "risk"})
+        return httpx.Response(404)
+
+    with BiliHttpClient(transport=httpx.MockTransport(handler_401)) as http:
+        res_401 = svc.download(
+            http,
+            WbiSigner(http),
+            BV,
+            CommentRequest(output_dir=tmp_path, with_replies=True),
+        )
+    assert res_401.status == TaskStatus.FAILED
+    assert res_401.error is not None and res_401.error.code == ErrorCode.RATE_LIMITED
+    assert reply_calls == ["100"]
+
+
+def test_reply_tree_exact_limit_match_not_marked_truncated(tmp_path: Path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/x/web-interface/nav":
+            return _nav_wbi_response()
+        if request.url.path == "/x/web-interface/view":
+            return _view_response(aid=9904, title="刚好相等")
+        if request.url.path == "/x/v2/reply/wbi/main":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "cursor": {"is_end": True, "all_count": 1, "pagination_reply": {}},
+                        "replies": [_raw_comment("200", "主评", rcount=2)],
+                    },
+                },
+            )
+        if request.url.path == "/x/v2/reply/reply":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "page": {"num": 1, "size": 20, "count": 2},
+                        "root": _raw_comment("200", "主评", rcount=2),
+                        "replies": [
+                            _raw_comment("201", "回复1", root="200", parent="200"),
+                            _raw_comment("202", "回复2", root="200", parent="200"),
+                        ],
+                    },
+                },
+            )
+        return httpx.Response(404)
+
+    svc = CommentService(AppConfig(), page_delay=0.0)
+    with BiliHttpClient(transport=httpx.MockTransport(handler)) as http:
+        res = svc.download(
+            http,
+            WbiSigner(http),
+            BV,
+            CommentRequest(
+                output_dir=tmp_path,
+                with_replies=True,
+                reply_limit=2,
+                conflict=ConflictPolicy.OVERWRITE,
+            ),
+        )
+    assert res.status == TaskStatus.SUCCEEDED
+    payload = json.loads(res.artifacts[0].path.read_text(encoding="utf-8"))
+    meta = payload["comments"][0]["replies_meta"]
+    assert meta["complete"] is True
+    assert "stopped_reason" not in meta

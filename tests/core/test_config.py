@@ -131,3 +131,20 @@ def test_load_config_expands_tilde_and_dumps_version_header(tmp_path: Path) -> N
     tilde_cfg.write_text('[paths]\noutput_dir = "~/custom_bili"\n', encoding="utf-8")
     assert load_config(tilde_cfg).paths.output_dir == Path.home() / "custom_bili"
     assert "version = 1" in dump_config_toml(AppConfig())
+
+
+@pytest.mark.parametrize(
+    "bad_proxy",
+    [
+        "socks4://127.0.0.1:1080",
+        "http://127.0.0.1:99999",
+        "http://127.0.0.1:0",
+        "http://127.0.0.1:abc",
+    ],
+)
+def test_validate_proxy_rejects_unsupported_scheme_and_invalid_ports(bad_proxy: str) -> None:
+    from bili_dl.core.config import validate_proxy
+
+    with pytest.raises(ConfigError) as exc_info:
+        validate_proxy(bad_proxy)
+    assert exc_info.value.code == ErrorCode.CONFIG_INVALID

@@ -1,7 +1,7 @@
 """Build and verify the Windows portable ``bili-dl.exe`` bundle with LGPL FFmpeg.
 
 Outputs:
-  dist/bili-dl/                          (strictly 2 items: bili-dl.exe + _internal/)
+  dist/bili-dl/                          (strictly 3 items: bili-dl.exe, bili-dl.exe.config, _internal/)
   dist/bili-dl-v{version}-windows-x64.zip
   dist/bili-dl-v{version}-windows-x64.zip.sha256
 """
@@ -36,6 +36,17 @@ LGPL_21_NOTICE = (
     "FFmpeg source code: https://ffmpeg.org/download.html\n\n"
     "bili-dl invokes ffmpeg.exe strictly as an external command-line subprocess.\n"
     "The user may freely replace _internal/bin/ffmpeg.exe with any compatible FFmpeg binary.\n"
+)
+# Official .NET Framework 4.x host configuration enabling full-trust loading of
+# bundled managed DLLs (Python.Runtime.dll, Microsoft.Web.WebView2.*.dll) even when
+# users extract a browser-downloaded ZIP carrying Windows Mark of the Web (Zone.Identifier).
+NETFX_EXE_CONFIG = (
+    '<?xml version="1.0" encoding="utf-8"?>\n'
+    "<configuration>\n"
+    "  <runtime>\n"
+    '    <loadFromRemoteSources enabled="true" />\n'
+    "  </runtime>\n"
+    "</configuration>\n"
 )
 
 
@@ -224,10 +235,22 @@ def run_pyinstaller() -> Path:
     return out_dir
 
 
+def write_netfx_config(bundle_dir: Path) -> Path:
+    cfg_path = bundle_dir / "bili-dl.exe.config"
+    cfg_path.write_text(NETFX_EXE_CONFIG, encoding="utf-8", newline="\n")
+    print(f"[packaging] Wrote .NET host config: {cfg_path}")
+    return cfg_path
+
+
 def verify_bundle(bundle_dir: Path) -> None:
+    expected_entries = ["_internal", "bili-dl.exe", "bili-dl.exe.config"]
     entries = sorted(p.name for p in bundle_dir.iterdir())
-    if entries != ["_internal", "bili-dl.exe"]:
-        raise RuntimeError(f"Expected strictly ['_internal', 'bili-dl.exe'], got: {entries}")
+    if entries != expected_entries:
+        raise RuntimeError(f"Expected strictly {expected_entries}, got: {entries}")
+
+    cfg_text = (bundle_dir / "bili-dl.exe.config").read_text(encoding="utf-8")
+    if '<loadFromRemoteSources enabled="true" />' not in cfg_text:
+        raise RuntimeError("bili-dl.exe.config is missing loadFromRemoteSources=true")
 
     internal = bundle_dir / "_internal"
     leaked = [p for p in internal.rglob("*") if "imageio_ffmpeg" in p.name.lower()]
@@ -282,6 +305,7 @@ def main() -> int:
     generate_icon(ICON_PATH)
     ensure_lgpl_ffmpeg()
     bundle_dir = run_pyinstaller()
+    write_netfx_config(bundle_dir)
     verify_bundle(bundle_dir)
     create_zip_archive(bundle_dir, version)
     print("[packaging] Done.")

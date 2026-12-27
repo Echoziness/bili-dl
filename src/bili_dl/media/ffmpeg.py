@@ -425,7 +425,7 @@ def extract_audio_single_pass(
                 cmd.extend(
                     [
                         "-map",
-                        "0:a:0?",
+                        "0:a:0",
                         "-map",
                         f"{cover_idx}:v:0",
                         "-c:a",
@@ -437,7 +437,7 @@ def extract_audio_single_pass(
                     ]
                 )
             else:
-                cmd.extend(["-map", "0:a:0?", "-vn", "-c:a", "copy"])
+                cmd.extend(["-map", "0:a:0", "-vn", "-c:a", "copy"])
 
             cmd.extend(
                 [

@@ -14,7 +14,7 @@ from pathlib import PurePosixPath
 from typing import Any, Optional
 
 from .errors import WbiError
-from .http import AUTH_TIMEOUT, BiliHttpClient
+from .http import AUTH_TIMEOUT, BiliHttpClient, host_matches_domain
 
 NAV_API = "https://api.bilibili.com/x/web-interface/nav"
 
@@ -107,7 +107,7 @@ def _key_from_url(value: object) -> str:
             raise ValueError
     except ValueError as exc:
         raise WbiError("WBI key URL 格式无效") from exc
-    if parsed.scheme != "https" or not (hostname == "hdslb.com" or hostname.endswith(".hdslb.com")):
+    if parsed.scheme != "https" or not host_matches_domain(hostname, "hdslb.com"):
         raise WbiError("WBI key URL 来源无效")
     key = PurePosixPath(parsed.path).stem
     if not _KEY_PATTERN.fullmatch(key):
@@ -194,13 +194,14 @@ class WbiSigner:
         endpoint: str,
         params: Mapping[str, str | int],
         *,
+        headers: Optional[Mapping[str, str]] = None,
         timeout: Optional[float] = None,
     ) -> dict[str, Any]:
         """Fetch a WBI-signed endpoint, refreshing keys once if Bilibili returns -403."""
         query = encode_signed_query(self.sign(params))
-        payload = self._http.get_json(f"{endpoint}?{query}", timeout=timeout)
+        payload = self._http.get_json(f"{endpoint}?{query}", headers=headers, timeout=timeout)
         if payload.get("code") == -403:
             self.refresh_keys()
             query = encode_signed_query(self.sign(params))
-            payload = self._http.get_json(f"{endpoint}?{query}", timeout=timeout)
+            payload = self._http.get_json(f"{endpoint}?{query}", headers=headers, timeout=timeout)
         return payload

@@ -16,10 +16,9 @@ from ..core.errors import (
     HttpStatusError,
     NetworkError,
     RateLimitedError,
-    SessionExpiredError,
 )
 from ..core.events import CancelToken
-from ..core.http import DEFAULT_TIMEOUT, BiliHttpClient
+from ..core.http import DEFAULT_TIMEOUT, BiliHttpClient, unwrap_api_data
 from ..core.models import CommentFields, CommentSort
 from ..core.wbi import WbiSigner
 
@@ -153,18 +152,13 @@ def _parse_count(value: object) -> Optional[int]:
 
 
 def _unwrap_comment_data(payload: dict[str, Any]) -> dict[str, Any]:
-    code = payload.get("code")
-    if type(code) is not int or code != 0:
-        if code == -101:
-            raise SessionExpiredError("登录已失效，请运行 bili-dl auth login 后重试")
-        if code == -352:
-            raise RateLimitedError("请求被 B 站风控拒绝，请稍后重试")
-        detail = f"错误码 {code}" if type(code) is int else "异常响应"
-        raise CommentProtocolError(f"获取评论失败：{detail}")
-    data = payload.get("data")
-    if not isinstance(data, dict):
-        raise CommentProtocolError("评论响应数据格式异常")
-    return data
+    """Delegate Bilibili envelope/risk code checks to Core ``unwrap_api_data``."""
+    try:
+        return unwrap_api_data(payload, stage="获取评论")
+    except NetworkError as exc:
+        if isinstance(exc, RateLimitedError):
+            raise
+        raise CommentProtocolError(exc.message) from exc
 
 
 def _sleep_cancelable(delay: float, cancel: Optional[CancelToken]) -> None:
@@ -188,6 +182,8 @@ def _retry(
             return operation()
         except NetworkError as exc:
             if not replay_safe:
+                if isinstance(exc, RateLimitedError):
+                    raise
                 raise CommentProtocolError(
                     "热门分页请求失败，进度可能已推进；请重新运行，避免重试漏页"
                 ) from exc

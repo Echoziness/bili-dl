@@ -20,8 +20,8 @@ from bili_dl.core import (
 
 
 def test_sanitize_segment_handles_windows_reserved_and_utf8_byte_cap() -> None:
-    assert sanitize_segment("CON") == "CON_"
-    assert sanitize_segment("nul.txt") == "nul.txt_"
+    assert sanitize_segment("CON") == "_CON"
+    assert sanitize_segment("nul.txt") == "_nul.txt"
     assert sanitize_segment("a:b/c*d?e") == "a_b_c_d_e"
     assert sanitize_segment("   ...  ") == "item"
 
@@ -52,6 +52,7 @@ def test_render_output_path_sanitizes_values_and_preserves_subdirectories(tmp_pa
         "{unknown_field}",
         "{title!r}",
         "{part:invalid}",
+        "{part:9999999999d}",
     ],
 )
 def test_render_output_path_rejects_unsafe_or_invalid_templates(
@@ -59,6 +60,43 @@ def test_render_output_path_rejects_unsafe_or_invalid_templates(
 ) -> None:
     with pytest.raises(ConfigError):
         render_output_path(tmp_path, bad_template, {"title": "ok", "part": 1}, extension="mp4")
+
+
+def test_render_output_path_preserves_identity_fields_on_long_cjk_titles(tmp_path: Path) -> None:
+    long_title = "超长标题测试" * 20  # 120 CJK chars = 360 UTF-8 bytes
+    p1 = render_output_path(
+        tmp_path,
+        "{title} [{bvid}] p{part}",
+        {"title": long_title, "bvid": "BV1ra411d7xU", "part": 1},
+        extension="mp4",
+    )
+    p2 = render_output_path(
+        tmp_path,
+        "{title} [{bvid}] p{part}",
+        {"title": long_title, "bvid": "BV1ra411d7xU", "part": 2},
+        extension="mp4",
+    )
+    assert p1 != p2
+    assert p1.name.endswith("[BV1ra411d7xU] p1.mp4")
+    assert p2.name.endswith("[BV1ra411d7xU] p2.mp4")
+    assert len(p1.name.encode("utf-8")) <= 255
+
+    zh = render_output_path(
+        tmp_path,
+        "{title} [{bvid}] p{part}.{lan}",
+        {"title": long_title, "bvid": "BV1ra411d7xU", "part": 1, "lan": "zh-CN"},
+        extension="srt",
+    )
+    en = render_output_path(
+        tmp_path,
+        "{title} [{bvid}] p{part}.{lan}",
+        {"title": long_title, "bvid": "BV1ra411d7xU", "part": 1, "lan": "en-US"},
+        extension="srt",
+    )
+    assert zh != en
+    assert zh.name.endswith("[BV1ra411d7xU] p1.zh-CN.srt")
+    assert en.name.endswith("[BV1ra411d7xU] p1.en-US.srt")
+    assert len(zh.name.encode("utf-8")) <= 255
 
 
 def test_resolve_destination_handles_skip_overwrite_rename_and_zero_byte(tmp_path: Path) -> None:
@@ -112,3 +150,17 @@ def test_atomic_write_text_preserves_bom_and_crlf(tmp_path: Path) -> None:
     txt = tmp_path / "note.txt"
     atomic_write_text(txt, "hello\n", encoding="utf-8-sig", newline="\r\n")
     assert txt.read_bytes() == b"\xef\xbb\xbfhello\r\n"
+
+
+def test_atomic_publish_honors_cancel_token_and_cleans_staged_file(tmp_path: Path) -> None:
+    from bili_dl.core import CancelledError, CancelToken
+
+    dest = tmp_path / "out.mp4"
+    staged = tmp_path / "staged.mp4"
+    staged.write_bytes(b"data")
+    token = CancelToken()
+    token.cancel()
+    with pytest.raises(CancelledError):
+        atomic_publish(staged, dest, ConflictPolicy.OVERWRITE, cancel=token)
+    assert not dest.exists()
+    assert not staged.exists()

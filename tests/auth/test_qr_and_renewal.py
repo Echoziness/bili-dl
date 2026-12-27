@@ -23,6 +23,7 @@ from bili_dl.auth import (
 from bili_dl.core import (
     AuthError,
     AuthLockError,
+    BiliHttpClient,
     CancelledError,
     CancelToken,
     NotLoggedInError,
@@ -323,3 +324,80 @@ def test_auth_service_logout_revokes_remote_session_and_cleans_corrupt_store(
     assert res_corrupt.remote_revoked is False
     assert any(w.code == "remote_logout_skipped" for w in res_corrupt.warnings)
     assert not file_store.session_path.exists()
+
+
+def test_refresh_session_rejects_unchanged_credential_fingerprint() -> None:
+    from bili_dl.auth import refresh
+    from bili_dl.core.errors import AuthError
+
+    cred = Credential(sessdata="same_sess", bili_jct="same_csrf")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.startswith("/correspond/1/"):
+            return httpx.Response(200, text='<div id="1-name">csrf123</div>')
+        if request.url.path == "/x/passport-login/web/cookie/refresh":
+            # Server returns code=0 and new refresh_token, but omits Set-Cookie.
+            return httpx.Response(200, json={"code": 0, "data": {"refresh_token": "new_rt"}})
+        return httpx.Response(404)
+
+    with (
+        BiliHttpClient(
+            cookies=cred.to_httpx_cookies(), transport=httpx.MockTransport(handler)
+        ) as http,
+        pytest.raises(AuthError) as exc_info,
+    ):
+        refresh.refresh_session(http, cred, "old_rt", 1700000000000)
+    assert "未返回新的登录凭证" in exc_info.value.message
+
+
+def test_renewal_clears_pending_confirm_on_business_rejection_but_keeps_on_network_error() -> None:
+    cred = Credential(sessdata="live_sess", bili_jct="live_csrf")
+    initial = SessionSnapshot(
+        credential=cred,
+        renewal=RenewalState(
+            refresh_token="rt_new",
+            session_fingerprint=cred.fingerprint,
+            last_check_utc="2026-01-01",
+            pending_confirm_token="rt_stale",
+        ),
+    )
+
+    # 1) Transient network error keeps pending_confirm_token for next retry.
+    store_net = MemorySessionStore(initial)
+
+    def net_fail(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/x/web-interface/nav":
+            return httpx.Response(200, json={"code": 0, "data": {"isLogin": True, "mid": 1}})
+        raise httpx.ConnectError("offline")
+
+    warnings_net: list[WarningInfo] = []
+    svc_net = AuthService(
+        store_net, transport=httpx.MockTransport(net_fail), utc_today=lambda: "2026-01-02"
+    )
+    svc_net.ensure_session(on_warning=warnings_net.append)
+    snap_net = store_net.load()
+    assert snap_net is not None and snap_net.renewal is not None
+    assert snap_net.renewal.pending_confirm_token == "rt_stale"
+
+    # 2) Deterministic business rejection (code != 0) clears pending_confirm_token and proceeds.
+    store_biz = MemorySessionStore(initial)
+
+    def biz_reject(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/x/web-interface/nav":
+            return httpx.Response(200, json={"code": 0, "data": {"isLogin": True, "mid": 1}})
+        if request.url.path == "/x/passport-login/web/confirm/refresh":
+            return httpx.Response(200, json={"code": 86095, "message": "already retired"})
+        if request.url.path == "/x/passport-login/web/cookie/info":
+            return httpx.Response(200, json={"code": 0, "data": {"refresh": False}})
+        return httpx.Response(404)
+
+    warnings_biz: list[WarningInfo] = []
+    svc_biz = AuthService(
+        store_biz, transport=httpx.MockTransport(biz_reject), utc_today=lambda: "2026-01-02"
+    )
+    svc_biz.ensure_session(on_warning=warnings_biz.append)
+    snap_biz = store_biz.load()
+    assert snap_biz is not None and snap_biz.renewal is not None
+    assert snap_biz.renewal.pending_confirm_token is None
+    assert snap_biz.renewal.last_check_utc == "2026-01-02"
+    assert any(w.code == "renewal_confirm_pending_cleared" for w in warnings_biz)

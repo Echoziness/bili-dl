@@ -205,3 +205,55 @@ def test_wbi_signer_refreshes_keys_once_on_403() -> None:
     assert payload == {"code": 0, "data": {"ok": True}}
     assert nav_calls == 2 and api_calls == 2
     assert json.dumps(payload)
+
+
+def test_http_get_bytes_streams_and_cuts_off_at_max_bytes() -> None:
+    from bili_dl.core.errors import NetworkError
+
+    chunks_yielded = 0
+
+    class OversizedStream(httpx.SyncByteStream):
+        def __iter__(self):
+            nonlocal chunks_yielded
+            for _ in range(10):
+                chunks_yielded += 1
+                yield b"a" * 100
+
+    with (
+        BiliHttpClient(
+            transport=httpx.MockTransport(lambda _r: httpx.Response(200, stream=OversizedStream()))
+        ) as http,
+        pytest.raises(NetworkError),
+    ):
+        http.get_bytes("https://i0.hdslb.com/big.jpg", max_bytes=250)
+    # Aborts on the 3rd chunk (300 > 250) instead of buffering all 10 chunks.
+    assert chunks_yielded == 3
+
+
+def test_http_resolve_redirect_stops_at_bilibili_and_blocks_untrusted_port() -> None:
+    from bili_dl.core.errors import ConfigError, InvalidReferenceError
+
+    hits: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hits.append(str(request.url))
+        if request.url.path == "/ok":
+            return httpx.Response(
+                302, headers={"Location": "https://www.bilibili.com/video/BV1ra411d7xU/"}
+            )
+        if request.url.path == "/badport":
+            return httpx.Response(
+                302, headers={"Location": "https://www.bilibili.com:8443/video/BV1ra411d7xU/"}
+            )
+        return httpx.Response(412)
+
+    with BiliHttpClient(transport=httpx.MockTransport(handler)) as http:
+        target = http.resolve_redirect("https://b23.tv/ok")
+        assert target == "https://www.bilibili.com/video/BV1ra411d7xU/"
+        assert hits == ["https://b23.tv/ok"]
+
+        with pytest.raises(InvalidReferenceError):
+            http.resolve_redirect("https://b23.tv/badport")
+
+    with pytest.raises(ConfigError):
+        BiliHttpClient(proxy="socks4://127.0.0.1:1080")

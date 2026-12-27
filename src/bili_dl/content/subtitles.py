@@ -240,6 +240,7 @@ class SubtitleService:
         cancel: Optional[CancelToken] = None,
     ) -> TaskResult:
         task_id = uuid.uuid4().hex[:8]
+        artifacts: list[Artifact] = []
         try:
             if cancel is not None:
                 cancel.raise_if_cancelled()
@@ -251,7 +252,6 @@ class SubtitleService:
             emit_event(on_event, StageEvent(task_id=task_id, stage="resolving", detail=target))
             meta = resolve_video_meta(http, target, parts=request.parts)
 
-            artifacts: list[Artifact] = []
             public_http = http.public()
 
             for page in meta.selected_parts:
@@ -325,7 +325,7 @@ class SubtitleService:
                         atomic_write_text(
                             staged_srt, srt_text, encoding="utf-8-sig", newline="\r\n"
                         )
-                        published, skipped = atomic_publish(staged_srt, dest, policy)
+                        published, skipped = atomic_publish(staged_srt, dest, policy, cancel=cancel)
 
                     art = Artifact(
                         ArtifactKind.SUBTITLE,
@@ -344,6 +344,16 @@ class SubtitleService:
                 target=target, status=TaskStatus.SUCCEEDED, artifacts=tuple(artifacts)
             )
         except CancelledError as exc:
-            return TaskResult(target=target, status=TaskStatus.CANCELLED, error=exc.to_info())
+            return TaskResult(
+                target=target,
+                status=TaskStatus.CANCELLED,
+                artifacts=tuple(artifacts),
+                error=exc.to_info(),
+            )
         except BiliError as exc:
-            return TaskResult(target=target, status=TaskStatus.FAILED, error=exc.to_info())
+            return TaskResult(
+                target=target,
+                status=TaskStatus.PARTIAL if artifacts else TaskStatus.FAILED,
+                artifacts=tuple(artifacts),
+                error=exc.to_info(),
+            )
