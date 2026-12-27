@@ -119,6 +119,23 @@ def prefer_commercial_url(
     return base_url, False
 
 
+def _interleave_by_host(urls: list[str]) -> list[str]:
+    """Round-robin URLs by hostname within one tier so failover hits a different edge pool first."""
+    if len(urls) <= 1:
+        return urls
+    buckets: dict[str, list[str]] = {}
+    for url in urls:
+        parsed = _split_http_url(url)
+        host = (parsed.hostname or "").lower() if parsed else ""
+        buckets.setdefault(host, []).append(url)
+    ordered: list[str] = []
+    while any(buckets.values()):
+        for queue in buckets.values():
+            if queue:
+                ordered.append(queue.pop(0))
+    return ordered
+
+
 def rank_stream_urls(
     base_url: str,
     backup_urls: Optional[Sequence[str]] = None,
@@ -126,7 +143,8 @@ def rank_stream_urls(
     """Return deduplicated valid HTTP(S) candidate URLs ordered by CDN tier.
 
     Order: official commercial UPOS -> other non-PCDN -> PCDN/MCDN fallback,
-    preserving relative server order within each tier without modifying URLs.
+    interleaving distinct hostnames within each tier so failover tries a new
+    mirror pool immediately without modifying signed URLs.
     """
     seen: set[str] = set()
     upos: list[str] = []
@@ -146,7 +164,11 @@ def rank_stream_urls(
             other.append(candidate)
         else:
             pcdn.append(candidate)
-    return (*upos, *other, *pcdn)
+    return (
+        *_interleave_by_host(upos),
+        *_interleave_by_host(other),
+        *_interleave_by_host(pcdn),
+    )
 
 
 def sanitize_diagnostic(text: str) -> str:

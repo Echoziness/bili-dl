@@ -73,3 +73,10 @@ def test_rank_stream_urls_orders_upos_then_non_pcdn_then_pcdn_and_deduplicates()
         [mountain, bcache, upos_1, "", "file:///etc/passwd", upos_1, upos_2, mcdn],
     )
     assert ranked == (upos_1, upos_2, bcache, mcdn, mountain)
+
+
+def test_rank_stream_urls_interleaves_distinct_hosts_within_tier() -> None:
+    hw_a = "https://upos-sz-mirrorhw.bilivideo.com/1.m4s?n=1"
+    hw_b = "https://upos-sz-mirrorhw.bilivideo.com/1.m4s?n=2"
+    hwb = "https://upos-sz-mirrorhwb.bilivideo.com/1.m4s?n=3"
+    assert cdn.rank_stream_urls(hw_a, [hw_b, hwb]) == (hw_a, hwb, hw_b)

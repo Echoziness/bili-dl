@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Slow UPOS mirror failover & Web cancel button stability** (`media/cdn.py`, `media/stream.py`, `web/static/app.js`): Interleaved distinct CDN hostnames within the same tier so failover switches to a different mirror pool immediately; added sustained low-speed detection (`< 512 KiB/s` over 4s after warmup when another non-PCDN mirror remains) to seamlessly resume via HTTP `Range` without ever downgrading into PCDN for slowness or aborting single-node connections; updated the Web/Desktop task dock to mutate progress text, live download speed, and progress bar in place instead of recreating the Cancel button on every SSE progress event.
+
 ## [1.5.2] - 2026-12-27
 
 ### Fixed

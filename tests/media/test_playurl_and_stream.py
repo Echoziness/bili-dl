@@ -409,3 +409,134 @@ def test_download_stream_resets_when_failover_cdn_reports_mismatched_total(tmp_p
     assert res.bytes_written == len(full_payload)
     assert dest.read_bytes() == full_payload
     assert ("cdn2.bilivideo.com", None) in seen
+
+
+def test_download_stream_switches_to_backup_on_sustained_low_speed_with_range_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 3 MiB payload (> 2 MiB remaining threshold) so slow-node switch triggers.
+    chunk = b"A" * (64 * 1024)
+    total_size = 48 * len(chunk)  # 3 MiB
+    full_payload = chunk * 48
+    now = [0.0]
+
+    monkeypatch.setattr(stream.time, "monotonic", lambda: now[0])
+
+    class SlowFirstNodeStream(httpx.SyncByteStream):
+        def __iter__(self):
+            # Warmup (t=0 -> t=3.5s) + slow window (t=3.5s -> t=8.0s): only 128 KiB in 4.5s (~28 KiB/s).
+            now[0] = 0.5
+            yield chunk
+            now[0] = 3.5
+            yield chunk
+            now[0] = 8.0
+            yield chunk
+            # Must have switched away before yielding the rest of the file.
+            raise AssertionError("slow node was not aborted for failover")
+
+    seen: list[tuple[str, str | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        rng = request.headers.get("range")
+        seen.append((request.url.host or "", rng))
+        if request.url.host == "slow.bilivideo.com":
+            return httpx.Response(
+                200,
+                headers={"Content-Length": str(total_size)},
+                stream=SlowFirstNodeStream(),
+            )
+        assert rng is not None and rng.startswith("bytes=")
+        offset = int(rng.removeprefix("bytes=").rstrip("-"))
+        return httpx.Response(
+            206,
+            headers={
+                "Content-Range": f"bytes {offset}-{total_size - 1}/{total_size}",
+                "Content-Length": str(total_size - offset),
+            },
+            content=full_payload[offset:],
+        )
+
+    dest = tmp_path / "video.m4s"
+    with BiliHttpClient(transport=httpx.MockTransport(handler)) as http:
+        res = stream.download_stream(
+            http,
+            ["https://slow.bilivideo.com/v.m4s", "https://fast.bilivideo.com/v.m4s"],
+            dest,
+        )
+
+    assert res.bytes_written == total_size
+    assert res.used_url_index == 1 and res.used_fallback_cdn is True
+    assert dest.read_bytes() == full_payload
+    assert seen == [
+        ("slow.bilivideo.com", None),
+        ("fast.bilivideo.com", f"bytes={3 * len(chunk)}-"),
+    ]
+
+
+def test_download_stream_does_not_abort_slow_last_node(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chunk = b"B" * (64 * 1024)
+    total_size = 40 * len(chunk)  # 2.5 MiB
+    now = [0.0]
+    monkeypatch.setattr(stream.time, "monotonic", lambda: now[0])
+
+    class SlowOnlyNodeStream(httpx.SyncByteStream):
+        def __iter__(self):
+            for _ in range(40):
+                now[0] += 1.0  # 64 KiB/s (< 512 KiB/s), but no backup URL exists
+                yield chunk
+
+    dest = tmp_path / "only.m4s"
+    with BiliHttpClient(
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(
+                200,
+                headers={"Content-Length": str(total_size)},
+                stream=SlowOnlyNodeStream(),
+            )
+        )
+    ) as http:
+        res = stream.download_stream(http, ["https://only-slow.bilivideo.com/v.m4s"], dest)
+
+    assert res.bytes_written == total_size
+    assert res.used_url_index == 0 and res.used_fallback_cdn is False
+
+
+def test_download_stream_never_slow_switches_from_upos_into_pcdn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chunk = b"C" * (64 * 1024)
+    total_size = 40 * len(chunk)  # 2.5 MiB
+    now = [0.0]
+    monkeypatch.setattr(stream.time, "monotonic", lambda: now[0])
+    seen_hosts: list[str] = []
+
+    class SlowUposStream(httpx.SyncByteStream):
+        def __iter__(self):
+            for _ in range(40):
+                now[0] += 1.0  # 64 KiB/s (< 512 KiB/s)
+                yield chunk
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_hosts.append(request.url.host or "")
+        return httpx.Response(
+            200,
+            headers={"Content-Length": str(total_size)},
+            stream=SlowUposStream(),
+        )
+
+    dest = tmp_path / "stay_upos.m4s"
+    with BiliHttpClient(transport=httpx.MockTransport(handler)) as http:
+        res = stream.download_stream(
+            http,
+            [
+                "https://upos-sz-mirrorhw.bilivideo.com/v.m4s",
+                "https://xy27x159x98x116xy.mcdn.bilivideo.cn/v.m4s",
+            ],
+            dest,
+        )
+
+    assert res.bytes_written == total_size
+    assert res.used_url_index == 0 and res.used_fallback_cdn is False
+    assert seen_hosts == ["upos-sz-mirrorhw.bilivideo.com"]

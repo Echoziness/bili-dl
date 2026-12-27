@@ -271,16 +271,27 @@ function renderVideoCard() {
 
 // ── Floating Dock, Account & QR ───────────────────────────────────
 
+const dockView = { key: "", title: null, sub: null, progress: null, cancelBtn: null };
+
+function fmtSpeed(bytesPerSec) {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return "";
+  if (bytesPerSec >= 1024 * 1024) return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
+  return `${Math.max(1, Math.round(bytesPerSec / 1024))} KB/s`;
+}
+
 function renderDock() {
   const dock = $("task-dock");
   const task = state.activeTask || state.finishedTask;
   if (!task) {
     dock.classList.add("hidden");
-    clear(dock);
+    if (dockView.key) {
+      clear(dock);
+      dockView.key = "";
+      dockView.title = dockView.sub = dockView.progress = dockView.cancelBtn = null;
+    }
     return;
   }
   dock.classList.remove("hidden");
-  clear(dock);
 
   const running = task.status === "running";
   const stage = state.stageLabels[task.stage] || task.stage || "";
@@ -288,7 +299,8 @@ function renderDock() {
   let pct = null;
   if (running && task.progress?.total > 0) {
     pct = Math.min(100, Math.round((task.progress.completed / task.progress.total) * 100));
-    sub = `${task.progress.label || stage} · ${pct}%`;
+    const speedText = fmtSpeed(task.progress.speed);
+    sub = `${task.progress.label || stage} · ${pct}%${speedText ? ` · ${speedText}` : ""}`;
   } else if (!running && task.status === "partial") {
     const reason = task.error?.message ? `：${task.error.message}` : "";
     const saved = task.artifacts?.length ? `已保存 ${task.artifacts.length} 个文件，部分项失败` : "部分项未完成";
@@ -299,28 +311,68 @@ function renderDock() {
     sub = `已保存 ${task.artifacts.length} 个文件：${task.artifacts[0].path}`;
   }
 
-  const actions = el("div", { class: "drawer-controls" });
-  if (running) {
-    actions.appendChild(el("button", { type: "button", class: "btn btn-danger btn-sm", onClick: () => postJson("/api/tasks/cancel").catch(onApiErr) }, "取消"));
-  } else {
-    if (task.artifacts?.[0]?.path) {
-      const firstPath = task.artifacts[0].path;
-      if (state.app?.mode?.desktop_shell) {
-        actions.appendChild(el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => postJson("/api/desktop/reveal", { path: firstPath }).catch(onApiErr) }, "打开文件夹"));
+  const firstPath = task.artifacts?.[0]?.path || "";
+  const key = running
+    ? `running:${task.id || ""}`
+    : `done:${task.id || ""}:${task.status}:${firstPath}`;
+
+  // Rebuild controls only when task identity or running/finished mode changes so high-frequency
+  // SSE progress updates mutate text/bar in place without destroying the Cancel button mid-click.
+  if (dockView.key !== key) {
+    clear(dock);
+    const titleEl = el("div", { class: "dock-title" });
+    const subEl = el("div", { class: "dock-sub" });
+    const actions = el("div", { class: "drawer-controls" });
+    let cancelBtn = null;
+    if (running) {
+      cancelBtn = el(
+        "button",
+        {
+          type: "button",
+          class: "btn btn-danger btn-sm",
+          onClick: () => {
+            if (cancelBtn.disabled) return;
+            cancelBtn.disabled = true;
+            cancelBtn.textContent = "正在取消…";
+            postJson("/api/tasks/cancel").catch((err) => {
+              cancelBtn.disabled = false;
+              cancelBtn.textContent = "取消";
+              onApiErr(err);
+            });
+          },
+        },
+        "取消",
+      );
+      actions.appendChild(cancelBtn);
+    } else {
+      if (firstPath) {
+        if (state.app?.mode?.desktop_shell) {
+          actions.appendChild(el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => postJson("/api/desktop/reveal", { path: firstPath }).catch(onApiErr) }, "打开文件夹"));
+        }
+        actions.appendChild(el("button", { type: "button", class: "btn btn-secondary btn-sm", onClick: () => copyText(firstPath, "已复制文件路径") }, "复制路径"));
       }
-      actions.appendChild(el("button", { type: "button", class: "btn btn-secondary btn-sm", onClick: () => copyText(firstPath, "已复制文件路径") }, "复制路径"));
+      actions.appendChild(el("button", { type: "button", class: "btn btn-ghost btn-sm", onClick: () => { state.finishedTask = null; renderDock(); } }, "关闭"));
     }
-    actions.appendChild(el("button", { type: "button", class: "btn btn-ghost btn-sm", onClick: () => { state.finishedTask = null; renderDock(); } }, "关闭"));
+    dock.appendChild(el("div", { class: "dock-row" }, el("div", {}, titleEl, subEl), actions));
+    const progressEl = running ? el("progress", { max: "100" }) : null;
+    if (progressEl) dock.appendChild(progressEl);
+    dockView.key = key;
+    dockView.title = titleEl;
+    dockView.sub = subEl;
+    dockView.progress = progressEl;
+    dockView.cancelBtn = cancelBtn;
   }
-  dock.appendChild(
-    el(
-      "div",
-      { class: "dock-row" },
-      el("div", {}, el("div", { class: "dock-title" }, task.label || "任务"), el("div", { class: "dock-sub" }, sub)),
-      actions,
-    ),
-  );
-  if (running) dock.appendChild(pct !== null ? el("progress", { max: "100", value: String(pct) }) : el("progress"));
+
+  dockView.title.textContent = task.label || "任务";
+  dockView.sub.textContent = sub;
+  if (dockView.progress) {
+    if (pct !== null) {
+      dockView.progress.max = 100;
+      dockView.progress.value = pct;
+    } else {
+      dockView.progress.removeAttribute("value");
+    }
+  }
 }
 
 function renderKv(node, pairs) {

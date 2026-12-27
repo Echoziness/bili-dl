@@ -18,10 +18,14 @@ import httpx
 from ..core.errors import ErrorCode, MediaError
 from ..core.events import CancelToken, EventSink, ProgressEvent, emit_event
 from ..core.http import DEFAULT_TIMEOUT, REFERER, BiliHttpClient
-from .cdn import sanitize_diagnostic
+from .cdn import is_pcdn_url, sanitize_diagnostic
 
 _RETRIES_PER_URL = 2
 _PROGRESS_INTERVAL_SECONDS = 0.1
+_SLOW_WARMUP_SECONDS = 3.0
+_SLOW_WINDOW_SECONDS = 4.0
+_SLOW_MIN_BYTES_PER_SECOND = 512 * 1024
+_SLOW_MIN_REMAINING_BYTES = 2 * 1024 * 1024
 _CONTENT_RANGE_RE = re.compile(r"^bytes\s+(\d+)-(\d+)/(\d+|\*)$", re.IGNORECASE)
 
 
@@ -92,6 +96,7 @@ def _stream_attempt(
     timeout: float,
     offset: int,
     state: _TransferState,
+    allow_slow_switch: bool,
     label: str,
     task_id: str,
     on_event: Optional[EventSink],
@@ -122,6 +127,8 @@ def _stream_attempt(
             open_mode = "ab" if append_mode else "wb"
             started_at = time.monotonic()
             session_bytes = 0
+            window_start = started_at
+            window_bytes = 0
             last_emit = 0.0
 
             with dest.open(open_mode) as handle:
@@ -134,8 +141,28 @@ def _stream_attempt(
                     size = len(chunk)
                     written += size
                     session_bytes += size
+                    window_bytes += size
 
                     now = time.monotonic()
+                    if allow_slow_switch:
+                        if now - started_at < _SLOW_WARMUP_SECONDS:
+                            window_start = now
+                            window_bytes = 0
+                        elif now - window_start >= _SLOW_WINDOW_SECONDS:
+                            window_speed = window_bytes / max(now - window_start, 1e-3)
+                            remaining = (
+                                effective_total - written if effective_total is not None else None
+                            )
+                            if window_speed < _SLOW_MIN_BYTES_PER_SECOND and (
+                                remaining is None or remaining > _SLOW_MIN_REMAINING_BYTES
+                            ):
+                                raise _RetryableStreamError(
+                                    f"当前节点速率过低（{window_speed / 1024:.0f} KiB/s），切换备用节点",
+                                    switch_url=True,
+                                )
+                            window_start = now
+                            window_bytes = 0
+
                     if now - last_emit >= _PROGRESS_INTERVAL_SECONDS:
                         elapsed = max(now - started_at, 1e-3)
                         speed = session_bytes / elapsed
@@ -181,6 +208,7 @@ def _try_url(
     dest: Path,
     *,
     state: _TransferState,
+    allow_slow_switch: bool,
     referer: str,
     timeout: float,
     label: str,
@@ -207,6 +235,7 @@ def _try_url(
                 timeout=timeout,
                 offset=offset,
                 state=state,
+                allow_slow_switch=allow_slow_switch,
                 label=label,
                 task_id=task_id,
                 on_event=on_event,
@@ -243,11 +272,15 @@ def download_stream(
     last_error = "未知下载错误"
 
     for url_idx, url in enumerate(urls):
+        # Only proactively switch away from a slow node when another non-PCDN mirror
+        # remains; keep PCDN strictly as a hard-failure fallback.
+        has_non_pcdn_backup = any(not is_pcdn_url(u) for u in urls[url_idx + 1 :])
         outcome, last_error = _try_url(
             public_http,
             url,
             dest,
             state=state,
+            allow_slow_switch=has_non_pcdn_backup,
             referer=referer,
             timeout=timeout,
             label=label,
