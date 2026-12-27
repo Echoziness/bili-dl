@@ -13,6 +13,7 @@ from ..core.events import (
     CancelToken,
     EventSink,
     StageEvent,
+    WarningEvent,
     emit_event,
 )
 from ..core.fs import (
@@ -30,8 +31,11 @@ from ..core.models import (
     CoverRequest,
     TaskResult,
     TaskStatus,
+    WarningInfo,
 )
 from ..targets.resolver import resolve_video_meta
+
+_MAX_COVER_BYTES = 20 * 1024 * 1024
 
 _EXT_FROM_URL: dict[str, str] = {
     ".jpg": "jpg",
@@ -79,6 +83,13 @@ class CoverService:
         cancel: Optional[CancelToken] = None,
     ) -> TaskResult:
         task_id = uuid.uuid4().hex[:8]
+        warnings: list[WarningInfo] = []
+
+        def add_warning(code: str, message: str) -> None:
+            info = WarningInfo(code, message)
+            warnings.append(info)
+            emit_event(on_event, WarningEvent(task_id=task_id, code=code, message=message))
+
         try:
             if cancel is not None:
                 cancel.raise_if_cancelled()
@@ -130,7 +141,9 @@ class CoverService:
                 on_event,
                 StageEvent(task_id=task_id, stage="downloading", detail="cover"),
             )
-            payload, content_type = http.public().get_bytes(meta.cover_url, timeout=DEFAULT_TIMEOUT)
+            payload, content_type = http.public().get_bytes(
+                meta.cover_url, timeout=DEFAULT_TIMEOUT, max_bytes=_MAX_COVER_BYTES
+            )
 
             if cancel is not None:
                 cancel.raise_if_cancelled()
@@ -143,10 +156,10 @@ class CoverService:
                 output_dir, template, variables, extension=ext, fallback_stem="cover"
             )
             emit_event(on_event, StageEvent(task_id=task_id, stage="publishing", detail=dest.name))
-            with staging_dir(output_dir) as stage:
+            with staging_dir(output_dir, on_warning=add_warning) as stage:
                 staged_cover = stage / f"cover.{ext}"
                 staged_cover.write_bytes(payload)
-                published, skipped = atomic_publish(staged_cover, dest, policy)
+                published, skipped = atomic_publish(staged_cover, dest, policy, cancel=cancel)
 
             art = Artifact(
                 ArtifactKind.COVER,
@@ -159,8 +172,20 @@ class CoverService:
             )
             emit_event(on_event, ArtifactEvent(task_id=task_id, artifact=art))
             status = TaskStatus.SKIPPED if skipped else TaskStatus.SUCCEEDED
-            return TaskResult(target=target, status=status, artifacts=(art,))
+            return TaskResult(
+                target=target, status=status, artifacts=(art,), warnings=tuple(warnings)
+            )
         except CancelledError as exc:
-            return TaskResult(target=target, status=TaskStatus.CANCELLED, error=exc.to_info())
+            return TaskResult(
+                target=target,
+                status=TaskStatus.CANCELLED,
+                warnings=tuple(warnings),
+                error=exc.to_info(),
+            )
         except BiliError as exc:
-            return TaskResult(target=target, status=TaskStatus.FAILED, error=exc.to_info())
+            return TaskResult(
+                target=target,
+                status=TaskStatus.FAILED,
+                warnings=tuple(warnings),
+                error=exc.to_info(),
+            )

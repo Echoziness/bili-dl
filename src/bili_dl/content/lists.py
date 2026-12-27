@@ -646,7 +646,13 @@ class ListService:
         """Atomically persist an already-fetched :class:`VideoList` as a batch manifest."""
         tid = task_id or uuid.uuid4().hex[:8]
         effective_target = target or vlist.source_url
-        warnings = vlist.warnings
+        warnings = list(vlist.warnings)
+
+        def add_warning(code: str, message: str) -> None:
+            info = WarningInfo(code, message)
+            warnings.append(info)
+            emit_event(on_event, WarningEvent(task_id=tid, code=code, message=message))
+
         try:
             explicit_file = (
                 expand_path(request.output_file) if request.output_file is not None else None
@@ -673,12 +679,12 @@ class ListService:
                     effective_target,
                     TaskStatus.SKIPPED,
                     artifacts=(art,),
-                    warnings=warnings,
+                    warnings=tuple(warnings),
                 )
 
             content = render_batch_manifest(vlist, note=warnings[0].message if warnings else None)
             emit_event(on_event, StageEvent(task_id=tid, stage="writing", detail=dest.name))
-            with staging_dir(out_dir) as stage:
+            with staging_dir(out_dir, on_warning=add_warning) as stage:
                 tmp_path = stage / "list.txt"
                 tmp_path.write_text(content, encoding="utf-8", newline="\n")
                 published, skipped = atomic_publish(
@@ -688,14 +694,17 @@ class ListService:
             art = Artifact(ArtifactKind.LIST, published, skipped=skipped, metadata=meta)
             emit_event(on_event, ArtifactEvent(task_id=tid, artifact=art))
             status = TaskStatus.SKIPPED if skipped else TaskStatus.SUCCEEDED
-            return TaskResult(effective_target, status, artifacts=(art,), warnings=warnings)
+            return TaskResult(effective_target, status, artifacts=(art,), warnings=tuple(warnings))
         except CancelledError as exc:
             return TaskResult(
-                effective_target, TaskStatus.CANCELLED, warnings=warnings, error=exc.to_info()
+                effective_target,
+                TaskStatus.CANCELLED,
+                warnings=tuple(warnings),
+                error=exc.to_info(),
             )
         except BiliError as exc:
             return TaskResult(
-                effective_target, TaskStatus.FAILED, warnings=warnings, error=exc.to_info()
+                effective_target, TaskStatus.FAILED, warnings=tuple(warnings), error=exc.to_info()
             )
 
     def export(

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Domain service cleanup & zero `C901` waivers** (`content/comments.py`, `media/postprocess.py`, `media/service.py`, `auth/service.py`, `content/{cover,digest,lists,subtitles}.py`):
+  - Decomposed `CommentService.download()` into a parse-once `_CommentExportSpec`, structured `_RootReplyBatch`, streaming `_CommentJsonWriter`, and `_stream_pages()`, removing its `# noqa: C901` suppression.
+  - Extracted media cover caching, FFmpeg container post-processing, and atomic publishing into `media/postprocess.py` with `EntryPublishSpec`, merged duplicated `SKIP` + `acodec` local-video reuse probing into a single pass, forwarded `max_bytes=20MiB` directly to `get_bytes()`, and tightened local test URL detection with `urlsplit()` hostname matching.
+  - Decomposed `AuthService._renew_if_due_locked()` into explicit state-machine step methods, bringing production `# noqa: C901` suppressions to zero.
+  - Standardized `staging_dir(..., on_warning=...)` and `atomic_publish(..., cancel=...)` propagation across all content publishers (plus 20 MiB streaming cap on `CoverService`), enforced via new AST architecture guards.
+
 ## [1.5.5] - 2026-12-27
 
 ### Added

@@ -626,3 +626,40 @@ def test_public_sdk_contract_snapshot() -> None:
         assert actual_values == expected_values, (
             f"Public enum {enum_name} members changed; update SemVer, CHANGELOG, and this snapshot."
         )
+
+
+def test_staging_and_atomic_publish_propagate_warnings_and_cancel() -> None:
+    """Every staging_dir/atomic_publish call in src/ must pass on_warning= and cancel=."""
+    offenders: list[str] = []
+    for py_file in sorted(SRC_ROOT.rglob("*.py")):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            fname = (
+                node.func.id
+                if isinstance(node.func, ast.Name)
+                else (node.func.attr if isinstance(node.func, ast.Attribute) else "")
+            )
+            kws = {kw.arg for kw in node.keywords if kw.arg}
+            if fname == "staging_dir" and "on_warning" not in kws:
+                offenders.append(
+                    f"{py_file.relative_to(SRC_ROOT)}:{node.lineno} staging_dir() missing on_warning="
+                )
+            elif fname == "atomic_publish" and "cancel" not in kws:
+                offenders.append(
+                    f"{py_file.relative_to(SRC_ROOT)}:{node.lineno} atomic_publish() missing cancel="
+                )
+    assert not offenders, "Propagate staging warnings and cancel tokens:\n" + "\n".join(offenders)
+
+
+def test_no_c901_complexity_suppressions_in_src() -> None:
+    """Keep all production functions under the Ruff C901 ceiling without noqa waivers."""
+    offenders: list[str] = []
+    for py_file in sorted(SRC_ROOT.rglob("*.py")):
+        for lineno, line in enumerate(py_file.read_text(encoding="utf-8").splitlines(), start=1):
+            if "noqa" in line and "C901" in line:
+                offenders.append(f"{py_file.relative_to(SRC_ROOT)}:{lineno}: {line.strip()}")
+    assert not offenders, (
+        "Remove # noqa: C901 waivers by decomposing complex functions:\n" + "\n".join(offenders)
+    )

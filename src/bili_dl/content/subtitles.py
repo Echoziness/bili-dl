@@ -25,6 +25,7 @@ from ..core.events import (
     CancelToken,
     EventSink,
     StageEvent,
+    WarningEvent,
     emit_event,
 )
 from ..core.fs import (
@@ -44,6 +45,7 @@ from ..core.models import (
     SubtitleRequest,
     TaskResult,
     TaskStatus,
+    WarningInfo,
 )
 from ..core.wbi import WbiSigner
 from ..targets.resolver import PageMeta, VideoMeta, resolve_video_meta
@@ -254,6 +256,13 @@ class SubtitleService:
     ) -> TaskResult:
         task_id = uuid.uuid4().hex[:8]
         artifacts: list[Artifact] = []
+        warnings: list[WarningInfo] = []
+
+        def add_warning(code: str, message: str) -> None:
+            info = WarningInfo(code, message)
+            warnings.append(info)
+            emit_event(on_event, WarningEvent(task_id=task_id, code=code, message=message))
+
         try:
             if cancel is not None:
                 cancel.raise_if_cancelled()
@@ -332,7 +341,7 @@ class SubtitleService:
                     payload = public_http.get_json(track.url, timeout=DEFAULT_TIMEOUT)
                     srt_text = cues_to_srt(payload.get("body"))
 
-                    with staging_dir(output_dir) as stage:
+                    with staging_dir(output_dir, on_warning=add_warning) as stage:
                         staged_srt = stage / "subtitle.srt"
                         # Fixed UTF-8 BOM + CRLF on all platforms for player compatibility.
                         atomic_write_text(
@@ -351,16 +360,23 @@ class SubtitleService:
 
             if artifacts and all(item.skipped for item in artifacts):
                 return TaskResult(
-                    target=target, status=TaskStatus.SKIPPED, artifacts=tuple(artifacts)
+                    target=target,
+                    status=TaskStatus.SKIPPED,
+                    artifacts=tuple(artifacts),
+                    warnings=tuple(warnings),
                 )
             return TaskResult(
-                target=target, status=TaskStatus.SUCCEEDED, artifacts=tuple(artifacts)
+                target=target,
+                status=TaskStatus.SUCCEEDED,
+                artifacts=tuple(artifacts),
+                warnings=tuple(warnings),
             )
         except CancelledError as exc:
             return TaskResult(
                 target=target,
                 status=TaskStatus.CANCELLED,
                 artifacts=tuple(artifacts),
+                warnings=tuple(warnings),
                 error=exc.to_info(),
             )
         except BiliError as exc:
@@ -368,5 +384,6 @@ class SubtitleService:
                 target=target,
                 status=TaskStatus.PARTIAL if artifacts else TaskStatus.FAILED,
                 artifacts=tuple(artifacts),
+                warnings=tuple(warnings),
                 error=exc.to_info(),
             )

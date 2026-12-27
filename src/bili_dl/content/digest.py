@@ -788,12 +788,19 @@ class DigestService:
         *,
         target: Optional[str] = None,
         on_event: Optional[EventSink] = None,
+        cancel: Optional[CancelToken] = None,
         task_id: Optional[str] = None,
     ) -> TaskResult:
         """Atomically persist an already-built :class:`VideoDigest` to disk."""
         tid = task_id or uuid.uuid4().hex[:8]
         payload = digest.payload
-        warnings = digest.warnings
+        warnings = list(digest.warnings)
+
+        def add_warning(code: str, message: str) -> None:
+            info = WarningInfo(code, message)
+            warnings.append(info)
+            emit_event(on_event, WarningEvent(task_id=tid, code=code, message=message))
+
         raw_video = payload.get("video")
         video: dict[str, Any] = raw_video if isinstance(raw_video, dict) else {}
         raw_owner = video.get("owner")
@@ -802,6 +809,8 @@ class DigestService:
         effective_target = target or bvid or "digest"
         try:
             self._validate_request(request)
+            if cancel is not None:
+                cancel.raise_if_cancelled()
             output_dir = self.config.resolved_output_dir(request.output_dir)
             policy = request.conflict
             dest, ext = self._resolve_dest(
@@ -819,16 +828,16 @@ class DigestService:
                     target=effective_target,
                     status=TaskStatus.SKIPPED,
                     artifacts=(art,),
-                    warnings=warnings,
+                    warnings=tuple(warnings),
                 )
 
             emit_event(on_event, StageEvent(task_id=tid, stage="publishing", detail=dest.name))
-            with staging_dir(output_dir) as stage:
+            with staging_dir(output_dir, on_warning=add_warning) as stage:
                 staged_file = stage / f"digest.{ext}"
                 with staged_file.open("w", encoding="utf-8", newline="\n") as handle:
                     handle.write(digest.format(request.output_format))
                     handle.write("\n")
-                published, skipped = atomic_publish(staged_file, dest, policy)
+                published, skipped = atomic_publish(staged_file, dest, policy, cancel=cancel)
 
             subtitles = payload.get("subtitles")
             tracks = subtitles.get("tracks") if isinstance(subtitles, dict) else []
@@ -850,13 +859,20 @@ class DigestService:
                 target=effective_target,
                 status=TaskStatus.SKIPPED if skipped else TaskStatus.SUCCEEDED,
                 artifacts=(art,),
-                warnings=warnings,
+                warnings=tuple(warnings),
+            )
+        except CancelledError as exc:
+            return TaskResult(
+                target=effective_target,
+                status=TaskStatus.CANCELLED,
+                warnings=tuple(warnings),
+                error=exc.to_info(),
             )
         except BiliError as exc:
             return TaskResult(
                 target=effective_target,
                 status=TaskStatus.FAILED,
-                warnings=warnings,
+                warnings=tuple(warnings),
                 error=exc.to_info(),
             )
 
@@ -909,6 +925,7 @@ class DigestService:
                 request,
                 target=target,
                 on_event=on_event,
+                cancel=cancel,
                 task_id=task_id,
             )
         except CancelledError as exc:
