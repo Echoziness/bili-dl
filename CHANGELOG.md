@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-27
+
 ### Fixed
 
 - **Web input re-resolution & partial/batch status reporting** (`web/static/app.js`, `web/runtime.py`): Fixed `submitOmni` using `&&` instead of `||` (which silently re-downloaded the previously resolved video after editing the input box), read `data.video.url` instead of the nonexistent `canonical_url`, explicitly rendered `partial` task status instead of showing "任务已完成", and surfaced the first failing item's error message on failed/partial batch runs.
@@ -1077,7 +1079,8 @@ the system *larger* without making it *simpler*.
 - `--version` is now exposed as `-V` (capital), since `-v` is taken by
   `--video`. Matches yt-dlp / curl / pip convention.
 
-[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.5.1...HEAD
+[1.5.1]: https://github.com/Echoziness/bili-dl/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/Echoziness/bili-dl/compare/v1.4.8...v1.5.0
 [1.4.8]: https://github.com/Echoziness/bili-dl/compare/v1.4.7...v1.4.8
 [1.4.7]: https://github.com/Echoziness/bili-dl/compare/v1.4.6...v1.4.7
