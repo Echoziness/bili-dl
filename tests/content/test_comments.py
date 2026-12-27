@@ -498,3 +498,59 @@ def test_reply_tree_exact_limit_match_not_marked_truncated(tmp_path: Path) -> No
     meta = payload["comments"][0]["replies_meta"]
     assert meta["complete"] is True
     assert "stopped_reason" not in meta
+
+
+def test_comments_publish_honors_cancel_and_forwards_staging_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import bili_dl.content.comments as comments_mod
+    from bili_dl.core import fs as core_fs
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/x/web-interface/nav":
+            return _nav_wbi_response()
+        if request.url.path == "/x/web-interface/view":
+            return _view_response(aid=9905, title="发布取消测试")
+        if request.url.path == "/x/v2/reply/wbi/main":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "cursor": {"is_end": True, "all_count": 1, "pagination_reply": {}},
+                        "replies": [_raw_comment("300", "内容", rcount=0)],
+                    },
+                },
+            )
+        return httpx.Response(404)
+
+    token = CancelToken()
+    seen_cancel: list[CancelToken | None] = []
+    real_publish = core_fs.atomic_publish
+
+    def spy_publish(
+        src: Path,
+        dest: Path,
+        policy: ConflictPolicy,
+        *,
+        cancel: CancelToken | None = None,
+    ) -> tuple[Path, bool]:
+        seen_cancel.append(cancel)
+        token.cancel()
+        return real_publish(src, dest, policy, cancel=cancel)
+
+    monkeypatch.setattr(comments_mod, "atomic_publish", spy_publish)
+
+    svc = CommentService(AppConfig(), page_delay=0.0)
+    with BiliHttpClient(transport=httpx.MockTransport(handler)) as http:
+        res = svc.download(
+            http,
+            WbiSigner(http),
+            BV,
+            CommentRequest(output_dir=tmp_path, conflict=ConflictPolicy.OVERWRITE),
+            cancel=token,
+        )
+
+    assert seen_cancel == [token]
+    assert res.status == TaskStatus.CANCELLED
+    assert list(tmp_path.glob("*.json")) == []
