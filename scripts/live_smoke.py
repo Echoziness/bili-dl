@@ -18,8 +18,17 @@ import json
 import subprocess
 import sys
 
-from bili_dl import BiliClient, CommentDepth, DigestFormat, DigestRequest
+from bili_dl import (
+    BiliClient,
+    CommentDepth,
+    DigestFormat,
+    DigestRequest,
+    SearchRequest,
+    SearchType,
+)
 from bili_dl.content.comment_api import CommentClient
+from bili_dl.content.search import SearchService
+from bili_dl.core.config import AppConfig
 from bili_dl.core.errors import BiliError, RateLimitedError
 from bili_dl.core.http import BiliHttpClient
 from bili_dl.core.models import CommentFields, CommentSort, MediaRequest
@@ -28,6 +37,8 @@ from bili_dl.media import playurl
 from bili_dl.targets.resolver import resolve_video_meta
 
 DEFAULT_TARGET = "BV1ra411d7xU"
+DEFAULT_UP_COLLECTIONS = "https://space.bilibili.com/202224425/lists"
+DEFAULT_COLLECTION_QUERY = "https://space.bilibili.com/202224425/lists?sid=8942017"
 
 
 def _run_cli_sanity() -> None:
@@ -73,6 +84,41 @@ def _probe_public(target: str, proxy: str | None) -> None:
             print(f"[live-smoke] comments    : OK (fetched={len(page.comments)})")
         except RateLimitedError as exc:
             print(f"[live-smoke] comments    : RATE_LIMITED ({exc.message})")
+
+        # 4) Unified search (device cookies + global video/user + UP collections + ?sid= collection)
+        search_svc = SearchService(AppConfig(), page_delay=0.0)
+        v_res = search_svc.search(http, wbi, SearchRequest(keyword="生成式软件工程", max_items=5))
+        if not v_res.items:
+            raise RuntimeError("Global video search returned 0 items")
+        print(
+            f"[live-smoke] search-vid  : OK (items={len(v_res.items)}, total={v_res.total_count})"
+        )
+
+        u_res = search_svc.search(
+            http, wbi, SearchRequest(keyword="绿导师", search_type=SearchType.USER, max_items=5)
+        )
+        if not u_res.items:
+            raise RuntimeError("Global user search returned 0 items")
+        print(
+            f"[live-smoke] search-user : OK (items={len(u_res.items)}, total={u_res.total_count})"
+        )
+
+        c_res = search_svc.search(
+            http, wbi, SearchRequest(scope=DEFAULT_UP_COLLECTIONS, max_items=10)
+        )
+        if not c_res.items:
+            raise RuntimeError("UP collections overview returned 0 items")
+        print(f"[live-smoke] up-lists    : OK (collections={len(c_res.items)})")
+
+        sid_res = search_svc.search(
+            http, wbi, SearchRequest(scope=DEFAULT_COLLECTION_QUERY, max_items=10)
+        )
+        if not sid_res.items or not sid_res.archive_subdir:
+            raise RuntimeError(f"Collection ?sid= probe failed: {sid_res!r}")
+        print(
+            f"[live-smoke] col-sid     : OK (items={len(sid_res.items)}, "
+            f"dir={sid_res.archive_subdir})"
+        )
 
 
 def _probe_authenticated(target: str, proxy: str | None, *, require_auth: bool) -> None:
