@@ -11,8 +11,7 @@ from ...core.errors import BiliError
 from ...core.events import CancelToken
 from ...core.models import CommentDepth, CommentSort, ConflictPolicy, DigestFormat
 from ...core.requests import RequestDefaults
-from ...targets.resolver import read_batch_file
-from ..context import CliContext, common_options
+from ..context import CliContext, common_options, load_batch_inputs
 from ..presenter import (
     EXIT_OK,
     EXIT_USAGE,
@@ -25,7 +24,7 @@ from ..presenter import (
 @click.command(
     "digest",
     help=(
-        "导出面向 AI 与人阅读的单文件摘要（默认极简结构化 .md，可选 --format json）。\n\n"
+        "导出面向人与 AI 阅读的单文件视频文稿（简介 + 时间轴字幕 + 精选热评；默认 .md，可选 --format json）。\n\n"
         "\b\n"
         "评论采样档位（--comment-depth）：\n"
         "  none      不拉评论\n"
@@ -41,7 +40,13 @@ from ..presenter import (
     type=click.Path(path_type=Path),
     default=None,
     metavar="FILE",
-    help="UTF-8 链接列表文件，批量导出摘要",
+    help="UTF-8 链接列表文件，批量导出视频文稿（支持 # @dir: 自动建合集子目录）",
+)
+@click.option(
+    "--flat",
+    is_flag=True,
+    default=False,
+    help="忽略批量清单中的 # @dir: 子目录归档指令，直接输出到目标根目录",
 )
 @click.option(
     "--format",
@@ -101,7 +106,7 @@ from ..presenter import (
     type=click.Path(path_type=Path),
     default=None,
     metavar="DIR",
-    help="摘要输出目录",
+    help="视频文稿输出目录（默认 Documents/bili_docs）",
 )
 @click.option(
     "--conflict",
@@ -117,6 +122,7 @@ def digest_cmd(
     parent_ctx: CliContext,
     urls: tuple[str, ...],
     batch_file: Optional[Path],
+    flat: bool,
     output_format: str,
     comment_depth: str,
     comment_limit: Optional[int],
@@ -162,10 +168,8 @@ def digest_cmd(
         presenter.error("--stdout 仅支持单个视频目标，不能与 --batch 同时使用。")
         raise SystemExit(EXIT_USAGE)
 
-    targets: list[str] = list(urls)
     try:
-        if batch_file is not None:
-            targets.extend(read_batch_file(batch_file))
+        targets, subdir = load_batch_inputs(urls, batch_file, flat=flat)
     except BiliError as exc:
         presenter.present_error(exc)
         raise SystemExit(exit_code_for_error(exc)) from None
@@ -205,6 +209,7 @@ def digest_cmd(
         parts=parts,
         conflict=eff_conflict,
         filename_template=template,
+        subdir=subdir,
     )
     cancel = CancelToken()
 

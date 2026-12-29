@@ -11,7 +11,7 @@ from textual.message import Message
 from ..core.errors import BiliError
 from ..core.events import Event
 from ..core.queue import QueueEvent
-from ..targets.lists import validate_list_target as _validate_core_list_target
+from ..targets.query import validate_scope_target as _validate_core_scope_target
 from ..targets.resolver import PartSelector
 
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]")
@@ -81,12 +81,12 @@ def render_qr_matrix(url: str, *, border: int = 1) -> str:
     )
 
 
-def validate_list_target(value: str) -> Optional[str]:
+def validate_scope_target(value: str) -> Optional[str]:
     trimmed = value.strip()
     if not trimmed:
-        return "请输入合集、系列、收藏夹或 UP 主空间链接。"
+        return "请输入合集、系列、收藏夹、稍后再看、UP 空间链接或 UID。"
     try:
-        _validate_core_list_target(trimmed)
+        _validate_core_scope_target(trimmed, allow_bare_uid=True)
     except BiliError as exc:
         return exc.message
     return None

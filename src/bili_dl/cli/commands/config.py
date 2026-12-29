@@ -54,6 +54,7 @@ def config_path_cmd(
         "session_dir": str(cfg.resolved_session_dir(ctx.session_dir)),
         "output_dir": str(cfg.resolved_output_dir()),
         "audio_dir": str(cfg.resolved_audio_dir()),
+        "doc_dir": str(cfg.resolved_doc_dir()),
     }
     if ctx.json_mode:
         presenter.emit_json(payload)
@@ -98,6 +99,7 @@ def config_show_cmd(
                 "paths": {
                     "output_dir": str(cfg.resolved_output_dir()),
                     "audio_dir": str(cfg.resolved_audio_dir()),
+                    "doc_dir": str(cfg.resolved_doc_dir()),
                     "session_dir": str(cfg.resolved_session_dir(ctx.session_dir)),
                 },
                 "network": {

@@ -41,8 +41,7 @@ from ..core.errors import BiliError, ConfigError, ErrorCode
 from ..core.events import STAGE_LABELS
 from ..core.models import (
     DEFAULT_COMMENT_LIMIT,
-    DEFAULT_LIST_MAX_ITEMS,
-    MAX_LIST_LIMIT,
+    MAX_SCOPE_SEARCH_LIMIT,
     CommentDepth,
     CommentSort,
     ConflictPolicy,
@@ -50,13 +49,20 @@ from ..core.models import (
     DigestRequest,
     MediaMode,
     QualityPreference,
+    SearchSort,
+    SearchType,
     TaskRequest,
 )
 from ..core.paths import default_config_file, expand_path
 from ..core.queue import TaskSpec
 from ..core.requests import RequestDefaults
-from ..targets.lists import parse_user_input, validate_list_target
-from ..targets.resolver import PartSelector, parse_batch_text, validate_video_target
+from ..targets.query import parse_user_input, validate_scope_target
+from ..targets.resolver import (
+    BatchManifest,
+    PartSelector,
+    parse_batch_manifest,
+    validate_video_target,
+)
 from .runtime import ClientFactory, WebRuntime
 from .security import (
     MAX_JSON_BODY_BYTES,
@@ -181,63 +187,80 @@ async def _read_json(request: Request) -> dict[str, Any]:
 
 def _parse_common_options(
     cfg: AppConfig, security: SecurityManager, body: dict[str, Any]
-) -> tuple[ConflictPolicy, Path, Optional[str]]:
+) -> tuple[ConflictPolicy, Optional[Path], Optional[str]]:
     conflict = _opt_enum(body, "conflict", ConflictPolicy, cfg.download.conflict)
-    out_dir = security.resolve_output_dir(_opt_str(body, "output_dir"), cfg.resolved_output_dir())
+    out_dir = security.resolve_optional_dir(_opt_str(body, "output_dir"))
     parts = _opt_str(body, "parts")
     if parts:
         PartSelector.parse(parts)
     return conflict, out_dir, parts
 
 
+def _resolve_doc_override(security: SecurityManager, body: dict[str, Any]) -> Optional[Path]:
+    return security.resolve_optional_dir(_opt_str(body, "doc_dir") or _opt_str(body, "output_dir"))
+
+
 def _build_digest_request(
-    cfg: AppConfig, security: SecurityManager, body: dict[str, Any]
+    cfg: AppConfig,
+    security: SecurityManager,
+    body: dict[str, Any],
+    *,
+    subdir: Optional[str] = None,
 ) -> DigestRequest:
-    conflict, out_dir, parts = _parse_common_options(cfg, security, body)
+    conflict, _out_dir, parts = _parse_common_options(cfg, security, body)
     return RequestDefaults(cfg).digest(
-        output_dir=out_dir,
+        output_dir=_resolve_doc_override(security, body),
         output_format=_opt_enum(body, "format", DigestFormat, DigestFormat.MD),
         comment_depth=_opt_enum(body, "comment_depth", CommentDepth, CommentDepth.STANDARD),
         comment_sort=_opt_enum(body, "comment_sort", CommentSort, CommentSort.HOT),
         parts=parts,
         conflict=conflict,
+        subdir=subdir,
     )
 
 
 def _build_request(
-    cfg: AppConfig, security: SecurityManager, action: str, body: dict[str, Any]
+    cfg: AppConfig,
+    security: SecurityManager,
+    action: str,
+    body: dict[str, Any],
+    *,
+    subdir: Optional[str] = None,
 ) -> TaskRequest:
     """Translate flat Web JSON options into a typed Core SDK request object."""
     if action == "digest":
-        return _build_digest_request(cfg, security, body)
+        return _build_digest_request(cfg, security, body, subdir=subdir)
 
     conflict, out_dir, parts = _parse_common_options(cfg, security, body)
+    audio_dir = security.resolve_optional_dir(_opt_str(body, "audio_dir"))
     defaults = RequestDefaults(cfg)
     if action == "media":
         return defaults.media(
             mode=_opt_enum(body, "mode", MediaMode, cfg.download.mode),
             output_dir=out_dir,
-            audio_dir=security.resolve_output_dir(
-                _opt_str(body, "audio_dir"), cfg.resolved_audio_dir()
-            ),
+            audio_dir=audio_dir,
             conflict=conflict,
             quality=_opt_enum(body, "quality", QualityPreference, cfg.download.quality),
             parts=parts,
+            subdir=subdir,
         )
     if action == "comments":
         raw_limit = _opt_int(body, "limit", default=DEFAULT_COMMENT_LIMIT, lo=0)
         return defaults.comments(
-            output_dir=out_dir,
+            output_dir=_resolve_doc_override(security, body),
             sort=_opt_enum(body, "sort", CommentSort, cfg.comments.sort),
             limit=(None if raw_limit == 0 else raw_limit),
             conflict=conflict,
             with_replies=bool(body.get("with_replies", False)),
+            subdir=subdir,
         )
     return defaults.for_action(
         action,
         output_dir=out_dir,
+        audio_dir=audio_dir,
         conflict=conflict,
         parts=parts,
+        subdir=subdir,
     )
 
 
@@ -372,6 +395,11 @@ async def _get_state(request: Request) -> Response:
                     str(cfg.paths.output_dir) if cfg.paths.output_dir is not None else ""
                 ),
                 "audio_dir": str(cfg.resolved_audio_dir()),
+                "custom_audio_dir": (
+                    str(cfg.paths.audio_dir) if cfg.paths.audio_dir is not None else ""
+                ),
+                "doc_dir": str(cfg.resolved_doc_dir()),
+                "custom_doc_dir": str(cfg.paths.doc_dir) if cfg.paths.doc_dir is not None else "",
                 "config_path": str(ctx.config_path),
                 "proxy_label": proxy_display_label(ctx.proxy),
                 "defaults": {
@@ -460,13 +488,18 @@ async def _post_classify(request: Request) -> Response:
     elif not isinstance(raw, str):
         raise ConfigError(ErrorCode.CONFIG_INVALID, "参数 text 必须是字符串。")
     parsed = parse_user_input(raw)
-    text_out = "\n".join(parsed.items) if parsed.kind == "batch" else (parsed.target or raw.strip())
+    if parsed.kind == "batch":
+        text_out = BatchManifest(targets=parsed.items, subdir=parsed.subdir).to_text()
+    else:
+        text_out = parsed.target or raw.strip()
     return JSONResponse(
         {
             "kind": parsed.kind,
             "target": parsed.target,
             "count": parsed.count,
             "text": text_out,
+            "subdir": parsed.subdir,
+            "scope": parsed.scope.to_dict() if parsed.scope is not None else None,
         }
     )
 
@@ -492,15 +525,25 @@ def _enqueue_task(
     action = force_action or _opt_str(body, "action") or "media"
     raw_text = _opt_str(body, "text")
     single = _opt_str(body, "target")
-    targets = parse_batch_text(raw_text) if raw_text else ([single] if single else [])
+    subdir: Optional[str] = None
+    if raw_text:
+        manifest = parse_batch_manifest(raw_text)
+        targets = list(manifest.targets)
+        if not bool(body.get("flat", False)):
+            subdir = manifest.subdir
+    else:
+        targets = [single] if single else []
+        subdir = _opt_str(body, "subdir")
     if not targets:
         raise ConfigError(ErrorCode.CONFIG_INVALID, "请输入至少一个视频链接或 BV 号。")
-    if len(targets) > MAX_LIST_LIMIT:
-        raise ConfigError(ErrorCode.CONFIG_INVALID, f"单次最多处理 {MAX_LIST_LIMIT} 条目标。")
+    if len(targets) > MAX_SCOPE_SEARCH_LIMIT:
+        raise ConfigError(
+            ErrorCode.CONFIG_INVALID, f"单次最多处理 {MAX_SCOPE_SEARCH_LIMIT} 条目标。"
+        )
     if len(targets) == 1:
         validate_video_target(targets[0])
 
-    req_obj = _build_request(ctx.config, ctx.security, action, body)
+    req_obj = _build_request(ctx.config, ctx.security, action, body, subdir=subdir)
     specs = [TaskSpec(target=t, request=req_obj, action=action) for t in targets]
     tasks, queue_snap = ctx.runtime.submit_tasks(specs)
     return JSONResponse({"tasks": tasks, "queue": queue_snap}, status_code=202)
@@ -540,12 +583,10 @@ async def _post_digest_save(request: Request) -> Response:
 
     cached = ctx.runtime.get_cached_digest(cache_id)
     if cached is None:
-        return _err(404, "CACHE_EXPIRED", "摘要预览已失效，请重新生成。")
+        return _err(404, "CACHE_EXPIRED", "视频文稿预览已失效，请重新生成。")
     req = replace(
         cached.request,
-        output_dir=ctx.security.resolve_output_dir(
-            _opt_str(body, "output_dir"), ctx.config.resolved_output_dir()
-        ),
+        output_dir=_resolve_doc_override(ctx.security, body),
         output_format=_opt_enum(body, "format", DigestFormat, cached.request.output_format),
         conflict=_opt_enum(body, "conflict", ConflictPolicy, cached.request.conflict),
     )
@@ -559,54 +600,69 @@ async def _post_digest_save(request: Request) -> Response:
     return JSONResponse(await asyncio.to_thread(_save))
 
 
-async def _post_list(request: Request) -> Response:
+async def _post_search(request: Request) -> Response:
     ctx = _ctx(request)
     body = await _read_json(request)
-    target = _opt_str(body, "target")
-    if not target:
-        raise ConfigError(ErrorCode.CONFIG_INVALID, "列表链接不能为空。")
-    validate_list_target(target)
-    max_items = (
-        _opt_int(body, "max_items", default=DEFAULT_LIST_MAX_ITEMS, lo=1, hi=MAX_LIST_LIMIT)
-        or DEFAULT_LIST_MAX_ITEMS
-    )
-    req = RequestDefaults(ctx.config).list(
-        output_dir=ctx.security.resolve_output_dir(
-            _opt_str(body, "output_dir"), ctx.config.resolved_output_dir()
-        ),
+    scope = _opt_str(body, "scope")
+    keyword = _opt_str(body, "keyword") or ""
+    if not scope and not keyword:
+        raise ConfigError(
+            ErrorCode.CONFIG_INVALID, "请输入搜索关键词或合集/收藏夹/UP 空间范围链接。"
+        )
+    if scope:
+        validate_scope_target(scope, allow_bare_uid=True)
+
+    raw_type = _opt_str(body, "type")
+    search_type: Optional[SearchType] = None
+    if raw_type is not None:
+        search_type = _opt_enum(body, "type", SearchType, SearchType.VIDEO)
+    sort = _opt_enum(body, "sort", SearchSort, SearchSort.DEFAULT)
+    max_items = _opt_int(body, "max_items", default=None, lo=1, hi=MAX_SCOPE_SEARCH_LIMIT)
+
+    req = RequestDefaults(ctx.config).search(
+        scope=scope,
+        keyword=keyword,
+        search_type=search_type,
+        sort=sort,
         max_items=max_items,
-        conflict=_opt_enum(body, "conflict", ConflictPolicy, ctx.config.download.conflict),
     )
 
-    def _fetch() -> dict[str, Any]:
+    def _run() -> dict[str, Any]:
         with ctx.runtime.open_client() as client:
-            vlist = client.fetch_list(target, req)
-        return {"list_preview": ctx.runtime.store_list_preview(target, vlist)}
+            result = client.search(req)
+        return {"search": ctx.runtime.store_search_preview(result)}
 
-    return JSONResponse(await asyncio.to_thread(_fetch))
+    return JSONResponse(await asyncio.to_thread(_run))
 
 
-async def _post_list_save(request: Request) -> Response:
+async def _post_search_save(request: Request) -> Response:
     ctx = _ctx(request)
     body = await _read_json(request)
     cache_id = _opt_str(body, "cache_id")
-    cached = ctx.runtime.get_cached_list(cache_id) if cache_id else None
+    cached = ctx.runtime.get_cached_search(cache_id) if cache_id else None
     if cached is None:
-        return _err(404, "CACHE_EXPIRED", "清单预览已失效，请重新提取。")
-    req = RequestDefaults(ctx.config).list(
-        output_dir=ctx.security.resolve_output_dir(
-            _opt_str(body, "output_dir"), ctx.config.resolved_output_dir()
-        ),
+        return _err(404, "CACHE_EXPIRED", "检索预览已失效，请重新检索。")
+    req = RequestDefaults(ctx.config).search(
+        output_dir=_resolve_doc_override(ctx.security, body),
         conflict=_opt_enum(body, "conflict", ConflictPolicy, ctx.config.download.conflict),
     )
 
     def _save() -> dict[str, Any]:
         with ctx.runtime.open_client() as client:
-            res = client.save_list(cached.vlist, req, target=cached.target)
+            res = client.save_search(cached.result, req)
             ctx.runtime.record_artifact_paths(art.path for art in res.artifacts)
             return {"task_result": res.to_dict()}
 
     return JSONResponse(await asyncio.to_thread(_save))
+
+
+def _update_optional_path(
+    body: dict[str, Any], key: str, current: Optional[Path], security: SecurityManager
+) -> Optional[Path]:
+    if key not in body:
+        return current
+    raw = _opt_str(body, key)
+    return security.resolve_optional_dir(raw) if raw else None
 
 
 async def _post_preferences(request: Request) -> Response:
@@ -618,19 +674,13 @@ async def _post_preferences(request: Request) -> Response:
 
     quality = _opt_enum(body, "quality", QualityPreference, current.download.quality)
     conflict = _opt_enum(body, "conflict", ConflictPolicy, current.download.conflict)
-    if "output_dir" in body:
-        raw_out = _opt_str(body, "output_dir")
-        out_path: Optional[Path] = (
-            ctx.security.resolve_output_dir(raw_out, current.resolved_output_dir())
-            if raw_out
-            else None
-        )
-    else:
-        out_path = current.paths.output_dir
+    out_path = _update_optional_path(body, "output_dir", current.paths.output_dir, ctx.security)
+    audio_path = _update_optional_path(body, "audio_dir", current.paths.audio_dir, ctx.security)
+    doc_path = _update_optional_path(body, "doc_dir", current.paths.doc_dir, ctx.security)
 
     updated = replace(
         current,
-        paths=replace(current.paths, output_dir=out_path),
+        paths=replace(current.paths, output_dir=out_path, audio_dir=audio_path, doc_dir=doc_path),
         download=replace(current.download, quality=quality, conflict=conflict),
     )
     await asyncio.to_thread(write_config, ctx.config_path, updated, overwrite=True)
@@ -642,6 +692,14 @@ async def _post_preferences(request: Request) -> Response:
             "output_dir": str(updated.resolved_output_dir()),
             "custom_output_dir": (
                 str(updated.paths.output_dir) if updated.paths.output_dir is not None else ""
+            ),
+            "audio_dir": str(updated.resolved_audio_dir()),
+            "custom_audio_dir": (
+                str(updated.paths.audio_dir) if updated.paths.audio_dir is not None else ""
+            ),
+            "doc_dir": str(updated.resolved_doc_dir()),
+            "custom_doc_dir": (
+                str(updated.paths.doc_dir) if updated.paths.doc_dir is not None else ""
             ),
             "defaults": {
                 "quality": updated.download.quality.value,
@@ -657,7 +715,15 @@ async def _post_desktop_pick_dir(request: Request) -> Response:
         return _err(404, "NOT_FOUND", "当前运行模式不支持原生目录选择。")
     body = await _read_json(request)
     raw_init = _opt_str(body, "initial_dir")
-    initial_dir = expand_path(raw_init) if raw_init else ctx.config.resolved_output_dir()
+    bucket = _opt_str(body, "bucket")
+    if raw_init:
+        initial_dir = expand_path(raw_init)
+    elif bucket == "audio":
+        initial_dir = ctx.config.resolved_audio_dir()
+    elif bucket == "doc":
+        initial_dir = ctx.config.resolved_doc_dir()
+    else:
+        initial_dir = ctx.config.resolved_output_dir()
     selected = await asyncio.to_thread(ctx.desktop.pick_directory, initial_dir)
     return JSONResponse({"path": str(selected) if selected is not None else None})
 
@@ -677,7 +743,7 @@ def _is_reveal_path_allowed(ctx: _WebState, raw_path: str) -> Optional[Path]:
 
     cfg = ctx.config
     allowed_roots: list[Path] = []
-    for root in (cfg.resolved_output_dir(), cfg.resolved_audio_dir()):
+    for root in (cfg.resolved_output_dir(), cfg.resolved_audio_dir(), cfg.resolved_doc_dir()):
         with contextlib.suppress(OSError):
             allowed_roots.append(root.resolve())
     if any(resolved.is_relative_to(root) for root in allowed_roots):
@@ -772,12 +838,12 @@ def create_app(
         Route("/api/auth/logout", _post_logout, methods=["POST"]),
         Route("/api/classify", _post_classify, methods=["POST"]),
         Route("/api/resolve", _post_resolve, methods=["POST"]),
+        Route("/api/search", _post_search, methods=["POST"]),
+        Route("/api/search/save", _post_search_save, methods=["POST"]),
         Route("/api/digest/preview", _post_digest_preview, methods=["POST"]),
         Route("/api/digest/save", _post_digest_save, methods=["POST"]),
         Route("/api/tasks", _get_tasks, methods=["GET"]),
         Route("/api/tasks/run", _post_tasks_run, methods=["POST"]),
-        Route("/api/tasks/list", _post_list, methods=["POST"]),
-        Route("/api/tasks/list/save", _post_list_save, methods=["POST"]),
         Route("/api/tasks/cancel", _post_cancel, methods=["POST"]),
         Route("/api/tasks/history/clear", _post_history_clear, methods=["POST"]),
         Route("/api/shutdown", _post_shutdown, methods=["POST"]),

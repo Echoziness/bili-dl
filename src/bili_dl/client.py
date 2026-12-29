@@ -1,10 +1,10 @@
-"""Public SDK facade: BiliClient orchestrates auth, media, subtitles, comments, and batches.
+"""Public SDK facade: BiliClient orchestrates auth, media, subtitles, comments, search, and batches.
 
 SDK contract:
 - Query / in-memory build methods (``resolve_video``, ``list_subtitles``, ``inspect_video``,
-  ``build_digest``, ``fetch_list``) raise :class:`BiliError` on failure and return typed
+  ``build_digest``, ``search``) raise :class:`BiliError` on failure and return typed
   immutable domain values (carrying ``warnings: tuple[WarningInfo, ...]`` when applicable).
-- Execution / persistence methods (``download_*``, ``save_*``, ``export_list``, ``run``,
+- Execution / persistence methods (``download_*``, ``save_*``, ``export_search``, ``run``,
   ``run_batch``) return :class:`TaskResult` or :class:`BatchResult` instead of raising
   operational :class:`BiliError`s.
 """
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import threading
 import time
+import uuid
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, replace
@@ -29,30 +30,51 @@ from .auth.store import FileSessionStore, MemorySessionStore, SessionSnapshot, S
 from .content.comments import CommentService
 from .content.cover import CoverService
 from .content.digest import DigestService, VideoDigest
-from .content.lists import ListService, VideoList
+from .content.search import (
+    SearchPlan,
+    SearchResult,
+    SearchService,
+    requires_auth_for_query,
+    resolve_search_plan,
+)
 from .content.subtitles import SubtitleService, SubtitleTrack
 from .core.config import AppConfig, load_config
-from .core.errors import BiliError, CancelledError
-from .core.events import CancelToken, Event, EventSink, WarningEvent, emit_event
+from .core.errors import AuthError, BiliError, CancelledError, ConfigError, ErrorCode
+from .core.events import (
+    ArtifactEvent,
+    CancelToken,
+    Event,
+    EventSink,
+    StageEvent,
+    WarningEvent,
+    emit_event,
+)
+from .core.fs import resolve_destination
 from .core.http import BiliHttpClient
 from .core.models import (
+    Artifact,
+    ArtifactKind,
     BatchResult,
     CommentRequest,
+    ConflictPolicy,
     CoverRequest,
     DigestRequest,
-    ListRequest,
     MediaMode,
     MediaRequest,
+    SearchRequest,
+    SearchType,
     SubtitleRequest,
     TaskRequest,
     TaskResult,
     TaskStatus,
+    WarningInfo,
 )
-from .core.paths import default_config_file
+from .core.paths import default_config_file, expand_path
 from .core.queue import DEFAULT_MAX_QUEUED, TaskQueue
 from .core.requests import RequestDefaults
 from .core.wbi import WbiSigner
 from .media.service import MediaService
+from .targets.query import GLOBAL_SCOPE, QueryScope, resolve_scope
 from .targets.resolver import PageMeta, VideoMeta, resolve_video_meta
 
 _TASK_REQUEST_TYPES = (
@@ -140,16 +162,18 @@ class BiliClient:
             if page_delay is None
             else DigestService(self.config, page_delay=page_delay)
         )
-        self.lists = (
-            ListService(self.config)
+        self._search = (
+            SearchService(self.config)
             if page_delay is None
-            else ListService(self.config, page_delay=page_delay)
+            else SearchService(self.config, page_delay=page_delay)
         )
 
         self._lock = threading.RLock()
         self._http: Optional[BiliHttpClient] = None
         self._http_fingerprint: Optional[str] = None
         self._wbi: Optional[WbiSigner] = None
+        self._anon_http: Optional[BiliHttpClient] = None
+        self._anon_wbi: Optional[WbiSigner] = None
         self._verified_fingerprint: Optional[str] = None
         self._verified_at: float = 0.0
         self._subtitle_probe_delay = (
@@ -176,13 +200,30 @@ class BiliClient:
     def close(self) -> None:
         with self._lock:
             http = self._http
+            anon_http = self._anon_http
             self._http = None
             self._http_fingerprint = None
             self._wbi = None
+            self._anon_http = None
+            self._anon_wbi = None
             self._verified_fingerprint = None
             self._verified_at = 0.0
         if http is not None:
             http.close()
+        if anon_http is not None:
+            anon_http.close()
+
+    def _ensure_anon_http(self) -> tuple[BiliHttpClient, WbiSigner]:
+        with self._lock:
+            if self._anon_http is None or self._anon_wbi is None:
+                self._anon_http = BiliHttpClient(
+                    proxy=self.proxy,
+                    timeout=self.config.network.timeout,
+                    cookies=None,
+                    transport=self._transport,
+                )
+                self._anon_wbi = WbiSigner(self._anon_http)
+            return self._anon_http, self._anon_wbi
 
     def __enter__(self) -> BiliClient:
         return self
@@ -325,18 +366,81 @@ class BiliClient:
         _cred, http, wbi = self._ensure_http(on_event=on_event)
         return self.digest.build(http, wbi, target, req, on_event=on_event, cancel=cancel)
 
-    def fetch_list(
+    def _prepare_search(
         self,
-        target: str,
-        request: Optional[ListRequest] = None,
+        request: SearchRequest,
+        *,
+        task_id: str,
+        on_event: Optional[EventSink],
+        cancel: Optional[CancelToken],
+    ) -> tuple[QueryScope, SearchPlan]:
+        if cancel is not None:
+            cancel.raise_if_cancelled()
+        if request.scope and request.scope.strip():
+            emit_event(
+                on_event, StageEvent(task_id=task_id, stage="resolving", detail=request.scope)
+            )
+            anon_http, _anon_wbi = self._ensure_anon_http()
+            scope = resolve_scope(anon_http, request.scope, allow_bare_uid=True)
+        else:
+            scope = GLOBAL_SCOPE
+        return scope, resolve_search_plan(request, scope)
+
+    def _select_search_http(
+        self,
+        scope: QueryScope,
+        result_kind: SearchType,
+        *,
+        task_id: str,
+        on_event: Optional[EventSink],
+    ) -> tuple[BiliHttpClient, WbiSigner, tuple[WarningInfo, ...]]:
+        if requires_auth_for_query(scope, result_kind):
+            _cred, http, wbi = self._ensure_http(on_event=on_event)
+            return http, wbi, ()
+        if self.session_store.load() is not None:
+            try:
+                _cred, http, wbi = self._ensure_http(on_event=on_event)
+                return http, wbi, ()
+            except AuthError as exc:
+                warn = WarningInfo(
+                    code="auth_fallback_anonymous",
+                    message=f"本地登录态不可用（{exc.message}），已自动回退为匿名公开检索",
+                )
+                emit_event(
+                    on_event,
+                    WarningEvent(task_id=task_id, code=warn.code, message=warn.message),
+                )
+                http, wbi = self._ensure_anon_http()
+                return http, wbi, (warn,)
+        http, wbi = self._ensure_anon_http()
+        return http, wbi, ()
+
+    def search(
+        self,
+        request: SearchRequest,
         *,
         on_event: Optional[EventSink] = None,
         cancel: Optional[CancelToken] = None,
-    ) -> VideoList:
-        """Fetch bounded video items from a collection, series, favorite folder, or UP space."""
-        req = request or self.defaults.list()
-        _cred, http, wbi = self._ensure_http(on_event=on_event)
-        return self.lists.fetch(http, wbi, target, req, on_event=on_event, cancel=cancel)
+    ) -> SearchResult:
+        """Search global Bilibili or discover videos/collections inside any container scope."""
+        task_id = uuid.uuid4().hex[:8]
+        scope, plan = self._prepare_search(
+            request, task_id=task_id, on_event=on_event, cancel=cancel
+        )
+        http, wbi, auth_warnings = self._select_search_http(
+            scope, plan.result_kind, task_id=task_id, on_event=on_event
+        )
+        return self._search.search_resolved(
+            http,
+            wbi,
+            scope,
+            request,
+            plan=plan,
+            initial_warnings=auth_warnings,
+            on_event=on_event,
+            cancel=cancel,
+            task_id=task_id,
+        )
 
     # ── Execution & Persistence (return TaskResult / BatchResult) ─────────
 
@@ -449,33 +553,73 @@ class BiliClient:
         req = request or self.defaults.digest()
         return self.digest.publish(digest, req, target=target, on_event=on_event)
 
-    def save_list(
+    def save_search(
         self,
-        vlist: VideoList,
-        request: Optional[ListRequest] = None,
+        result: SearchResult,
+        request: Optional[SearchRequest] = None,
         *,
         target: Optional[str] = None,
         on_event: Optional[EventSink] = None,
     ) -> TaskResult:
-        """Atomically persist a :class:`VideoList` returned by :meth:`fetch_list`."""
-        req = request or self.defaults.list()
-        return self.lists.publish_list(vlist, req, target=target, on_event=on_event)
+        """Atomically persist a video :class:`SearchResult` as a ``--batch`` manifest."""
+        req = request or self.defaults.search()
+        return self._search.publish_manifest(result, req, target=target, on_event=on_event)
 
-    def export_list(
+    def export_search(
         self,
-        target: str,
-        request: Optional[ListRequest] = None,
+        request: SearchRequest,
         *,
         on_event: Optional[EventSink] = None,
         cancel: Optional[CancelToken] = None,
     ) -> TaskResult:
-        """Export a collection, series, favorite folder, or UP space into a ``--batch`` file."""
-        req = request or self.defaults.list()
+        """Search and atomically export video results into a ``--batch`` manifest ``.txt`` file."""
+        effective_target = request.scope or request.keyword or "search"
+        task_id = uuid.uuid4().hex[:8]
         try:
-            _cred, http, wbi = self._ensure_http(on_event=on_event)
+            scope, plan = self._prepare_search(
+                request, task_id=task_id, on_event=on_event, cancel=cancel
+            )
+            if plan.result_kind != SearchType.VIDEO:
+                raise ConfigError(ErrorCode.CONFIG_INVALID, "仅视频检索结果支持导出批量清单")
+
+            explicit_file = (
+                expand_path(request.output_file) if request.output_file is not None else None
+            )
+            if explicit_file is not None and request.conflict == ConflictPolicy.SKIP:
+                resolved, should_skip = resolve_destination(explicit_file, request.conflict)
+                if should_skip:
+                    art = Artifact(ArtifactKind.MANIFEST, resolved, skipped=True)
+                    emit_event(on_event, ArtifactEvent(task_id=task_id, artifact=art))
+                    return TaskResult(effective_target, TaskStatus.SKIPPED, artifacts=(art,))
+
+            http, wbi, auth_warnings = self._select_search_http(
+                scope, plan.result_kind, task_id=task_id, on_event=on_event
+            )
+            result = self._search.search_resolved(
+                http,
+                wbi,
+                scope,
+                request,
+                plan=plan,
+                initial_warnings=auth_warnings,
+                on_event=on_event,
+                cancel=cancel,
+                task_id=task_id,
+            )
+            if cancel is not None:
+                cancel.raise_if_cancelled()
+            return self._search.publish_manifest(
+                result,
+                request,
+                target=result.scope.canonical_url,
+                on_event=on_event,
+                cancel=cancel,
+                task_id=task_id,
+            )
+        except CancelledError as exc:
+            return TaskResult(effective_target, TaskStatus.CANCELLED, error=exc.to_info())
         except BiliError as exc:
-            return TaskResult(target=target, status=TaskStatus.FAILED, error=exc.to_info())
-        return self.lists.export(http, wbi, target, req, on_event=on_event, cancel=cancel)
+            return TaskResult(effective_target, TaskStatus.FAILED, error=exc.to_info())
 
     def run(
         self,

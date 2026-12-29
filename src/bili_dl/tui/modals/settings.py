@@ -140,13 +140,43 @@ class SettingsModal(ModalScreen[None]):
                         yield PillGroup(opts, value=val, id=pid)
 
             with Vertical(classes="surface-sheet"):
-                yield Static(Text("主输出目录"), classes="sheet-label")
-                yield Input(
-                    value=compact_path(self._config.resolved_output_dir()), id="cfg-output-dir"
+                yield Static(
+                    Text("视频目录（视频 / 字幕 / 封面，留空使用默认）"), classes="sheet-label"
                 )
-                yield Static(Text("独立音频目录"), classes="sheet-label field-gap")
                 yield Input(
-                    value=compact_path(self._config.resolved_audio_dir()), id="cfg-audio-dir"
+                    value=(
+                        compact_path(self._config.paths.output_dir)
+                        if self._config.paths.output_dir is not None
+                        else ""
+                    ),
+                    placeholder=f"默认：{compact_path(self._config.resolved_output_dir())}",
+                    id="cfg-output-dir",
+                )
+                yield Static(
+                    Text("音频目录（独立音频 M4A，留空使用默认）"),
+                    classes="sheet-label field-gap",
+                )
+                yield Input(
+                    value=(
+                        compact_path(self._config.paths.audio_dir)
+                        if self._config.paths.audio_dir is not None
+                        else ""
+                    ),
+                    placeholder=f"默认：{compact_path(self._config.resolved_audio_dir())}",
+                    id="cfg-audio-dir",
+                )
+                yield Static(
+                    Text("文稿目录（视频文稿 / 评论 / 清单，留空使用默认）"),
+                    classes="sheet-label field-gap",
+                )
+                yield Input(
+                    value=(
+                        compact_path(self._config.paths.doc_dir)
+                        if self._config.paths.doc_dir is not None
+                        else ""
+                    ),
+                    placeholder=f"默认：{compact_path(self._config.resolved_doc_dir())}",
+                    id="cfg-doc-dir",
                 )
                 yield Static(
                     Text(
@@ -199,9 +229,7 @@ class SettingsModal(ModalScreen[None]):
     def _build_updated(self) -> Optional[tuple[AppConfig, Optional[str], bool]]:
         raw_out = self.query_one("#cfg-output-dir", Input).value.strip()
         raw_audio = self.query_one("#cfg-audio-dir", Input).value.strip()
-        if not raw_out or not raw_audio:
-            self.app.notify("输出目录与音频目录不能为空。", severity="warning")
-            return None
+        raw_doc = self.query_one("#cfg-doc-dir", Input).value.strip()
 
         p_mode = self.query_one("#cfg-proxy-mode", PillGroup).value
         proxy_val: Optional[str] = "" if p_mode == "direct" else None
@@ -222,8 +250,9 @@ class SettingsModal(ModalScreen[None]):
         updated = AppConfig(
             version=self._config.version,
             paths=PathsConfig(
-                output_dir=expand_path(raw_out),
-                audio_dir=expand_path(raw_audio),
+                output_dir=expand_path(raw_out) if raw_out else None,
+                audio_dir=expand_path(raw_audio) if raw_audio else None,
+                doc_dir=expand_path(raw_doc) if raw_doc else None,
                 session_dir=self._session_dir or self._config.paths.session_dir,
             ),
             network=replace(

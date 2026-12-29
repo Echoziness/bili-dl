@@ -149,7 +149,7 @@ STAGE_LABELS: dict[str, str] = {
     "digest_subtitles": "拉取摘要字幕",
     "digest_comments": "采样热门评论",
     "digest_replies": "采样热门回复",
-    "fetching_list": "提取列表",
+    "searching": "检索内容",
     "writing": "写入文件",
     "publishing": "原子发布",
     "done": "已完成",

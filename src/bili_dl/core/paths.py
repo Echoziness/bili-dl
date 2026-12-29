@@ -57,17 +57,27 @@ def default_session_dir() -> Path:
 
 
 def default_video_dir() -> Path:
-    """Default directory for video, subtitle, and comment outputs."""
+    """Default directory for video, subtitle, and cover outputs."""
     if sys.platform in {"win32", "darwin"}:
-        return Path(platformdirs.user_videos_dir()) / "bilibili_videos"
-    return Path(platformdirs.user_downloads_dir()) / "bilibili_videos"
+        return Path(platformdirs.user_videos_dir()) / "bili_videos"
+    return Path(platformdirs.user_downloads_dir()) / "bili_videos"
 
 
 def default_audio_dir() -> Path:
     """Default directory for standalone audio outputs."""
     if sys.platform in {"win32", "darwin"}:
-        return Path(platformdirs.user_music_dir()) / "bilibili_audio"
-    return Path(platformdirs.user_downloads_dir()) / "bilibili_audio"
+        return Path(platformdirs.user_music_dir()) / "bili_audio"
+    return Path(platformdirs.user_downloads_dir()) / "bili_audio"
+
+
+def default_doc_dir() -> Path:
+    """Default directory for text documents (digests, comments JSON, and batch manifests)."""
+    if sys.platform in {"win32", "darwin"}:
+        return Path(platformdirs.user_documents_dir()) / "bili_docs"
+    docs = Path(platformdirs.user_documents_dir())
+    if docs == Path.home():
+        return Path(platformdirs.user_downloads_dir()) / "bili_docs"
+    return docs / "bili_docs"
 
 
 def ensure_dir(path: Path) -> Path:

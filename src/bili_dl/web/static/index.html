@@ -34,7 +34,7 @@
     <section class="hero" id="hero">
       <div class="hero-copy">
         <h1 class="hero-title">保存 B 站视频、音频与文字</h1>
-        <p class="hero-sub">粘贴视频链接、分享文案、BV 号或合集列表，自动识别并一键获取</p>
+        <p class="hero-sub">粘贴视频链接、BV 号、合集列表，或输入关键词回车搜索视频与 UP 主</p>
       </div>
 
       <div class="omni-wrap">
@@ -43,7 +43,7 @@
             type="text"
             id="omni-input"
             class="omni-input"
-            placeholder="粘贴 B 站链接、分享文本或 BV 号…"
+            placeholder="粘贴链接 / BV 号 / 合集，或输入关键词回车搜索…"
             autocomplete="off"
             spellcheck="false"
           >
@@ -64,13 +64,44 @@
           <button type="button" class="q-pill is-active" data-quick="video">视频 MP4</button>
           <button type="button" class="q-pill" data-quick="audio">音频 M4A</button>
           <button type="button" class="q-pill" data-quick="all">视 + 音</button>
-          <button type="button" class="q-pill" data-quick="digest">AI 摘要</button>
+          <button type="button" class="q-pill" data-quick="digest">视频文稿</button>
         </div>
         <div class="pref-line">
           <span id="pref-summary">最高可用 · 跳过已有</span>
           <button type="button" class="text-link" id="pref-edit-link">修改偏好</button>
         </div>
       </div>
+    </section>
+
+    <!-- ── Stage 0.5：按回车检索候选区（仅主动触发后就地展开，无全量盲下按钮） ── -->
+    <section class="search-stage hidden" id="search-stage">
+      <article class="card search-card">
+        <div class="search-head">
+          <div class="search-head-left">
+            <button type="button" class="btn btn-ghost btn-sm hidden" id="search-back-btn">← 返回搜索</button>
+            <strong class="drawer-title" id="search-title">检索结果</strong>
+            <span class="muted-sm" id="search-meta"></span>
+          </div>
+          <div class="drawer-controls">
+            <div class="quick-pills search-tabs" id="search-type-tabs">
+              <button type="button" class="q-pill is-active" data-search-type="video">视频</button>
+              <button type="button" class="q-pill" data-search-type="user">UP 主</button>
+            </div>
+            <select id="search-sort" class="mini-select" aria-label="排序方式">
+              <option value="default">综合排序</option>
+              <option value="newest">最新发布</option>
+              <option value="views">播放最多</option>
+              <option value="favorites">收藏最多</option>
+            </select>
+            <button type="button" class="icon-close" id="search-close-btn" aria-label="收起结果">×</button>
+          </div>
+        </div>
+        <div class="inline-row search-space-bar hidden" id="search-space-bar">
+          <input type="text" id="search-space-keyword" class="input" placeholder="在当前 UP 空间内按关键词筛选（留空列出全部）…">
+          <button type="button" class="btn btn-secondary btn-sm" id="search-space-go">筛选</button>
+        </div>
+        <div class="search-list" id="search-list"></div>
+      </article>
     </section>
 
     <!-- ── Stage 1：内容主舞台（识别单视频后渐进展开） ─────────────── -->
@@ -102,9 +133,9 @@
 
         <!-- 文 -->
         <article class="card action-card">
-          <div class="card-kicker">文 · TEXT &amp; AI</div>
-          <div class="card-desc" id="text-action-hint">字幕与高赞热评整理为干净文档</div>
-          <button type="button" class="btn btn-secondary btn-block" id="btn-digest-preview">生成 AI 摘要</button>
+          <div class="card-kicker">文 · TEXT &amp; DOCS</div>
+          <div class="card-desc" id="text-action-hint">简介 + 时间轴字幕 + 精选热评，可直读归档或一键复制给 AI</div>
+          <button type="button" class="btn btn-secondary btn-block" id="btn-digest-preview">生成视频文稿</button>
           <div class="card-links">
             <button type="button" class="text-link" id="btn-dl-sub">下载字幕 SRT</button>
             <span class="sep">·</span>
@@ -113,11 +144,11 @@
         </article>
       </div>
 
-      <!-- AI 摘要内联阅读区（仅点击「生成 AI 摘要」后就地展开） -->
+      <!-- 视频文稿内联阅读区（仅点击「生成视频文稿」后就地展开） -->
       <article class="card digest-drawer hidden" id="digest-drawer">
         <div class="drawer-head">
           <div>
-            <strong class="drawer-title">AI 摘要文档</strong>
+            <strong class="drawer-title">视频文稿</strong>
             <span class="muted-sm" id="digest-stats"></span>
           </div>
           <div class="drawer-controls">
@@ -127,7 +158,7 @@
               <option value="standard" selected>标准热评</option>
               <option value="deep">深度热评</option>
             </select>
-            <select id="digest-format" class="mini-select" aria-label="摘要格式">
+            <select id="digest-format" class="mini-select" aria-label="文稿格式">
               <option value="md" selected>Markdown</option>
               <option value="json">JSON</option>
             </select>
@@ -162,15 +193,23 @@
     </div>
     <div class="sheet-body">
       <div class="sheet-section">
-        <div class="field-label">从合集 / 系列 / 收藏夹 / UP 主空间提取清单</div>
+        <div class="field-label">从合集 / 系列 / 收藏夹 / UP 主空间提取清单（支持可选关键词筛选）</div>
         <div class="inline-row">
-          <input type="text" id="list-input" class="input" placeholder="粘贴列表链接或稍后再看链接">
+          <input type="text" id="list-input" class="input" placeholder="粘贴范围链接、ml 收藏夹号、watchlater 或 UP UID">
           <select id="list-max" class="select select-auto" aria-label="提取上限">
             <option value="30">30 条</option>
             <option value="100" selected>100 条</option>
             <option value="300">300 条</option>
           </select>
           <button type="button" class="btn btn-secondary" id="list-fetch-btn">提取清单</button>
+        </div>
+        <div class="inline-row">
+          <input type="text" id="list-keyword" class="input" placeholder="可选：仅保留包含该关键词的标题（留空提取全部）">
+          <select id="list-sort" class="select select-auto" aria-label="范围排序">
+            <option value="default" selected>默认顺序</option>
+            <option value="newest">最新发布</option>
+            <option value="views">播放最多</option>
+          </select>
         </div>
         <div class="list-preview hidden" id="list-result">
           <div class="drawer-head">
@@ -192,7 +231,7 @@
             <option value="media:video">批量下载视频 (MP4)</option>
             <option value="media:audio">批量提取音频 (M4A)</option>
             <option value="media:all">批量下载视 + 音</option>
-            <option value="digest">批量导出 AI 摘要 (.md)</option>
+            <option value="digest">批量导出视频文稿 (.md)</option>
             <option value="subtitle">批量下载字幕 (SRT)</option>
             <option value="cover">批量下载封面</option>
             <option value="comments">批量导出评论 JSON</option>
@@ -248,14 +287,32 @@
             </select>
           </label>
         </div>
-        <label class="field" id="pref-dir-wrap">
-          <span class="field-label">自定义输出目录（留空使用默认）</span>
-          <div class="inline-row">
-            <input type="text" id="pref-output-dir" class="input" placeholder="例如 D:\Downloads\bili">
-            <button type="button" class="btn btn-secondary hidden" id="pref-pick-dir-btn">浏览…</button>
-            <button type="button" class="btn btn-ghost hidden" id="pref-open-dir-btn">打开</button>
-          </div>
-        </label>
+        <div id="pref-dir-wrap">
+          <label class="field">
+            <span class="field-label">视频目录（视频 / 字幕 / 封面，留空使用默认）</span>
+            <div class="inline-row">
+              <input type="text" id="pref-output-dir" class="input" placeholder="留空使用默认 bili_videos">
+              <button type="button" class="btn btn-secondary hidden" id="pref-pick-dir-btn" data-pick-dir="output">浏览…</button>
+              <button type="button" class="btn btn-ghost hidden" id="pref-open-dir-btn" data-open-dir="output">打开</button>
+            </div>
+          </label>
+          <label class="field">
+            <span class="field-label">音频目录（独立音频 M4A，留空使用默认）</span>
+            <div class="inline-row">
+              <input type="text" id="pref-audio-dir" class="input" placeholder="留空使用默认 bili_audio">
+              <button type="button" class="btn btn-secondary hidden" id="pref-pick-audio-btn" data-pick-dir="audio">浏览…</button>
+              <button type="button" class="btn btn-ghost hidden" id="pref-open-audio-btn" data-open-dir="audio">打开</button>
+            </div>
+          </label>
+          <label class="field">
+            <span class="field-label">文稿目录（视频文稿 / 评论 / 清单，留空使用默认）</span>
+            <div class="inline-row">
+              <input type="text" id="pref-doc-dir" class="input" placeholder="留空使用默认 bili_docs">
+              <button type="button" class="btn btn-secondary hidden" id="pref-pick-doc-btn" data-pick-dir="doc">浏览…</button>
+              <button type="button" class="btn btn-ghost hidden" id="pref-open-doc-btn" data-open-dir="doc">打开</button>
+            </div>
+          </label>
+        </div>
         <div class="field">
           <span class="field-label">界面外观</span>
           <div class="seg-group" id="theme-seg">

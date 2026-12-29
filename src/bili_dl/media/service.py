@@ -37,6 +37,7 @@ from ..core.models import (
     ConflictPolicy,
     MediaMode,
     MediaRequest,
+    StorageBucket,
     TaskResult,
     TaskStatus,
 )
@@ -126,8 +127,12 @@ class MediaService:
             if cancel is not None:
                 cancel.raise_if_cancelled()
 
-            output_dir = self.config.resolved_output_dir(request.output_dir)
-            audio_dir = self.config.resolved_audio_dir(request.audio_dir)
+            output_dir = self.config.resolve_dir(
+                StorageBucket.VIDEO, override=request.output_dir, subdir=request.subdir
+            )
+            audio_dir = self.config.resolve_dir(
+                StorageBucket.AUDIO, override=request.audio_dir, subdir=request.subdir
+            )
             format_selector = ytdlp_adapter.build_format_selector(request)
             ffmpeg_bin = self.ffmpeg_executable()
             if ffmpeg_bin is None:

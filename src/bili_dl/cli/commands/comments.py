@@ -17,8 +17,7 @@ from ...core.models import (
     ConflictPolicy,
 )
 from ...core.requests import RequestDefaults
-from ...targets.resolver import read_batch_file
-from ..context import CliContext, common_options
+from ..context import CliContext, common_options, load_batch_inputs
 from ..presenter import (
     EXIT_OK,
     EXIT_USAGE,
@@ -36,7 +35,13 @@ from ..presenter import (
     type=click.Path(path_type=Path),
     default=None,
     metavar="FILE",
-    help="UTF-8 链接列表文件，批量导出多个视频主评论",
+    help="UTF-8 链接列表文件，批量导出多个视频主评论（支持 # @dir: 自动建合集子目录）",
+)
+@click.option(
+    "--flat",
+    is_flag=True,
+    default=False,
+    help="忽略批量清单中的 # @dir: 子目录归档指令，直接输出到目标根目录",
 )
 @click.option(
     "--root",
@@ -96,6 +101,7 @@ def comments_cmd(
     parent_ctx: CliContext,
     urls: tuple[str, ...],
     batch_file: Optional[Path],
+    flat: bool,
     root_id: Optional[str],
     with_replies: bool,
     reply_limit: int,
@@ -123,10 +129,8 @@ def comments_cmd(
     )
     presenter = ctx.presenter()
 
-    targets: list[str] = list(urls)
     try:
-        if batch_file is not None:
-            targets.extend(read_batch_file(batch_file))
+        targets, subdir = load_batch_inputs(urls, batch_file, flat=flat)
     except BiliError as exc:
         presenter.present_error(exc)
         raise SystemExit(exit_code_for_error(exc)) from None
@@ -167,6 +171,7 @@ def comments_cmd(
         filename_template=template,
         with_replies=with_replies,
         reply_limit=(None if reply_limit == 0 else reply_limit),
+        subdir=subdir,
     )
     cancel = CancelToken()
 

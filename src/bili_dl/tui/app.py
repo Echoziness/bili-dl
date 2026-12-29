@@ -22,12 +22,14 @@ from textual.widgets import Footer, Input, TextArea
 from .. import __version__
 from ..auth.service import AuthStatus, LoginResult, LogoutResult
 from ..client import BiliClient
+from ..content.search import SearchResult, requires_auth_for_query
 from ..core.config import AppConfig, proxy_display_label, write_config
 from ..core.errors import BiliError, ErrorCode
 from ..core.events import STAGE_LABELS, CancelToken, Event, ProgressEvent, StageEvent
-from ..core.models import BatchResult, TaskResult
+from ..core.models import BatchResult, SearchRequest, TaskResult
 from ..core.paths import SESSION_FILENAME, default_config_file
 from ..core.queue import QueueEvent, TaskQueue, TaskSnapshot, TaskSpec
+from ..targets.query import parse_scope
 from .modals import AccountModal, BatchModal, SettingsModal
 from .runner import QueueEventMessage, SdkEventMessage, compact_path, sanitize_text
 from .theme import CUSTOM_THEMES, THEME_CYCLE, THEME_LABELS
@@ -74,7 +76,7 @@ class BiliTuiApp(App[int]):
         Binding("m", "stage_action('all')", "视+音", show=False),
         Binding("c", "stage_action('cover')", "保存封面", show=False),
         Binding("a", "stage_action('audio')", "提取音频", show=False),
-        Binding("d", "stage_action('digest')", "AI 摘要", show=False),
+        Binding("d", "stage_action('digest')", "视频文稿", show=False),
         Binding("s", "stage_action('subtitle')", "下载字幕", show=False),
         Binding("r", "stage_action('comments')", "导出评论", show=False),
     ]
@@ -223,7 +225,7 @@ class BiliTuiApp(App[int]):
                 stage.query_one("#btn-act-video").focus()
             else:
                 self.set_focus(None)
-        elif stage.has_content:
+        elif stage.has_content or stage.has_search:
             stage.reset_to_empty()
 
     def action_open_batch(self) -> None:
@@ -499,11 +501,22 @@ class BiliTuiApp(App[int]):
             return
         on_ready()
 
+    @staticmethod
+    def _search_needs_login(request: SearchRequest) -> bool:
+        if not request.scope or not request.scope.strip():
+            return False
+        try:
+            scope = parse_scope(request.scope, allow_bare_uid=True)
+        except BiliError:
+            return False
+        return requires_auth_for_query(scope, request.search_type or scope.default_type)
+
     @work(exclusive=True)
-    async def _run_logged_in(
+    async def _run_background(
         self,
         *,
         label: str,
+        require_login: bool,
         auth_error: str,
         worker: Callable[[BiliClient, Callable[[Event], None], CancelToken], _T],
         on_success: Callable[[_T], None],
@@ -515,7 +528,7 @@ class BiliTuiApp(App[int]):
         self._set_busy(True, status_text=f"⟳ {label}")
         dock.begin_task(label)
 
-        if not await self._ensure_logged_in():
+        if require_login and not await self._ensure_logged_in():
             self._active_cancel = None
             self._set_busy(False)
             dock.finish_task(label=label, error=auth_error)
@@ -554,6 +567,24 @@ class BiliTuiApp(App[int]):
         self._set_busy(False)
         on_success(outcome)
 
+    def _run_logged_in(
+        self,
+        *,
+        label: str,
+        auth_error: str,
+        worker: Callable[[BiliClient, Callable[[Event], None], CancelToken], _T],
+        on_success: Callable[[_T], None],
+        on_error: Optional[Callable[[str], None]] = None,
+    ) -> None:
+        self._run_background(
+            label=label,
+            require_login=True,
+            auth_error=auth_error,
+            worker=worker,
+            on_success=on_success,
+            on_error=on_error,
+        )
+
     # ── Stage, Batch, Account & Settings Handlers ─────────────────────────
 
     def on_main_stage_resolve_requested(self, event: MainStage.ResolveRequested) -> None:
@@ -576,7 +607,7 @@ class BiliTuiApp(App[int]):
             on_success=_done,
         )
 
-    def on_main_stage_list_url_detected(self, event: MainStage.ListUrlDetected) -> None:
+    def on_main_stage_scope_url_detected(self, event: MainStage.ScopeUrlDetected) -> None:
         if self._guard_not_busy("当前已有任务正在运行。"):
             self.push_screen(
                 BatchModal(
@@ -587,6 +618,27 @@ class BiliTuiApp(App[int]):
                     busy=self._busy,
                 )
             )
+
+    def on_main_stage_search_requested(self, event: MainStage.SearchRequested) -> None:
+        if not self._guard_not_busy("当前已有任务正在运行。"):
+            return
+
+        def _done(result: SearchResult) -> None:
+            dock = self.query_one("#task-dock", TaskDock)
+            dock.finish_task(label=event.label, result=None)
+            self.query_one("#main-stage", MainStage).show_search_result(result)
+            dock.log_line(
+                f"检索完成：{sanitize_text(result.title)}（{len(result.items)} 条）",
+                style="green",
+            )
+
+        self._run_background(
+            label=event.label,
+            require_login=self._search_needs_login(event.request),
+            auth_error="此范围需要登录后才能检索。",
+            worker=lambda c, on_ev, cancel: c.search(event.request, on_event=on_ev, cancel=cancel),
+            on_success=_done,
+        )
 
     def on_main_stage_batch_text_detected(self, event: MainStage.BatchTextDetected) -> None:
         if self._guard_not_busy("当前已有任务正在运行。"):
@@ -612,33 +664,32 @@ class BiliTuiApp(App[int]):
             label=event.label, auth_error="需要登录后才能继续任务。", on_ready=_submit
         )
 
-    def on_batch_modal_fetch_list_requested(self, event: BatchModal.FetchListRequested) -> None:
+    def on_batch_modal_fetch_scope_requested(self, event: BatchModal.FetchScopeRequested) -> None:
         if not self._guard_not_busy():
             return
 
-        def _done(vlist: Any) -> None:
+        def _done(result: SearchResult) -> None:
             dock = self.query_one("#task-dock", TaskDock)
-            dock.finish_task(label="提取列表", result=None)
+            dock.finish_task(label="提取清单", result=None)
             if batch := self._find_screen(BatchModal):
-                batch.apply_fetched_list(event.target, vlist)
+                batch.apply_fetched_result(event.target, result)
             dock.log_line(
-                f"已提取列表《{sanitize_text(vlist.title)}》共 {len(vlist.items)} 项",
+                f"已提取清单《{sanitize_text(result.title)}》共 {len(result.items)} 项",
                 style="green",
             )
 
-        self._run_logged_in(
-            label=f"提取列表 · {event.target}",
-            auth_error="需要登录后才能提取列表。",
-            worker=lambda c, on_ev, cancel: c.fetch_list(
-                event.target, event.request, on_event=on_ev, cancel=cancel
-            ),
+        self._run_background(
+            label=f"提取清单 · {event.target}",
+            require_login=self._search_needs_login(event.request),
+            auth_error="此范围需要登录后才能提取清单。",
+            worker=lambda c, on_ev, cancel: c.search(event.request, on_event=on_ev, cancel=cancel),
             on_success=_done,
         )
 
-    def on_batch_modal_save_list_requested(self, event: BatchModal.SaveListRequested) -> None:
+    def on_batch_modal_save_scope_requested(self, event: BatchModal.SaveScopeRequested) -> None:
         if not self._guard_not_busy():
             return
-        cached = event.cached_list
+        cached = event.cached_result
         label = f"保存清单 · {event.target}"
 
         def _done(res: TaskResult) -> None:
@@ -648,19 +699,20 @@ class BiliTuiApp(App[int]):
             elif res.error:
                 self.notify(res.error.message, severity="error")
 
-        self._run_logged_in(
+        self._run_background(
             label=label,
-            auth_error="需要登录后才能保存清单。",
+            require_login=(cached is None and self._search_needs_login(event.request)),
+            auth_error="此范围需要登录后才能保存清单。",
             worker=(
                 (
-                    lambda c, on_ev, _cancel: c.save_list(
+                    lambda c, on_ev, _cancel: c.save_search(
                         cached, event.request, target=event.target, on_event=on_ev
                     )
                 )
                 if cached is not None
                 else (
-                    lambda c, on_ev, cancel: c.export_list(
-                        event.target, event.request, on_event=on_ev, cancel=cancel
+                    lambda c, on_ev, cancel: c.export_search(
+                        event.request, on_event=on_ev, cancel=cancel
                     )
                 )
             ),

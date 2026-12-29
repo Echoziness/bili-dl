@@ -29,10 +29,10 @@ from bili_dl.tui.runner import (
     format_speed,
     render_qr_matrix,
     sanitize_text,
-    validate_list_target,
     validate_non_negative_int,
     validate_parts,
     validate_positive_int,
+    validate_scope_target,
 )
 
 BV = "BV1ra411d7xU"
@@ -56,10 +56,12 @@ def test_runner_formatting_and_qr_helpers() -> None:
 
 
 def test_validation_and_shared_classify_input() -> None:
-    assert validate_list_target("ml123456") is None
-    assert validate_list_target("https://b23.tv/abc123") is None
-    assert validate_list_target("") is not None
-    assert validate_list_target("not-a-list") is not None
+    assert validate_scope_target("ml123456") is None
+    assert validate_scope_target("202224425") is None
+    assert validate_scope_target("https://space.bilibili.com/202224425/lists?sid=8942017") is None
+    assert validate_scope_target("https://b23.tv/abc123") is None
+    assert validate_scope_target("") is not None
+    assert validate_scope_target("not-a-scope") is not None
 
     assert validate_parts("") is None
     assert validate_parts("1-3,5") is None
@@ -81,11 +83,13 @@ def test_validation_and_shared_classify_input() -> None:
 
     assert classify_input(BV) == "video"
     assert classify_input("https://b23.tv/abc123") == "video"
-    assert classify_input("ml123456") == "list"
-    assert classify_input("https://space.bilibili.com/14710405/video") == "list"
-    assert classify_input("https://www.bilibili.com/watchlater") == "list"
+    assert classify_input("ml123456") == "scope"
+    assert classify_input("https://space.bilibili.com/14710405/video") == "scope"
+    assert classify_input("https://space.bilibili.com/202224425/lists?sid=8942017") == "scope"
+    assert classify_input("https://www.bilibili.com/watchlater") == "scope"
     assert classify_input(f"{BV}\nav123\n") == "batch"
-    assert classify_input("not-a-valid-link") == "invalid"
+    assert classify_input("生成式软件工程") == "query"
+    assert classify_input("https://evil.example/bad") == "invalid"
     assert classify_input("   ") == "invalid"
 
 

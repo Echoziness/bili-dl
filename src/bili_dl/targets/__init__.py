@@ -1,18 +1,20 @@
-"""Unified Bilibili target and video-metadata resolution."""
+"""Unified Bilibili target, query scope, and video-metadata resolution."""
 
 from __future__ import annotations
 
-from .lists import (
+from .query import (
+    GLOBAL_SCOPE,
     ClassifiedInput,
-    ParsedListReference,
+    QueryScope,
     classify_input,
-    parse_list_reference,
+    parse_scope,
     parse_user_input,
-    resolve_list_reference,
-    validate_list_target,
+    resolve_scope,
+    validate_scope_target,
 )
 from .resolver import (
     VIDEO_INFO_API,
+    BatchManifest,
     PageMeta,
     ParsedReference,
     PartSelector,
@@ -22,21 +24,25 @@ from .resolver import (
     extract_reference_text,
     is_short_link,
     is_valid_bvid,
+    parse_batch_manifest,
     parse_batch_text,
     parse_reference,
     read_batch_file,
+    read_batch_manifest,
     resolve_target,
     resolve_video_meta,
     validate_video_target,
 )
 
 __all__ = [
+    "GLOBAL_SCOPE",
     "VIDEO_INFO_API",
+    "BatchManifest",
     "ClassifiedInput",
     "PageMeta",
-    "ParsedListReference",
     "ParsedReference",
     "PartSelector",
+    "QueryScope",
     "TargetKind",
     "VideoMeta",
     "VideoStats",
@@ -44,14 +50,16 @@ __all__ = [
     "extract_reference_text",
     "is_short_link",
     "is_valid_bvid",
+    "parse_batch_manifest",
     "parse_batch_text",
-    "parse_list_reference",
     "parse_reference",
+    "parse_scope",
     "parse_user_input",
     "read_batch_file",
-    "resolve_list_reference",
+    "read_batch_manifest",
+    "resolve_scope",
     "resolve_target",
     "resolve_video_meta",
-    "validate_list_target",
+    "validate_scope_target",
     "validate_video_target",
 ]

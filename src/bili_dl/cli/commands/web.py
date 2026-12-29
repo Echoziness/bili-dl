@@ -16,7 +16,7 @@ from ..presenter import EXIT_USAGE, exit_code_for_error
 @click.command(
     "web",
     help=(
-        "启动本地轻量 Web 界面（支持高清封面预览、AI 摘要阅读与一键复制、大号二维码扫码）。\n\n"
+        "启动本地轻量 Web 界面（支持高清封面预览、视频文稿阅读与一键复制、大号二维码扫码）。\n\n"
         "\b\n"
         "安全说明：\n"
         "  默认仅监听 127.0.0.1 随机端口并使用启动令牌自动登录浏览器。\n"

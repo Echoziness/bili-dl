@@ -32,8 +32,77 @@ export function resetStage() {
     resolvedInput: "",
     parts: new Set(),
     smartInfo: null,
+    searchState: null,
+    searchPrev: null,
     digestCache: null,
   });
+}
+
+export async function runSearch({
+  scope = undefined,
+  keyword = "",
+  type = undefined,
+  sort = "default",
+  max_items = 20,
+  pushPrev = false,
+} = {}) {
+  const goBtn = $("go-btn");
+  goBtn.disabled = true;
+  goBtn.textContent = "…";
+  const prev = pushPrev ? store.searchState : store.searchPrev;
+  try {
+    const res = await postJson("/api/search", {
+      scope,
+      keyword,
+      type,
+      sort,
+      max_items,
+    });
+    if (res.search) {
+      setState({
+        resolved: null,
+        resolvedTarget: "",
+        resolvedInput: "",
+        digestCache: null,
+        smartInfo: null,
+        searchPrev: scope ? prev : null,
+        searchState: {
+          ...res.search,
+          reqScope: scope || "",
+          reqKeyword: keyword,
+          reqType: res.search.result_kind,
+          reqSort: sort,
+        },
+      });
+    }
+  } catch (err) {
+    onApiErr(err);
+  } finally {
+    goBtn.disabled = false;
+    goBtn.textContent = "→";
+  }
+}
+
+export function restorePrevSearch() {
+  if (!store.searchPrev) return;
+  setState({ searchState: store.searchPrev, searchPrev: null });
+}
+
+export function closeSearchStage() {
+  setState({ searchState: null, searchPrev: null });
+}
+
+export function openCollectionInBatch(canonicalUrl) {
+  $("list-input").value = canonicalUrl;
+  if ($("list-keyword")) $("list-keyword").value = "";
+  if ($("list-sort")) $("list-sort").value = "default";
+  $("batch-dialog").showModal();
+  fetchList();
+}
+
+export function openBatchWithText(text) {
+  $("batch-text").value = text;
+  $("batch-dialog").showModal();
 }
 
 export async function resolveVideo(target) {
@@ -51,6 +120,7 @@ export async function resolveVideo(target) {
       parts: new Set(data.video.selected_parts || [1]),
       digestCache: null,
       smartInfo: null,
+      searchState: null,
     });
   } catch (err) {
     onApiErr(err);
@@ -77,17 +147,28 @@ function upsertById(list, item) {
   return next;
 }
 
+function dirOverridesForAction(action) {
+  const { output_dir, audio_dir, doc_dir } = getPrefs();
+  if (action === "digest" || action === "comments") {
+    return { doc_dir };
+  }
+  if (action === "media" || action === "all" || action === "audio") {
+    return { output_dir, audio_dir };
+  }
+  return { output_dir };
+}
+
 export function runSingle(action, extra = {}) {
   const target = store.resolvedTarget || $("omni-input").value.trim();
   if (!target) return toast("请先粘贴视频链接或 BV 号", true);
-  const { quality, conflict, output_dir } = getPrefs();
+  const { quality, conflict } = getPrefs();
   postJson("/api/tasks/run", {
     target,
     action,
     quality,
     conflict,
     parts: partsSpec(),
-    output_dir,
+    ...dirOverridesForAction(action),
     ...extra,
   })
     .then((res) => {
@@ -105,7 +186,7 @@ export function runSingle(action, extra = {}) {
 export async function runDigestPreview() {
   const target = store.resolvedTarget || $("omni-input").value.trim();
   if (!target) return toast("请先粘贴视频链接或 BV 号", true);
-  const { conflict, output_dir } = getPrefs();
+  const { conflict, doc_dir } = getPrefs();
   const btn = $("btn-digest-preview");
   const regenBtn = $("digest-regen-btn");
   const prevLabel = btn.textContent;
@@ -119,12 +200,12 @@ export async function runDigestPreview() {
       format: $("digest-format").value,
       conflict,
       parts: partsSpec(),
-      output_dir,
+      doc_dir,
     });
     if (res.digest_preview) {
       setState({ digestCache: res.digest_preview });
       $("digest-drawer").scrollIntoView({ behavior: "smooth", block: "nearest" });
-      toast("AI 摘要已就绪，可直接一键复制给 AI");
+      toast("视频文稿已就绪，可直读归档或一键复制给 AI");
     }
   } catch (err) {
     onApiErr(err);
@@ -160,10 +241,25 @@ export async function submitOmni(raw) {
   } catch (err) {
     return onApiErr(err);
   }
-  if (info.kind === "empty") return toast("请先粘贴视频链接或 BV 号", true);
-  if (info.kind === "list" || info.kind === "batch") {
+  if (info.kind === "empty") return toast("请先输入关键词或粘贴链接 / BV 号", true);
+  if (info.kind === "invalid") return toast("无法识别该链接，请提供 B 站视频或合集/收藏夹/空间链接", true);
+  if (info.kind === "query") {
+    const type = store.searchState?.reqScope ? "video" : (store.searchState?.reqType || "video");
+    return runSearch({ keyword: info.target, type: type === "user" ? "user" : "video" });
+  }
+  if (info.kind === "scope") {
+    if (info.scope?.kind === "space") {
+      return runSearch({
+        scope: info.target,
+        type: info.scope.default_type || "collection",
+        max_items: 20,
+      });
+    }
+    return openCollectionInBatch(info.target);
+  }
+  if (info.kind === "batch") {
     setState({ smartInfo: info });
-    return $("smart-banner-action").click();
+    return openBatchWithText(info.text);
   }
   const target = info.target || raw.trim();
   if (!store.resolved || store.resolvedInput !== target) {
@@ -177,13 +273,13 @@ export async function submitOmni(raw) {
 
 export async function saveDigest() {
   if (!store.digestCache?.cache_id) return;
-  const { conflict, output_dir } = getPrefs();
+  const { conflict, doc_dir } = getPrefs();
   try {
     const r = await postJson("/api/digest/save", {
       cache_id: store.digestCache.cache_id,
       format: $("digest-format").value,
       conflict,
-      output_dir,
+      doc_dir,
     });
     toast(r.task_result?.artifacts?.[0] ? `已保存：${r.task_result.artifacts[0].path}` : "已保存");
   } catch (e) {
@@ -192,22 +288,25 @@ export async function saveDigest() {
 }
 
 export async function fetchList() {
-  const target = $("list-input").value.trim();
-  if (!target) return toast("请输入合集、收藏夹或 UP 主链接", true);
-  const { output_dir } = getPrefs();
+  const scope = $("list-input").value.trim();
+  if (!scope) return toast("请输入合集、收藏夹、稍后再看或 UP 主链接", true);
+  const keyword = $("list-keyword")?.value.trim() || "";
+  const sort = $("list-sort")?.value || "default";
   const btn = $("list-fetch-btn");
   const prevLabel = btn.textContent;
   btn.disabled = true;
   btn.textContent = "提取中…";
   try {
-    const res = await postJson("/api/tasks/list", {
-      target,
+    const res = await postJson("/api/search", {
+      scope,
+      keyword,
+      type: "video",
+      sort,
       max_items: Number($("list-max").value),
-      output_dir,
     });
-    if (res.list_preview) {
-      setState({ listCache: res.list_preview });
-      toast(`清单提取完成（${res.list_preview.valid_count} 条有效）`);
+    if (res.search) {
+      setState({ listCache: res.search });
+      toast(`清单提取完成（${res.search.valid_count} 条有效）`);
     }
   } catch (err) {
     onApiErr(err);
@@ -219,12 +318,12 @@ export async function fetchList() {
 
 export async function saveList() {
   if (!store.listCache?.cache_id) return;
-  const { conflict, output_dir } = getPrefs();
+  const { conflict, doc_dir } = getPrefs();
   try {
-    const r = await postJson("/api/tasks/list/save", {
+    const r = await postJson("/api/search/save", {
       cache_id: store.listCache.cache_id,
       conflict,
-      output_dir,
+      doc_dir,
     });
     toast(r.task_result?.artifacts?.[0] ? `清单已保存：${r.task_result.artifacts[0].path}` : "清单已保存");
   } catch (e) {
@@ -236,9 +335,16 @@ export function runBatch() {
   const text = $("batch-text").value;
   if (!text.trim()) return toast("批量队列不能为空", true);
   const [action, mode] = $("batch-action").value.split(":");
-  const { quality, conflict, output_dir } = getPrefs();
+  const { quality, conflict } = getPrefs();
   $("batch-dialog").close();
-  postJson("/api/tasks/run", { action, mode, text, quality, conflict, output_dir })
+  postJson("/api/tasks/run", {
+    action,
+    mode,
+    text,
+    quality,
+    conflict,
+    ...dirOverridesForAction(action),
+  })
     .then((res) => {
       if (res.queue) {
         const q = normalizeQueue(res.queue);
@@ -253,17 +359,30 @@ export function runBatch() {
 export async function persistPrefs(extra = {}) {
   renderPrefSummary();
   if (!store.app?.mode?.loopback_only) return;
-  const { quality, conflict, output_dir } = getPrefs();
+  const { quality, conflict, output_dir, audio_dir, doc_dir } = getPrefs();
   try {
     const saved = await postJson("/api/preferences", {
       quality,
       conflict,
       output_dir: output_dir ?? "",
+      audio_dir: audio_dir ?? "",
+      doc_dir: doc_dir ?? "",
       ...extra,
     });
     if (store.app?.config) {
-      store.app.config.output_dir = saved.output_dir;
-      store.app.config.custom_output_dir = saved.custom_output_dir;
+      const nextApp = {
+        ...store.app,
+        config: {
+          ...store.app.config,
+          output_dir: saved.output_dir,
+          custom_output_dir: saved.custom_output_dir,
+          audio_dir: saved.audio_dir,
+          custom_audio_dir: saved.custom_audio_dir,
+          doc_dir: saved.doc_dir,
+          custom_doc_dir: saved.custom_doc_dir,
+        },
+      };
+      setState({ app: nextApp });
     }
     toast("偏好已保存");
   } catch (err) {
@@ -271,13 +390,20 @@ export async function persistPrefs(extra = {}) {
   }
 }
 
-export async function pickDir() {
+const DIR_PICK_MAP = {
+  output: { inputId: "pref-output-dir", configKey: "output_dir", payloadKey: "output_dir", bucket: "video" },
+  audio: { inputId: "pref-audio-dir", configKey: "audio_dir", payloadKey: "audio_dir", bucket: "audio" },
+  doc: { inputId: "pref-doc-dir", configKey: "doc_dir", payloadKey: "doc_dir", bucket: "doc" },
+};
+
+export async function pickDir(kind = "output") {
+  const spec = DIR_PICK_MAP[kind] || DIR_PICK_MAP.output;
   try {
-    const initial_dir = $("pref-output-dir").value.trim() || store.app?.config?.output_dir || "";
-    const res = await postJson("/api/desktop/pick-dir", { initial_dir });
+    const initial_dir = $(spec.inputId)?.value.trim() || store.app?.config?.[spec.configKey] || "";
+    const res = await postJson("/api/desktop/pick-dir", { initial_dir, bucket: spec.bucket });
     if (res.path) {
-      $("pref-output-dir").value = res.path;
-      await persistPrefs({ output_dir: res.path });
+      if ($(spec.inputId)) $(spec.inputId).value = res.path;
+      await persistPrefs({ [spec.payloadKey]: res.path });
     }
   } catch (err) {
     onApiErr(err);

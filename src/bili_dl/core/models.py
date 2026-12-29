@@ -10,6 +10,14 @@ from typing import Any, Optional
 from .errors import ErrorInfo
 
 
+class StorageBucket(StrEnum):
+    """Logical storage root buckets separating media videos, standalone audio, and text docs."""
+
+    VIDEO = "video"
+    AUDIO = "audio"
+    DOC = "doc"
+
+
 class MediaMode(StrEnum):
     ALL = "all"
     VIDEO = "video"
@@ -69,20 +77,40 @@ class DigestFormat(StrEnum):
     JSON = "json"
 
 
-class ListKind(StrEnum):
-    """Supported Bilibili video-list source types for batch manifest extraction."""
+class ScopeKind(StrEnum):
+    """Supported Bilibili query scopes for unified search and container discovery."""
 
+    GLOBAL = "global"
+    SPACE = "space"
     COLLECTION = "collection"
     SERIES = "series"
     FAVORITE = "favorite"
-    SPACE = "space"
     WATCHLATER = "watchlater"
+
+
+class SearchType(StrEnum):
+    """Result item type returned by the unified search engine."""
+
+    VIDEO = "video"
+    USER = "user"
+    COLLECTION = "collection"
+
+
+class SearchSort(StrEnum):
+    """Cross-scope sort preference mapped to each Bilibili endpoint's native sort key."""
+
+    DEFAULT = "default"
+    NEWEST = "newest"
+    VIEWS = "views"
+    FAVORITES = "favorites"
 
 
 DEFAULT_COMMENT_LIMIT = 200
 DEFAULT_REPLY_LIMIT = 20
-DEFAULT_LIST_MAX_ITEMS = 100
-MAX_LIST_LIMIT = 1000
+DEFAULT_GLOBAL_SEARCH_LIMIT = 20
+MAX_GLOBAL_SEARCH_LIMIT = 100
+DEFAULT_SCOPE_SEARCH_LIMIT = 100
+MAX_SCOPE_SEARCH_LIMIT = 1000
 
 
 class ArtifactKind(StrEnum):
@@ -93,7 +121,7 @@ class ArtifactKind(StrEnum):
     REPLIES = "replies"
     COVER = "cover"
     DIGEST = "digest"
-    LIST = "list"
+    MANIFEST = "manifest"
 
 
 class TaskStatus(StrEnum):
@@ -150,6 +178,7 @@ class MediaRequest:
     filename_template: Optional[str] = None
     parts: Optional[str] = None
     embed_metadata: bool = True
+    subdir: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -162,6 +191,7 @@ class SubtitleRequest:
     conflict: ConflictPolicy = ConflictPolicy.SKIP
     filename_template: Optional[str] = None
     parts: Optional[str] = None
+    subdir: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -171,6 +201,7 @@ class CoverRequest:
     output_dir: Optional[Path] = None
     conflict: ConflictPolicy = ConflictPolicy.SKIP
     filename_template: Optional[str] = None
+    subdir: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -187,15 +218,20 @@ class DigestRequest:
     parts: Optional[str] = None
     conflict: ConflictPolicy = ConflictPolicy.SKIP
     filename_template: Optional[str] = None
+    subdir: Optional[str] = None
 
 
 @dataclass(frozen=True)
-class ListRequest:
-    """Parameters for extracting a collection/series/favorite/UP list into a batch manifest."""
+class SearchRequest:
+    """Parameters for unified Bilibili search and container discovery."""
 
+    scope: Optional[str] = None
+    keyword: str = ""
+    search_type: Optional[SearchType] = None
+    sort: SearchSort = SearchSort.DEFAULT
+    max_items: Optional[int] = None
     output_dir: Optional[Path] = None
     output_file: Optional[Path] = None
-    max_items: int = DEFAULT_LIST_MAX_ITEMS
     conflict: ConflictPolicy = ConflictPolicy.SKIP
 
 
@@ -212,6 +248,7 @@ class CommentRequest:
     filename_template: Optional[str] = None
     with_replies: bool = False
     reply_limit: Optional[int] = DEFAULT_REPLY_LIMIT
+    subdir: Optional[str] = None
 
 
 TaskRequest = MediaRequest | SubtitleRequest | CoverRequest | DigestRequest | CommentRequest

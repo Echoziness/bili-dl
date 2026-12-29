@@ -17,10 +17,10 @@ from typing import Any, Optional
 from ..auth.qr import QrSession
 from ..client import BiliClient
 from ..content.digest import VideoDigest
-from ..content.lists import VideoList, render_batch_manifest
+from ..content.search import SearchResult
 from ..core.errors import BiliError, CancelledError, QrExpiredError
 from ..core.events import ArtifactEvent, CancelToken
-from ..core.models import DigestRequest
+from ..core.models import DigestRequest, SearchType
 from ..core.queue import QueueEvent, TaskQueue, TaskSpec
 
 ClientFactory = Callable[[], BiliClient]
@@ -49,10 +49,9 @@ class CachedDigest:
 
 
 @dataclass(frozen=True)
-class CachedList:
+class CachedSearch:
     cache_id: str
-    target: str
-    vlist: VideoList
+    result: SearchResult
 
 
 class EventBus:
@@ -114,7 +113,7 @@ class WebRuntime:
         self._qr_state: dict[str, Any] = {"status": "idle"}
         self._qr_cancel: Optional[CancelToken] = None
         self._digest_cache: Optional[CachedDigest] = None
-        self._list_cache: Optional[CachedList] = None
+        self._search_cache: deque[CachedSearch] = deque(maxlen=4)
         self._recorded_artifacts: deque[Path] = deque(maxlen=512)
         self.queue = TaskQueue(client_factory, max_workers=max_workers)
         self.queue.subscribe(self._on_queue_event)
@@ -181,13 +180,12 @@ class WebRuntime:
                 else None
             )
 
-    def get_cached_list(self, cache_id: str) -> Optional[CachedList]:
+    def get_cached_search(self, cache_id: str) -> Optional[CachedSearch]:
         with self._lock:
-            return (
-                self._list_cache
-                if self._list_cache and self._list_cache.cache_id == cache_id
-                else None
-            )
+            for item in reversed(self._search_cache):
+                if item.cache_id == cache_id:
+                    return item
+            return None
 
     def store_digest_preview(
         self, target: str, digest: VideoDigest, request: DigestRequest
@@ -211,19 +209,20 @@ class WebRuntime:
             "warnings": [w.to_dict() for w in digest.warnings],
         }
 
-    def store_list_preview(self, target: str, vlist: VideoList) -> dict[str, Any]:
-        manifest = render_batch_manifest(vlist)
-        cache = CachedList(uuid.uuid4().hex[:12], target, vlist)
+    def store_search_preview(self, result: SearchResult) -> dict[str, Any]:
+        cache = CachedSearch(uuid.uuid4().hex[:12], result)
         with self._lock:
-            self._list_cache = cache
+            self._search_cache.append(cache)
+        payload = result.to_dict()
+        manifest: Optional[str] = None
+        if result.result_kind == SearchType.VIDEO:
+            manifest = result.to_manifest(
+                note=result.warnings[0].message if result.warnings else None
+            )
         return {
             "cache_id": cache.cache_id,
-            "title": vlist.title,
-            "valid_count": vlist.valid_count,
-            "invalid_count": vlist.invalid_count,
-            "truncated": vlist.truncated,
+            **payload,
             "manifest": manifest,
-            "warnings": [w.to_dict() for w in vlist.warnings],
         }
 
     def submit_tasks(

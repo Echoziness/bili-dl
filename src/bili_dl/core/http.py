@@ -11,6 +11,7 @@ import http.cookiejar
 import json
 import ssl
 import threading
+import time
 import urllib.parse
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -36,6 +37,7 @@ USER_AGENT = (
 )
 DEFAULT_TIMEOUT = 15.0
 AUTH_TIMEOUT = 5.0
+FINGER_SPI_API = "https://api.bilibili.com/x/frontend/finger/spi"
 _MAX_REDIRECT_HOPS = 5
 DEFAULT_REDIRECT_DOMAINS: tuple[str, ...] = ("bilibili.com", "b23.tv", "bili2233.cn")
 DEFAULT_REDIRECT_STOP_DOMAINS: tuple[str, ...] = ("bilibili.com",)
@@ -78,6 +80,7 @@ class BiliHttpClient:
         self._lock = threading.RLock()
         self._client = self._build_client(cookies=cookies)
         self._public_client: Optional[BiliHttpClient] = None
+        self._device_cookie_lock = threading.Lock()
 
     def _build_client(
         self,
@@ -108,6 +111,54 @@ class BiliHttpClient:
     @property
     def cookies(self) -> httpx.Cookies:
         return self._client.cookies
+
+    def ensure_device_cookies(self) -> None:
+        """Lazily hydrate in-memory ``buvid3``/``buvid4``/``b_nut`` cookies via ``finger/spi``.
+
+        Bilibili's WBI search endpoints silently return HTTP 200 + ``v_voucher`` when
+        device cookies are missing. Hydration is serialized across concurrent callers,
+        strictly in-memory (never mutating ``session.json``), and retries on transient
+        failures instead of latching permanently.
+        """
+        with self._lock:
+            has_b3 = bool(self._client.cookies.get("buvid3"))
+            has_b4 = bool(self._client.cookies.get("buvid4"))
+            has_bnut = bool(self._client.cookies.get("b_nut"))
+            if has_b3 and has_b4 and has_bnut:
+                return
+
+        with self._device_cookie_lock:
+            with self._lock:
+                has_b3 = bool(self._client.cookies.get("buvid3"))
+                has_b4 = bool(self._client.cookies.get("buvid4"))
+                has_bnut = bool(self._client.cookies.get("b_nut"))
+                if has_b3 and has_b4 and has_bnut:
+                    return
+
+            if not (has_b3 and has_b4):
+                try:
+                    payload = self.public().get_json(FINGER_SPI_API, timeout=DEFAULT_TIMEOUT)
+                    data = unwrap_api_data(payload, stage="获取设备指纹")
+                except RateLimitedError:
+                    raise
+                except (HttpStatusError, NetworkError):
+                    data = {}
+                b3 = data.get("b_3")
+                b4 = data.get("b_4")
+                with self._lock:
+                    if not has_b3 and isinstance(b3, str) and b3.strip():
+                        self._client.cookies.set(
+                            "buvid3", b3.strip(), domain=".bilibili.com", path="/"
+                        )
+                    if not has_b4 and isinstance(b4, str) and b4.strip():
+                        self._client.cookies.set(
+                            "buvid4", b4.strip(), domain=".bilibili.com", path="/"
+                        )
+            if not has_bnut:
+                with self._lock:
+                    self._client.cookies.set(
+                        "b_nut", str(int(time.time())), domain=".bilibili.com", path="/"
+                    )
 
     def public(self) -> BiliHttpClient:
         """Return a cookie-less sibling client for share redirects and CDN fetches."""

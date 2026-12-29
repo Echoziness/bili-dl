@@ -348,10 +348,19 @@ def test_digest_cli_stdout_depths_batch_and_exclusions(
     capsys.readouterr()
 
 
-def test_list_cli_stdout_file_and_exclusions(
+def test_search_cli_global_scope_manifest_json_and_exclusions(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from bili_dl import ListItem, ListKind, VideoList
+    from bili_dl import (
+        GLOBAL_SCOPE,
+        CollectionItem,
+        QueryScope,
+        ScopeKind,
+        SearchResult,
+        SearchType,
+        UserItem,
+        VideoItem,
+    )
 
     recorded: list[tuple[Any, ...]] = []
 
@@ -365,22 +374,72 @@ def test_list_cli_stdout_file_and_exclusions(
         def __exit__(self, *_a: Any) -> None:
             return None
 
-        def fetch_list(self, target: str, req: Any, **_kw: Any) -> VideoList:
-            recorded.append(("fetch", target, req.max_items))
-            return VideoList(
-                kind=ListKind.FAVORITE,
-                source_url="https://www.bilibili.com/list/ml123",
-                title="测试收藏夹",
-                list_id=123,
+        def search(self, req: Any, **_kw: Any) -> SearchResult:
+            recorded.append(
+                (
+                    "search",
+                    req.scope,
+                    req.keyword,
+                    req.search_type.value if req.search_type else None,
+                    req.sort.value,
+                    req.max_items,
+                )
+            )
+            if req.search_type == SearchType.USER:
+                return SearchResult(
+                    scope=GLOBAL_SCOPE,
+                    result_kind=SearchType.USER,
+                    keyword=req.keyword,
+                    sort=req.sort,
+                    title=f"UP 主搜索：{req.keyword}",
+                    items=(UserItem(mid=202224425, uname="绿导师", fans=100000, videos=50),),
+                )
+            if req.search_type == SearchType.COLLECTION:
+                return SearchResult(
+                    scope=QueryScope(
+                        ScopeKind.SPACE,
+                        "https://space.bilibili.com/202224425/lists",
+                        mid=202224425,
+                        default_type=SearchType.COLLECTION,
+                    ),
+                    result_kind=SearchType.COLLECTION,
+                    keyword=req.keyword,
+                    sort=req.sort,
+                    title="UP 主合集与系列",
+                    items=(
+                        CollectionItem(
+                            kind="collection",
+                            list_id=8942017,
+                            mid=202224425,
+                            title="生成式软件工程",
+                            total_count=19,
+                            canonical_url="https://space.bilibili.com/202224425/lists/8942017?type=season",
+                        ),
+                    ),
+                )
+            scope_obj = (
+                QueryScope(ScopeKind.FAVORITE, "https://www.bilibili.com/list/ml123", list_id=123)
+                if req.scope
+                else GLOBAL_SCOPE
+            )
+            return SearchResult(
+                scope=scope_obj,
+                result_kind=SearchType.VIDEO,
+                keyword=req.keyword,
+                sort=req.sort,
+                title="测试收藏夹" if req.scope else f"全站搜索：{req.keyword}",
                 total_count=1,
-                items=(ListItem(bvid=BV, title="示例视频", duration_seconds=241),),
+                items=(
+                    VideoItem(bvid=BV, title="示例视频", owner_name="UP", duration_seconds=241),
+                ),
             )
 
-        def export_list(self, target: str, req: Any, **_kw: Any) -> TaskResult:
+        def export_search(self, req: Any, **_kw: Any) -> TaskResult:
             recorded.append(
                 (
                     "export",
-                    target,
+                    req.scope,
+                    req.keyword,
                     req.max_items,
                     req.output_dir,
                     req.output_file,
@@ -388,32 +447,66 @@ def test_list_cli_stdout_file_and_exclusions(
                 )
             )
             return TaskResult(
-                target,
+                req.scope or req.keyword,
                 TaskStatus.SUCCEEDED,
-                artifacts=(Artifact(ArtifactKind.LIST, tmp_path / "list.txt"),),
+                artifacts=(Artifact(ArtifactKind.MANIFEST, tmp_path / "list.txt"),),
             )
 
     monkeypatch.setattr("bili_dl.cli.context.BiliClient", FakeClient)
 
-    assert main(["list", "ml123", "--max", "25", "--stdout"]) == 0
+    # Positional scope URL auto-detected and canonicalized once at entry
+    assert main(["search", "ml123", "--max", "25", "--manifest"]) == 0
     out_txt = capsys.readouterr().out
-    assert BV in out_txt and "测试收藏夹" in out_txt
-    assert ("fetch", "ml123", 25) in recorded
+    assert BV in out_txt and "# @dir: 测试收藏夹" in out_txt
+    assert ("search", "https://www.bilibili.com/list/ml123", "", None, "default", 25) in recorded
+
+    # Global keyword search -> Rich table & JSON
+    assert main(["search", "生成式软件工程", "--sort", "views"]) == 0
+    assert BV in capsys.readouterr().out
+    assert ("search", None, "生成式软件工程", None, "views", None) in recorded
+
+    assert main(["--json", "search", "绿导师", "--type", "user"]) == 0
+    user_json = json.loads(capsys.readouterr().out)
+    assert user_json["result_kind"] == "user" and user_json["items"][0]["mid"] == 202224425
+
+    assert main(["search", "--in", "202224425", "--type", "collection"]) == 0
+    assert "生成式软件工程" in capsys.readouterr().out
 
     explicit_file = tmp_path / "my.txt"
-    assert main(["list", "ml123", "-o", str(explicit_file), "--overwrite"]) == 0
+    assert main(["search", "ml123", "-o", str(explicit_file), "--overwrite"]) == 0
     capsys.readouterr()
-    assert ("export", "ml123", 100, None, explicit_file, "overwrite") in recorded
+    assert (
+        "export",
+        "https://www.bilibili.com/list/ml123",
+        "",
+        None,
+        None,
+        explicit_file,
+        "overwrite",
+    ) in recorded
 
-    assert main(["list", "ml123", "-o", str(tmp_path)]) == 0
+    assert main(["search", "ml123", "-o", str(tmp_path)]) == 0
     capsys.readouterr()
-    assert ("export", "ml123", 100, tmp_path, None, "skip") in recorded
+    assert (
+        "export",
+        "https://www.bilibili.com/list/ml123",
+        "",
+        None,
+        tmp_path,
+        None,
+        "skip",
+    ) in recorded
 
-    # Exclusions & invalid limits -> exit 2
-    assert main(["--json", "list", "ml123", "--stdout"]) == 2
-    assert main(["list", "ml123", "--stdout", "-o", str(explicit_file)]) == 2
-    assert main(["list", "ml123", "--max", "0"]) == 2
-    assert main(["list", "ml123", "--max", "1001"]) == 2
+    # Exclusions & missing args -> exit 2
+    assert main(["search"]) == 2
+    assert main(["--json", "search", "ml123", "--manifest"]) == 2
+    assert main(["search", "ml123", "--manifest", "-o", str(explicit_file)]) == 2
+    # Bangumi / unsupported URLs / single video URL must fail fast instead of searching as keywords
+    before_count = len(recorded)
+    assert main(["search", "https://www.bilibili.com/bangumi/play/ep12345"]) == 1
+    assert main(["search", f"https://www.bilibili.com/video/{BV}"]) == 2
+    assert main(["search", "https://space.bilibili.com/202224425/favlist?ftype=collect&fid=1"]) == 1
+    assert len(recorded) == before_count
     capsys.readouterr()
 
 

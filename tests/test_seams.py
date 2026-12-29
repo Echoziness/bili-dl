@@ -228,17 +228,17 @@ def test_seam_web_classify_to_resolve_and_run_pipeline(
     assert len(saved_covers) == 1
 
 
-# ── Seam 2: fetch_list -> save_list (.txt) -> read_batch_file -> run_batch ──
+# ── Seam 2: search -> save_search (.txt) -> read_batch_file -> run_batch ──
 
 
-def test_seam_list_export_to_batch_file_roundtrip_and_run_batch(tmp_path: Path) -> None:
+def test_seam_search_export_to_batch_file_roundtrip_and_run_batch(tmp_path: Path) -> None:
     list_file = tmp_path / "fav.txt"
     cover_dir = tmp_path / "covers"
     with _make_client(tmp_path) as client:
-        vlist = client.fetch_list("ml123456", client.defaults.list(max_items=10))
-        assert vlist.valid_count == 2 and vlist.invalid_count == 1
+        found = client.search(client.defaults.search(scope="ml123456", max_items=10))
+        assert found.valid_count == 2 and found.invalid_count == 1
 
-        saved = client.save_list(vlist, client.defaults.list(output_file=list_file))
+        saved = client.save_search(found, client.defaults.search(output_file=list_file))
         assert saved.status == TaskStatus.SUCCEEDED
         assert saved.artifacts[0].path == list_file
 
@@ -436,3 +436,147 @@ def test_seam_web_fifo_queue_and_bangumi_rejection(tmp_path: Path) -> None:
     # Symmetric lifecycle: calling runtime.shutdown() multiple times must be strictly idempotent.
     app.state.runtime.shutdown()
     app.state.runtime.shutdown()
+
+
+# ── Seam 7: Three-bucket routing + # @dir: archive projection + Web 3-dir prefs ──
+
+
+def test_seam_three_buckets_and_manifest_subdir_projection(tmp_path: Path) -> None:
+    from bili_dl.targets import parse_batch_manifest, read_batch_manifest
+    from bili_dl.targets.resolver import _normalize_cover_url
+
+    # archive.biliimg.com covers from seasons_series_list must pass normalization
+    assert (
+        _normalize_cover_url("//archive.biliimg.com/bfs/archive/demo.jpg")
+        == "https://archive.biliimg.com/bfs/archive/demo.jpg"
+    )
+
+    vdir = tmp_path / "bili_videos"
+    adir = tmp_path / "bili_audio"
+    ddir = tmp_path / "bili_docs"
+    cfg = AppConfig(paths=PathsConfig(output_dir=vdir, audio_dir=adir, doc_dir=ddir))
+    store = MemorySessionStore(
+        SessionSnapshot(
+            credential=Credential(sessdata="s", bili_jct="j", dedeuserid="1"),
+            renewal=None,
+        )
+    )
+    with BiliClient(
+        config=cfg,
+        session_store=store,
+        proxy="",
+        transport=_make_seam_transport(),
+        page_delay=0.0,
+    ) as client:
+        # 1. Search manifest defaults to DOC bucket and emits # @dir: header
+        found = client.search(client.defaults.search(scope="ml123456", max_items=10))
+        saved_list = client.save_search(found, client.defaults.search())
+        assert saved_list.status == TaskStatus.SUCCEEDED
+        list_path = saved_list.artifacts[0].path
+        assert list_path.parent == ddir
+        manifest = read_batch_manifest(list_path)
+        assert manifest.subdir == "接缝收藏夹"
+        assert manifest.targets == (BV1, BV2)
+
+        # 2. Symmetric projection: covers -> VIDEO/<subdir>, digests -> DOC/<subdir>
+        cover_batch = client.run_batch(
+            manifest.targets, client.defaults.cover(subdir=manifest.subdir)
+        )
+        assert cover_batch.ok and cover_batch.succeeded == 2
+        assert len(list((vdir / "接缝收藏夹").glob("*.jpg"))) == 2
+
+        digest_batch = client.run_batch(
+            manifest.targets,
+            client.defaults.digest(comment_depth=CommentDepth.NONE, subdir=manifest.subdir),
+        )
+        assert digest_batch.ok and digest_batch.succeeded == 2
+        assert len(list((ddir / "接缝收藏夹").glob("*.md"))) == 2
+
+    # 3. Web API: 3 independent directories in /api/preferences, CSP allows biliimg.com,
+    #    default digest lands in doc_dir (NOT video output_dir), and batch text honors # @dir:
+    sec = SecurityManager.for_bind("127.0.0.1")
+    desktop = _StubDesktop()
+
+    def _factory() -> BiliClient:
+        return BiliClient(
+            config=app.state.ctx.config,
+            session_store=store,
+            proxy="",
+            transport=_make_seam_transport(),
+            page_delay=0.0,
+        )
+
+    app = create_app(
+        config=cfg,
+        config_path=tmp_path / "config.toml",
+        security=sec,
+        client_factory=_factory,
+        desktop=desktop,
+    )
+    new_v = tmp_path / "web_v"
+    new_a = tmp_path / "web_a"
+    new_d = tmp_path / "web_d"
+
+    with TestClient(app, base_url="http://127.0.0.1") as tc:
+        index_resp = tc.get(f"/?token={sec.policy.launch_token}", follow_redirects=True)
+        assert "https://*.biliimg.com" in index_resp.headers["content-security-policy"]
+
+        pref_resp = tc.post(
+            "/api/preferences",
+            json={"output_dir": str(new_v), "audio_dir": str(new_a), "doc_dir": str(new_d)},
+        )
+        assert pref_resp.status_code == 200
+        pdata = pref_resp.json()
+        assert pdata["output_dir"] == str(new_v)
+        assert pdata["audio_dir"] == str(new_a)
+        assert pdata["doc_dir"] == str(new_d)
+
+        # Classify preserves # @dir: when routing multi-line manifest to batch queue
+        raw_manifest = f"# @dir: 课程合集\n{BV1}\n{BV2}\n"
+        cls = tc.post("/api/classify", json={"text": raw_manifest}).json()
+        assert cls["kind"] == "batch" and cls["subdir"] == "课程合集"
+        assert parse_batch_manifest(cls["text"]).subdir == "课程合集"
+
+        # Running digest via Web without explicit output_dir routes into doc_dir/<subdir>
+        run_resp = tc.post(
+            "/api/tasks/run",
+            json={"action": "digest", "text": cls["text"], "comment_depth": "none"},
+        )
+        assert run_resp.status_code == 202
+        _wait_web_idle(app)
+
+        produced_docs = list((new_d / "课程合集").glob("*.md"))
+        assert len(produced_docs) == 2
+        assert not list(new_v.glob("**/*.md"))
+
+        # Desktop reveal allowlist includes doc_dir
+        assert (
+            tc.post("/api/desktop/reveal", json={"path": str(produced_docs[0])}).status_code == 200
+        )
+
+        # 4. End-to-end Web seam: /api/classify(scope) -> /api/search -> manifest -> /api/tasks/run
+        scope_cls = tc.post("/api/classify", json={"text": "ml123456"}).json()
+        assert scope_cls["kind"] == "scope" and scope_cls["scope"]["kind"] == "favorite"
+        search_res = tc.post("/api/search", json={"scope": scope_cls["target"], "max_items": 10})
+        assert search_res.status_code == 200
+        first_cache_id = search_res.json()["search"]["cache_id"]
+        manifest_text = search_res.json()["search"]["manifest"]
+        assert "# @dir: 接缝收藏夹" in manifest_text
+
+        # Second search does not immediately evict first search cache (bounded maxlen=4)
+        second_res = tc.post("/api/search", json={"scope": scope_cls["target"], "max_items": 5})
+        assert second_res.status_code == 200
+        save_first = tc.post("/api/search/save", json={"cache_id": first_cache_id})
+        assert save_first.status_code == 200
+        assert save_first.json()["task_result"]["status"] == "succeeded"
+
+        run_cov = tc.post("/api/tasks/run", json={"action": "cover", "text": manifest_text})
+        assert run_cov.status_code == 202
+        _wait_web_idle(app)
+        assert len(list((new_v / "接缝收藏夹").glob("*.jpg"))) == 2
+
+        # Verify Web views.js handles both collection and series item kinds cleanly
+        views_js = (
+            Path(__file__).resolve().parents[1] / "src" / "bili_dl" / "web" / "static" / "views.js"
+        ).read_text(encoding="utf-8")
+        assert 'item.kind === "collection" || item.kind === "series"' in views_js

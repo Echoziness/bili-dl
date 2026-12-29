@@ -127,12 +127,12 @@ class HelpModal(ModalScreen[None]):
         body = Text()
         body.append("主舞台快捷键\n", style="bold cyan")
         shortcuts = [
-            ("Enter", "自动识别单视频（展开视·音·文舞台）或合集/收藏夹（打开批量清单）"),
+            ("Enter", "识别视频、打开合集/空间，或直接回车搜索全站视频与 UP 主"),
             ("/", "随时聚焦顶部输入框，直接粘贴下一条链接"),
             ("Ctrl+U", "一键清空当前输入框内容（输入框内 Ctrl+Shift+A 全选）"),
             ("v / m / c", "内容识别后单键直达：下载视频 MP4 / 视+音全套 / 保存封面"),
             ("a", "内容识别后单键直达：提取音频 M4A"),
-            ("d / s / r", "内容识别后单键直达：导出 AI 摘要 / 下载字幕 / 导出评论"),
+            ("d / s / r", "内容识别后单键直达：导出视频文稿 / 下载字幕 / 导出评论"),
             ("Esc", "取消运行中任务、退出输入焦点、返回首屏或关闭弹窗"),
         ]
         for key, desc in shortcuts:
@@ -157,8 +157,8 @@ class HelpModal(ModalScreen[None]):
         cmds = [
             ("bili-dl <URL>", "默认下载视频 + 独立音频（自动写入容器元数据与封面）"),
             ("bili-dl -a/-v/-s <URL>", "仅音频 / 仅视频 / 仅字幕"),
-            ("bili-dl digest <URL>", "导出单文件结构化 AI 摘要（Markdown / JSON）"),
-            ("bili-dl list <URL>", "提取合集 / 收藏夹 / UP 空间为批量清单"),
+            ("bili-dl digest <URL>", "导出单文件结构化视频文稿（Markdown / JSON）"),
+            ("bili-dl search <词/链接>", "全站搜视频/UP 或提取合集 / 收藏夹 / UP 空间清单"),
             ("bili-dl web", "启动本地图形化 Web 界面"),
         ]
         for cmd, desc in cmds:

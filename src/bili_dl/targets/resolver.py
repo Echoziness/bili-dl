@@ -23,7 +23,7 @@ from ..core.http import DEFAULT_TIMEOUT, BiliHttpClient, host_matches_domain, un
 VIDEO_INFO_API = "https://api.bilibili.com/x/web-interface/view"
 
 _BILI_HOSTS = frozenset({"bilibili.com", "www.bilibili.com", "m.bilibili.com"})
-_COVER_HOSTS = ("hdslb.com", "bilibili.com")
+_COVER_HOSTS = ("hdslb.com", "bilibili.com", "biliimg.com")
 _SHORT_HOSTS = frozenset({"b23.tv", "www.b23.tv"})
 _URL_IN_TEXT = re.compile(r"https?://[^\s<>]+")
 _TRAILING_PUNCT = "，。；！）】),.;!]\"'”’》」』"
@@ -34,6 +34,7 @@ _BARE_ID_RE = re.compile(
     flags=re.IGNORECASE,
 )
 _VIDEO_PATH_RE = re.compile(r"/video/([^/]+)/?")
+_DIR_DIRECTIVE_RE = re.compile(r"^#\s*@dir\s*:\s*(.+)$", flags=re.IGNORECASE)
 
 
 class TargetKind(StrEnum):
@@ -463,19 +464,64 @@ def resolve_video_meta(
     )
 
 
+_MAX_BATCH_FILE_BYTES = 4 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class BatchManifest:
+    """Parsed batch input carrying ordered targets and an optional ``# @dir:`` archive folder."""
+
+    targets: tuple[str, ...] = ()
+    subdir: Optional[str] = None
+
+    def to_text(self) -> str:
+        """Render targets and optional single-line ``# @dir:`` directive back to manifest text."""
+        body = "\n".join(self.targets)
+        if self.subdir:
+            clean_dir = " ".join(self.subdir.replace("\r", "\n").split())
+            if clean_dir:
+                return f"# @dir: {clean_dir}\n{body}" if body else f"# @dir: {clean_dir}"
+        return body
+
+
+def parse_batch_manifest(text: str) -> BatchManifest:
+    """Parse multi-line batch text once into ordered targets and an optional ``# @dir:`` directive."""
+    targets: list[str] = []
+    subdir: Optional[str] = None
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("#"):
+            if subdir is None and (match := _DIR_DIRECTIVE_RE.match(line)):
+                candidate = match.group(1).strip()
+                if candidate:
+                    subdir = candidate
+            continue
+        targets.append(line)
+    return BatchManifest(targets=tuple(targets), subdir=subdir)
+
+
+def read_batch_manifest(path: Path) -> BatchManifest:
+    """Read a bounded UTF-8 batch manifest file, extracting targets and optional ``# @dir:``."""
+    try:
+        with path.open("rb") as stream:
+            raw_bytes = stream.read(_MAX_BATCH_FILE_BYTES + 1)
+    except OSError as exc:
+        raise ConfigError(ErrorCode.CONFIG_IO, f"无法读取批量文件 {path}: {exc}") from exc
+    if len(raw_bytes) > _MAX_BATCH_FILE_BYTES:
+        raise ConfigError(
+            ErrorCode.CONFIG_INVALID,
+            f"批量文件 {path} 超过安全体积上限（4 MiB），请确认传入的是 UTF-8 文本清单",
+        )
+    return parse_batch_manifest(raw_bytes.decode("utf-8", errors="replace"))
+
+
 def parse_batch_text(text: str) -> list[str]:
     """Extract non-empty, non-comment targets from multi-line batch text."""
-    return [
-        line.strip()
-        for line in text.splitlines()
-        if line.strip() and not line.strip().startswith("#")
-    ]
+    return list(parse_batch_manifest(text).targets)
 
 
 def read_batch_file(path: Path) -> list[str]:
     """Read UTF-8 batch targets, skipping blank lines and ``#`` comments."""
-    try:
-        raw = path.read_text(encoding="utf-8", errors="replace")
-    except OSError as exc:
-        raise ConfigError(ErrorCode.CONFIG_IO, f"无法读取批量文件 {path}: {exc}") from exc
-    return parse_batch_text(raw)
+    return list(read_batch_manifest(path).targets)

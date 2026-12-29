@@ -45,6 +45,7 @@ from ..core.models import (
     ConflictPolicy,
     DigestFormat,
     DigestRequest,
+    StorageBucket,
     TaskResult,
     TaskStatus,
     WarningInfo,
@@ -774,8 +775,10 @@ class DigestService:
         bvid: str,
         aid: int,
         owner: str,
-    ) -> tuple[Path, str]:
-        output_dir = self.config.resolved_output_dir(request.output_dir)
+    ) -> tuple[Path, Path, str]:
+        output_dir = self.config.resolve_dir(
+            StorageBucket.DOC, override=request.output_dir, subdir=request.subdir
+        )
         base_template = (
             request.filename_template
             or self.config.download.filename_template
@@ -802,7 +805,7 @@ class DigestService:
             extension=ext,
             fallback_stem="digest",
         )
-        return dest, ext
+        return output_dir, dest, ext
 
     def publish(
         self,
@@ -829,9 +832,8 @@ class DigestService:
             self._validate_request(request)
             if cancel is not None:
                 cancel.raise_if_cancelled()
-            output_dir = self.config.resolved_output_dir(request.output_dir)
             policy = request.conflict
-            dest, ext = self._resolve_dest(
+            output_dir, dest, ext = self._resolve_dest(
                 request,
                 title=str(video.get("title") or bvid or "digest"),
                 bvid=bvid,
@@ -915,7 +917,7 @@ class DigestService:
             emit_event(on_event, StageEvent(task_id=task_id, stage="resolving", detail=target))
             meta = resolve_video_meta(http, target, parts=request.parts)
 
-            dest, _ext = self._resolve_dest(
+            _output_dir, dest, _ext = self._resolve_dest(
                 request,
                 title=meta.title,
                 bvid=meta.bvid,

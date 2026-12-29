@@ -44,6 +44,7 @@ from ..core.models import (
     CommentRequest,
     CommentSort,
     ConflictPolicy,
+    StorageBucket,
     TaskResult,
     TaskStatus,
 )
@@ -537,7 +538,9 @@ class CommentService:
                 cancel.raise_if_cancelled()
 
             spec = _build_export_spec(request)
-            output_dir = self.config.resolved_output_dir(request.output_dir)
+            output_dir = self.config.resolve_dir(
+                StorageBucket.DOC, override=request.output_dir, subdir=request.subdir
+            )
             policy = request.conflict
             started_at = datetime.now(UTC).isoformat()
 

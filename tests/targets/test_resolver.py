@@ -205,13 +205,13 @@ def test_read_batch_file(tmp_path: Path) -> None:
 
 
 def test_parse_user_input_and_extract_reference_text_multiline_seam() -> None:
-    from bili_dl.core import ListKind, PartNotFoundError, UnsupportedTargetError
+    from bili_dl.core import PartNotFoundError, ScopeKind, UnsupportedTargetError
     from bili_dl.targets import (
         PageMeta,
         PartSelector,
         extract_reference_text,
-        parse_list_reference,
         parse_reference,
+        parse_scope,
         parse_user_input,
     )
 
@@ -227,11 +227,13 @@ def test_parse_user_input_and_extract_reference_text_multiline_seam() -> None:
     assert extract_reference_text(share_bare_bv) == "BV1ra411d7xU"
     assert parse_reference(share_bare_bv).bvid == "BV1ra411d7xU"
 
-    assert parse_list_reference("https://www.bilibili.com/list/watchlater").kind == (
-        ListKind.WATCHLATER
+    assert parse_scope("https://www.bilibili.com/list/watchlater").kind == ScopeKind.WATCHLATER
+    assert (
+        parse_scope("https://space.bilibili.com/202224425/lists?sid=8942017").kind
+        == ScopeKind.COLLECTION
     )
     with pytest.raises(UnsupportedTargetError):
-        parse_list_reference("https://www.bilibili.com/list/14710405?sid=99&type=unknown")
+        parse_scope("https://www.bilibili.com/list/14710405?sid=99&type=unknown")
 
     sparse_pages = (
         PageMeta(part=2, cid=202, title="P2"),

@@ -58,11 +58,169 @@ export function renderQuickMode() {
 }
 
 export function renderStage() {
-  const active = Boolean(store.resolved);
-  document.body.classList.toggle("has-video", active);
-  $("content-stage").classList.toggle("hidden", !active);
+  const activeVideo = Boolean(store.resolved);
+  const activeSearch = Boolean(store.searchState) && !activeVideo;
+  document.body.classList.toggle("has-video", activeVideo);
+  document.body.classList.toggle("has-search", activeSearch);
+  $("content-stage").classList.toggle("hidden", !activeVideo);
+  $("search-stage")?.classList.toggle("hidden", !activeSearch);
   $("clear-input-btn").classList.toggle("hidden", !$("omni-input").value.trim());
   $("digest-drawer").classList.toggle("hidden", !store.digestCache);
+}
+
+export function renderSearchStage({ onPickVideo, onPickUser, onPickCollection, onSwitchTab }) {
+  const box = $("search-stage");
+  if (!box) return;
+  const st = store.searchState;
+  if (!st || store.resolved) {
+    box.classList.add("hidden");
+    return;
+  }
+  box.classList.remove("hidden");
+  $("search-back-btn").classList.toggle("hidden", !store.searchPrev);
+  $("search-title").textContent = st.title || "检索结果";
+  const countText = `${st.items.length} 条` + (st.total_count != null ? ` / 共 ${st.total_count} 条` : "");
+  $("search-meta").textContent = st.truncated ? `${countText} · 已截断` : countText;
+
+  const isSpace = st.scope?.kind === "space";
+  const tabs = $("search-type-tabs");
+  clear(tabs);
+  const tabDefs = isSpace
+    ? [
+        ["collection", "合集与系列"],
+        ["video", "空间投稿"],
+      ]
+    : [
+        ["video", "视频"],
+        ["user", "UP 主"],
+      ];
+  for (const [val, label] of tabDefs) {
+    tabs.appendChild(
+      el(
+        "button",
+        {
+          type: "button",
+          class: `q-pill${st.result_kind === val ? " is-active" : ""}`,
+          onClick: () => onSwitchTab(val),
+        },
+        label,
+      ),
+    );
+  }
+
+  const sortSel = $("search-sort");
+  const showSort = st.result_kind !== "collection";
+  sortSel.classList.toggle("hidden", !showSort);
+  if (showSort) {
+    clear(sortSel);
+    const opts =
+      st.result_kind === "user"
+        ? [
+            ["default", "默认排序"],
+            ["views", "粉丝最多"],
+          ]
+        : [
+            ["default", isSpace ? "最新发布" : "综合排序"],
+            ["newest", "最新发布"],
+            ["views", "播放最多"],
+            ["favorites", "收藏最多"],
+          ];
+    for (const [val, label] of opts) {
+      const opt = el("option", { value: val }, label);
+      if (val === st.reqSort) opt.selected = true;
+      sortSel.appendChild(opt);
+    }
+  }
+
+  const spaceBar = $("search-space-bar");
+  spaceBar.classList.toggle("hidden", !isSpace);
+  if (isSpace) {
+    $("search-space-keyword").value = st.reqKeyword || "";
+  }
+
+  const listEl = $("search-list");
+  clear(listEl);
+  if (!st.items.length) {
+    listEl.appendChild(el("div", { class: "search-empty" }, "没有找到匹配内容，换个关键词试试。"));
+    return;
+  }
+
+  for (const item of st.items) {
+    if (item.kind === "user") {
+      const av = el("div", { class: "search-avatar" });
+      if (isSafeCover(item.avatar_url)) {
+        av.appendChild(el("img", { src: item.avatar_url, alt: item.uname, referrerpolicy: "no-referrer" }));
+      } else {
+        av.textContent = (item.uname || "U").slice(0, 1);
+      }
+      const meta = [
+        `UID ${item.mid}`,
+        item.fans != null ? `粉丝 ${fmtCount(item.fans)}` : "",
+        item.videos != null ? `投稿 ${item.videos}` : "",
+      ].filter(Boolean).join(" · ");
+      listEl.appendChild(
+        el(
+          "button",
+          { type: "button", class: "search-item is-user", onClick: () => onPickUser(item) },
+          av,
+          el(
+            "div",
+            { class: "search-item-body" },
+            el("div", { class: "search-item-title" }, item.uname),
+            el("div", { class: "search-item-meta" }, meta),
+            item.sign ? el("div", { class: "search-item-meta" }, item.sign) : null,
+          ),
+        ),
+      );
+    } else if (item.kind === "collection" || item.kind === "series") {
+      const thumb = el("div", { class: "search-thumb" });
+      if (isSafeCover(item.cover_url)) {
+        thumb.appendChild(el("img", { class: "cover-img", src: item.cover_url, alt: item.title, referrerpolicy: "no-referrer" }));
+      }
+      if (item.total_count != null) {
+        thumb.appendChild(el("span", { class: "cover-dur" }, `${item.total_count} 集`));
+      }
+      const kindLbl = item.kind === "series" ? "系列" : "合集";
+      listEl.appendChild(
+        el(
+          "button",
+          { type: "button", class: "search-item", onClick: () => onPickCollection(item) },
+          thumb,
+          el(
+            "div",
+            { class: "search-item-body" },
+            el("div", { class: "search-item-title" }, item.title),
+            el("div", { class: "search-item-meta" }, `${kindLbl} · 点选提取批量清单`),
+          ),
+        ),
+      );
+    } else {
+      const thumb = el("div", { class: "search-thumb" });
+      if (isSafeCover(item.cover_url)) {
+        thumb.appendChild(el("img", { class: "cover-img", src: item.cover_url, alt: item.title, referrerpolicy: "no-referrer" }));
+      }
+      const dur = fmtDur(item.duration_seconds);
+      if (dur) thumb.appendChild(el("span", { class: "cover-dur" }, dur));
+      const meta = [
+        item.owner_name || "",
+        item.play_count != null ? `播放 ${fmtCount(item.play_count)}` : "",
+        item.bvid,
+      ].filter(Boolean).join(" · ");
+      listEl.appendChild(
+        el(
+          "button",
+          { type: "button", class: "search-item", onClick: () => onPickVideo(item) },
+          thumb,
+          el(
+            "div",
+            { class: "search-item-body" },
+            el("div", { class: "search-item-title" }, item.title),
+            el("div", { class: "search-item-meta" }, meta),
+          ),
+        ),
+      );
+    }
+  }
 }
 
 export function renderVideoCard() {
@@ -78,8 +236,8 @@ export function renderVideoCard() {
   subBtn.disabled = !hasSubtitles;
   subBtn.textContent = hasSubtitles ? "下载字幕 SRT" : "无在线字幕";
   $("text-action-hint").textContent = hasSubtitles
-    ? `检测到 ${tracks.length} 条字幕轨，可整理字幕与热评`
-    : "该视频无在线字幕，可整理元信息与热评";
+    ? `检测到 ${tracks.length} 条字幕轨：简介 + 时间轴字幕 + 精选热评，可直读归档或一键复制给 AI`
+    : "该视频无在线字幕，可整理简介与精选热评，直读归档或复制给 AI";
 
   const coverWrap = el("div", { class: "cover-wrap" });
   if (isSafeCover(video.cover_url)) {
@@ -475,11 +633,14 @@ export function renderAppConfig() {
   $("pref-quality").value = st.config.defaults.quality;
   $("pref-conflict").value = st.config.defaults.conflict;
   $("pref-output-dir").value = st.config.custom_output_dir || "";
+  if ($("pref-audio-dir")) $("pref-audio-dir").value = st.config.custom_audio_dir || "";
+  if ($("pref-doc-dir")) $("pref-doc-dir").value = st.config.custom_doc_dir || "";
   $("comment-sort").value = st.config.defaults.comment_sort;
   $("pref-dir-wrap").classList.toggle("hidden", !st.mode.allow_custom_paths);
   const isDesktop = Boolean(st.mode.desktop_shell);
-  $("pref-pick-dir-btn").classList.toggle("hidden", !isDesktop);
-  $("pref-open-dir-btn").classList.toggle("hidden", !isDesktop);
+  document.querySelectorAll("[data-pick-dir], [data-open-dir]").forEach((btn) => {
+    btn.classList.toggle("hidden", !isDesktop);
+  });
   $("shutdown-section").classList.toggle("hidden", isDesktop || !st.mode.allow_remote_shutdown);
   renderPrefSummary();
 
@@ -487,30 +648,39 @@ export function renderAppConfig() {
     ["版本", `bili-dl v${st.version}`],
     ["视频输出目录", st.config.output_dir],
     ["音频输出目录", st.config.audio_dir],
+    ["文稿输出目录", st.config.doc_dir || st.config.output_dir],
     ["配置文件", st.config.config_path],
     ["网络代理", st.config.proxy_label],
     ["运行模式", st.mode.loopback_only ? "本机回环 (127.0.0.1)" : "局域网受保护（目录只读锁死）"],
   ]);
 }
 
-export function renderSmartBanner() {
+export function renderSmartBanner({ onRunSearch, onOpenScope } = {}) {
   const info = store.smartInfo;
   const banner = $("smart-banner");
-  if (info?.kind === "list") {
+  if (info?.kind === "query") {
     banner.classList.remove("hidden");
-    $("smart-banner-text").textContent = "识别为合集 / 收藏夹 / UP 主列表链接";
+    $("smart-banner-text").textContent = `按回车搜索全站视频或 UP 主：“${info.target}”`;
     const act = $("smart-banner-action");
-    act.textContent = "提取清单 →";
-    act.onclick = () => {
-      $("list-input").value = info.target;
-      $("batch-dialog").showModal();
-      $("list-fetch-btn").click();
-    };
+    act.textContent = "立即搜索 →";
+    act.onclick = () => onRunSearch?.(info.target);
+    return;
+  }
+  if (info?.kind === "scope") {
+    banner.classList.remove("hidden");
+    const isSpace = info.scope?.kind === "space";
+    $("smart-banner-text").textContent = isSpace
+      ? "识别为 UP 主空间 · 可浏览合集/系列或按关键词检索投稿"
+      : "识别为合集 / 系列 / 收藏夹范围链接";
+    const act = $("smart-banner-action");
+    act.textContent = isSpace ? "查看合集与投稿 →" : "提取清单 →";
+    act.onclick = () => onOpenScope?.(info);
     return;
   }
   if (info?.kind === "batch") {
     banner.classList.remove("hidden");
-    $("smart-banner-text").textContent = `识别到 ${info.count} 条链接或 BV 号`;
+    const dirNote = info.subdir ? `（自动归档目录：${info.subdir}）` : "";
+    $("smart-banner-text").textContent = `识别到 ${info.count} 条链接或 BV 号${dirNote}`;
     const act = $("smart-banner-action");
     act.textContent = "进入批量队列 →";
     act.onclick = () => {

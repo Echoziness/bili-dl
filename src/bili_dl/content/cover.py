@@ -29,6 +29,7 @@ from ..core.models import (
     ArtifactKind,
     ConflictPolicy,
     CoverRequest,
+    StorageBucket,
     TaskResult,
     TaskStatus,
 )
@@ -88,7 +89,9 @@ class CoverService:
             if cancel is not None:
                 cancel.raise_if_cancelled()
 
-            output_dir = self.config.resolved_output_dir(request.output_dir)
+            output_dir = self.config.resolve_dir(
+                StorageBucket.VIDEO, override=request.output_dir, subdir=request.subdir
+            )
             policy = request.conflict
 
             emit_event(on_event, StageEvent(task_id=task_id, stage="resolving", detail=target))

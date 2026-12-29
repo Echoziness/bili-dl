@@ -18,8 +18,7 @@ from ...core.models import (
     VideoCodecPreference,
 )
 from ...core.requests import RequestDefaults
-from ...targets.resolver import read_batch_file
-from ..context import CliContext, common_options
+from ..context import CliContext, common_options, load_batch_inputs
 from ..presenter import (
     EXIT_OK,
     EXIT_USAGE,
@@ -37,7 +36,13 @@ from ..presenter import (
     type=click.Path(path_type=Path),
     default=None,
     metavar="FILE",
-    help="UTF-8 链接列表文件，每行一个目标（忽略空行和 # 注释）",
+    help="UTF-8 链接列表文件，每行一个目标（忽略空行和 # 注释，支持 # @dir: 自动建合集子目录）",
+)
+@click.option(
+    "--flat",
+    is_flag=True,
+    default=False,
+    help="忽略批量清单中的 # @dir: 子目录归档指令，直接输出到目标根目录",
 )
 @click.option("--all", "mode_flag", flag_value="all", help="视频 + 独立音频（默认）")
 @click.option("-v", "--video", "mode_flag", flag_value="video", help="仅视频（保留声音）")
@@ -124,6 +129,7 @@ def download_cmd(
     parent_ctx: CliContext,
     urls: tuple[str, ...],
     batch_file: Optional[Path],
+    flat: bool,
     mode_flag: Optional[str],
     output_dir: Optional[Path],
     audio_dir: Optional[Path],
@@ -155,10 +161,8 @@ def download_cmd(
     )
     presenter = ctx.presenter()
 
-    targets: list[str] = list(urls)
     try:
-        if batch_file is not None:
-            targets.extend(read_batch_file(batch_file))
+        targets, subdir = load_batch_inputs(urls, batch_file, flat=flat)
     except BiliError as exc:
         presenter.present_error(exc)
         raise SystemExit(exit_code_for_error(exc)) from None
@@ -194,6 +198,7 @@ def download_cmd(
             conflict=eff_conflict,
             filename_template=template,
             parts=parts,
+            subdir=subdir,
         )
     else:
         req = defaults.media(
@@ -208,6 +213,7 @@ def download_cmd(
             filename_template=template,
             parts=parts,
             embed_metadata=not no_metadata,
+            subdir=subdir,
         )
 
     with ctx.build_client(cfg) as client, sigint_to_cancel(cancel), presenter.progress_scope():

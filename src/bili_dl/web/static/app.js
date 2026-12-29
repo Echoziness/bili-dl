@@ -5,16 +5,21 @@ import {
   cancelQrLogin,
   cancelTask,
   clearTaskHistory,
+  closeSearchStage,
   fetchList,
   handleSmartInput,
   onApiErr,
+  openCollectionInBatch,
   persistPrefs,
   pickDir,
   refreshAuth,
   resetStage,
+  resolveVideo,
+  restorePrevSearch,
   revealPath,
   runBatch,
   runDigestPreview,
+  runSearch,
   runSingle,
   saveDigest,
   saveList,
@@ -30,6 +35,7 @@ import {
   renderListResult,
   renderQr,
   renderQuickMode,
+  renderSearchStage,
   renderSmartBanner,
   renderStage,
   renderVideoCard,
@@ -67,12 +73,58 @@ function mountRenderer() {
   };
   const qrActions = { onCancelQr: cancelQrLogin };
 
+  const searchActions = {
+    onPickVideo: (item) => {
+      $("omni-input").value = item.bvid;
+      resolveVideo(item.bvid);
+    },
+    onPickUser: (item) => {
+      runSearch({
+        scope: item.collections_url,
+        type: "collection",
+        max_items: 20,
+        pushPrev: true,
+      });
+    },
+    onPickCollection: (item) => openCollectionInBatch(item.canonical_url),
+    onSwitchTab: (nextType) => {
+      const st = store.searchState;
+      if (!st || st.result_kind === nextType) return;
+      const isSpace = st.scope?.kind === "space";
+      const scope = isSpace ? (st.scope.canonical_url || st.reqScope) : undefined;
+      runSearch({
+        scope,
+        keyword: isSpace ? ($("search-space-keyword")?.value.trim() || "") : st.reqKeyword,
+        type: nextType,
+        sort: "default",
+        max_items: 20,
+      });
+    },
+  };
+  const smartActions = {
+    onRunSearch: (kw) => runSearch({ keyword: kw, type: "video" }),
+    onOpenScope: (info) => {
+      if (info.scope?.kind === "space") {
+        runSearch({
+          scope: info.target,
+          type: info.scope.default_type || "collection",
+          max_items: 20,
+        });
+      } else {
+        openCollectionInBatch(info.target);
+      }
+    },
+  };
+
   subscribe((changed) => {
     if (changed.has("app")) renderAppConfig();
     if (changed.has("auth")) renderAuth();
     if (changed.has("quickMode")) renderQuickMode();
-    if (changed.has("smartInfo")) renderSmartBanner();
-    if (changed.has("resolved") || changed.has("digestCache")) renderStage();
+    if (changed.has("smartInfo")) renderSmartBanner(smartActions);
+    if (changed.has("resolved") || changed.has("digestCache") || changed.has("searchState")) renderStage();
+    if (changed.has("searchState") || changed.has("searchPrev") || changed.has("resolved")) {
+      renderSearchStage(searchActions);
+    }
     if (changed.has("resolved") || changed.has("parts")) renderVideoCard();
     if (changed.has("digestCache")) renderDigestDrawer();
     if (changed.has("listCache")) renderListResult();
@@ -161,7 +213,7 @@ function bind() {
   $("btn-digest-preview").addEventListener("click", runDigestPreview);
   $("digest-regen-btn").addEventListener("click", runDigestPreview);
   $("digest-copy-btn").addEventListener("click", () => {
-    if (store.digestCache?.content) copyText(store.digestCache.content, "已复制完整摘要，可直接粘贴给 AI");
+    if (store.digestCache?.content) copyText(store.digestCache.content, "已复制完整视频文稿，可直接粘贴给 AI");
   });
   $("digest-save-btn").addEventListener("click", saveDigest);
 
@@ -173,8 +225,41 @@ function bind() {
     runSingle("comments", extra);
   });
 
+  // Search stage controls
+  $("search-back-btn")?.addEventListener("click", restorePrevSearch);
+  $("search-close-btn")?.addEventListener("click", closeSearchStage);
+  $("search-sort")?.addEventListener("change", () => {
+    const st = store.searchState;
+    if (!st) return;
+    runSearch({
+      scope: st.reqScope || undefined,
+      keyword: st.scope?.kind === "space" ? ($("search-space-keyword")?.value.trim() || "") : st.reqKeyword,
+      type: st.result_kind,
+      sort: $("search-sort").value,
+      max_items: 20,
+    });
+  });
+  const runSpaceFilter = () => {
+    const st = store.searchState;
+    if (!st || st.scope?.kind !== "space") return;
+    runSearch({
+      scope: st.reqScope || st.scope.canonical_url,
+      keyword: $("search-space-keyword").value.trim(),
+      type: st.result_kind,
+      sort: st.result_kind === "collection" ? "default" : ($("search-sort").value || "default"),
+      max_items: 20,
+    });
+  };
+  $("search-space-go")?.addEventListener("click", runSpaceFilter);
+  $("search-space-keyword")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") runSpaceFilter();
+  });
+
   // Batch & list dialog
   $("list-fetch-btn").addEventListener("click", fetchList);
+  $("list-keyword")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") fetchList();
+  });
   $("list-fill-btn").addEventListener("click", () => {
     if (!store.listCache?.manifest) return;
     $("batch-text").value = store.listCache.manifest;
@@ -188,10 +273,22 @@ function bind() {
   $("pref-quality").addEventListener("change", () => persistPrefs());
   $("pref-conflict").addEventListener("change", () => persistPrefs());
   $("pref-output-dir").addEventListener("change", () => persistPrefs());
-  $("pref-pick-dir-btn").addEventListener("click", pickDir);
-  $("pref-open-dir-btn").addEventListener("click", () => {
-    const dir = $("pref-output-dir").value.trim() || store.app?.config?.output_dir || "";
-    revealPath(dir);
+  $("pref-audio-dir")?.addEventListener("change", () => persistPrefs());
+  $("pref-doc-dir")?.addEventListener("change", () => persistPrefs());
+  document.querySelectorAll("[data-pick-dir]").forEach((btn) => {
+    btn.addEventListener("click", () => pickDir(btn.dataset.pickDir));
+  });
+  const openDirMeta = {
+    output: ["pref-output-dir", "output_dir"],
+    audio: ["pref-audio-dir", "audio_dir"],
+    doc: ["pref-doc-dir", "doc_dir"],
+  };
+  document.querySelectorAll("[data-open-dir]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const [inputId, cfgKey] = openDirMeta[btn.dataset.openDir] || openDirMeta.output;
+      const dir = $(inputId)?.value.trim() || store.app?.config?.[cfgKey] || "";
+      revealPath(dir);
+    });
   });
   $("theme-seg").addEventListener("click", (e) => {
     const b = e.target.closest("[data-theme-choice]");

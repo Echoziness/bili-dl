@@ -28,7 +28,8 @@ Screen { background: $background; color: $foreground; }
 .hint-line { width: 100%; text-align: center; color: $text-muted; }
 
 /* ── Stage 1: Meta Card & Video / Audio / Text Action Rows ──────────── */
-#content-stage, .surface-sheet, #opt-parts-wrap, #opt-cmt-sort-wrap, #opt-cmt-root-wrap, #cfg-proxy-url-wrap, #batch-result-section { height: auto; }
+#content-stage, #search-stage, .surface-sheet, #opt-parts-wrap, #opt-cmt-sort-wrap, #opt-cmt-root-wrap, #cfg-proxy-url-wrap, #batch-result-section { height: auto; }
+#search-table { height: 12; background: $background; border: none; }
 .surface-sheet { background: $surface; border: none; padding: 1 2; margin-bottom: 1; }
 #meta-title { color: $foreground; }
 #meta-subline { color: $text-muted; }

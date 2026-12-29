@@ -42,6 +42,7 @@ from ..core.models import (
     Artifact,
     ArtifactKind,
     ConflictPolicy,
+    StorageBucket,
     SubtitleRequest,
     TaskResult,
     TaskStatus,
@@ -257,7 +258,9 @@ class SubtitleService:
             if cancel is not None:
                 cancel.raise_if_cancelled()
 
-            output_dir = self.config.resolved_output_dir(request.output_dir)
+            output_dir = self.config.resolve_dir(
+                StorageBucket.VIDEO, override=request.output_dir, subdir=request.subdir
+            )
             languages = request.languages or self.config.subtitles.languages
             policy = request.conflict
 

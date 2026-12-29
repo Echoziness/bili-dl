@@ -15,7 +15,7 @@ from bili_dl.auth.service import AuthStatus, LoginResult, LogoutResult
 from bili_dl.cli.app import cli
 from bili_dl.client import VideoInspection
 from bili_dl.content.digest import VideoDigest
-from bili_dl.content.lists import ListItem, VideoList
+from bili_dl.content.search import SearchResult, VideoItem
 from bili_dl.content.subtitles import SubtitleTrack
 from bili_dl.core.config import AppConfig, PathsConfig
 from bili_dl.core.events import CancelToken, EventSink, ProgressEvent, StageEvent
@@ -25,10 +25,13 @@ from bili_dl.core.models import (
     ArtifactKind,
     BatchResult,
     DigestRequest,
-    ListKind,
+    ScopeKind,
+    SearchSort,
+    SearchType,
     TaskResult,
     TaskStatus,
 )
+from bili_dl.targets.query import GLOBAL_SCOPE, QueryScope
 from bili_dl.targets.resolver import PageMeta, VideoMeta, VideoStats, parse_batch_text
 from bili_dl.web.app import create_app
 from bili_dl.web.runtime import render_qr_svg_data_uri
@@ -48,7 +51,7 @@ class _FakeClient:
         self.qr_gate = qr_gate
         self.build_digest_calls = 0
         self.saved_digest_calls = 0
-        self.saved_list_calls = 0
+        self.saved_search_calls = 0
         self.run_targets: list[str] = []
 
     def __enter__(self) -> _FakeClient:
@@ -193,37 +196,43 @@ class _FakeClient:
             artifacts=(Artifact(ArtifactKind.VIDEO, self.out_dir / "v.mp4"),),
         )
 
-    def fetch_list(
+    def search(
         self,
-        target: str,
-        request: Any = None,
+        request: Any,
         *,
         on_event: Optional[EventSink] = None,
         cancel: Optional[CancelToken] = None,
-    ) -> VideoList:
-        return VideoList(
-            kind=ListKind.SPACE,
-            source_url=target,
-            title="UP 主投稿",
+    ) -> SearchResult:
+        scope = (
+            QueryScope(ScopeKind.SPACE, request.scope, mid=14710405)
+            if request.scope
+            else GLOBAL_SCOPE
+        )
+        return SearchResult(
+            scope=scope,
+            result_kind=request.search_type or SearchType.VIDEO,
+            keyword=request.keyword,
+            sort=request.sort or SearchSort.DEFAULT,
+            title="UP 主投稿" if request.scope else f"全站搜索：{request.keyword}",
             owner_name="UP",
-            items=(ListItem(bvid="BV1ra411d7xU", title="Test Video", duration_seconds=241),),
+            items=(VideoItem(bvid="BV1ra411d7xU", title="Test Video", duration_seconds=241),),
         )
 
-    def save_list(
+    def save_search(
         self,
-        vlist: VideoList,
+        result: SearchResult,
         request: Any = None,
         *,
         target: Optional[str] = None,
         on_event: Optional[EventSink] = None,
     ) -> TaskResult:
-        self.saved_list_calls += 1
+        self.saved_search_calls += 1
         dest = self.out_dir / "list.txt"
         dest.write_text("BV1ra411d7xU\n", encoding="utf-8")
         return TaskResult(
-            target=target or vlist.source_url,
+            target=target or result.scope.canonical_url,
             status=TaskStatus.SUCCEEDED,
-            artifacts=(Artifact(ArtifactKind.LIST, dest),),
+            artifacts=(Artifact(ArtifactKind.MANIFEST, dest),),
         )
 
     def run(
@@ -347,15 +356,15 @@ def test_resolve_digest_cache_list_and_unified_batch_run(tmp_path: Path) -> None
         assert fake.build_digest_calls == 1
         assert fake.saved_digest_calls == 1
 
-        # List extract + cached save are non-blocking.
-        list_resp = tc.post(
-            "/api/tasks/list",
-            json={"target": "https://space.bilibili.com/14710405/video", "max_items": 30},
+        # Unified /api/search + /api/search/save are non-blocking.
+        search_resp = tc.post(
+            "/api/search",
+            json={"scope": "https://space.bilibili.com/14710405/video", "max_items": 30},
         )
-        assert list_resp.status_code == 200
-        list_id = list_resp.json()["list_preview"]["cache_id"]
-        assert tc.post("/api/tasks/list/save", json={"cache_id": list_id}).status_code == 200
-        assert fake.saved_list_calls == 1
+        assert search_resp.status_code == 200
+        search_id = search_resp.json()["search"]["cache_id"]
+        assert tc.post("/api/search/save", json={"cache_id": search_id}).status_code == 200
+        assert fake.saved_search_calls == 1
 
         # /api/classify delegates to Core targets.parse_user_input (no hand-rolled JS regex).
         assert tc.post("/api/classify", json={"text": ""}).json()["kind"] == "empty"
@@ -370,12 +379,16 @@ def test_resolve_digest_cache_list_and_unified_batch_run(tmp_path: Path) -> None
         assert manifest_cls["kind"] == "video" and manifest_cls["target"] == "BV1ra411d7xU"
         # Seam check: cleaned target from /api/classify passes directly into /api/resolve.
         assert tc.post("/api/resolve", json={"target": manifest_cls["target"]}).status_code == 200
-        assert tc.post("/api/classify", json={"text": "ml123456"}).json()["kind"] == "list"
+        assert tc.post("/api/classify", json={"text": "ml123456"}).json()["kind"] == "scope"
         batch_cls = tc.post(
             "/api/classify", json={"text": "# head\nBV1ra411d7xU\nBV1Got26ZE5K\n"}
         ).json()
         assert batch_cls["kind"] == "batch" and batch_cls["count"] == 2
-        assert tc.post("/api/classify", json={"text": "not-a-url"}).json()["kind"] == "invalid"
+        assert tc.post("/api/classify", json={"text": "生成式软件工程"}).json()["kind"] == "query"
+        assert (
+            tc.post("/api/classify", json={"text": "https://evil.example/bad"}).json()["kind"]
+            == "invalid"
+        )
 
         # Unified /api/tasks/run queues both batch text (ignoring # comments) and single target.
         run_res = tc.post(
@@ -500,9 +513,7 @@ def test_strict_short_link_validation_batch_status_and_prepare_server(tmp_path: 
             == 400
         )
         assert (
-            tc.post(
-                "/api/tasks/list", json={"target": "https://evil.example/?q=b23.tv"}
-            ).status_code
+            tc.post("/api/search", json={"scope": "https://evil.example/?q=b23.tv"}).status_code
             == 400
         )
         # Comment limit is no longer artificially capped at 5000 in Web.

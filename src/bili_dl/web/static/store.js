@@ -26,6 +26,8 @@ export const store = {
   resolvedInput: "",
   parts: new Set(),
   smartInfo: null,
+  searchState: null,
+  searchPrev: null,
   digestCache: null,
   listCache: null,
   queue: { max_workers: 1, running: [], queued: [], history: [] },
@@ -113,7 +115,13 @@ export function fmtSpeed(bytesPerSec) {
 export function isSafeCover(url) {
   try {
     const u = new URL(url);
-    return u.protocol === "https:" && (u.hostname === "hdslb.com" || u.hostname.endsWith(".hdslb.com"));
+    return (
+      u.protocol === "https:" &&
+      (u.hostname === "hdslb.com" ||
+        u.hostname.endsWith(".hdslb.com") ||
+        u.hostname === "biliimg.com" ||
+        u.hostname.endsWith(".biliimg.com"))
+    );
   } catch {
     return false;
   }
@@ -122,10 +130,11 @@ export function isSafeCover(url) {
 export function getPrefs() {
   const quality = $("pref-quality").value;
   const conflict = $("pref-conflict").value;
-  const output_dir = store.app?.mode?.allow_custom_paths
-    ? ($("pref-output-dir").value.trim() || undefined)
-    : undefined;
-  return { quality, conflict, output_dir };
+  const allowCustom = Boolean(store.app?.mode?.allow_custom_paths);
+  const output_dir = allowCustom ? ($("pref-output-dir").value.trim() || undefined) : undefined;
+  const audio_dir = allowCustom ? ($("pref-audio-dir")?.value.trim() || undefined) : undefined;
+  const doc_dir = allowCustom ? ($("pref-doc-dir")?.value.trim() || undefined) : undefined;
+  return { quality, conflict, output_dir, audio_dir, doc_dir };
 }
 
 export function partsSpec() {

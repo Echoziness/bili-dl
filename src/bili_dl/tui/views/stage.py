@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Optional
 
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
-from textual.widgets import Button, Collapsible, Input, Static
+from textual.widgets import Button, Collapsible, DataTable, Input, Static
 
 from ...client import VideoInspection
+from ...content.search import CollectionItem, SearchResult, UserItem, VideoItem
 from ...core.config import AppConfig
 from ...core.models import (
     DEFAULT_COMMENT_LIMIT,
@@ -24,13 +24,16 @@ from ...core.models import (
     DigestFormat,
     MediaMode,
     QualityPreference,
+    ScopeKind,
+    SearchRequest,
+    SearchType,
     TaskRequest,
     TaskResult,
     TaskStatus,
 )
 from ...core.requests import RequestDefaults
-from ...targets.lists import parse_user_input
-from ...targets.resolver import VideoMeta
+from ...targets.query import parse_user_input
+from ...targets.resolver import BatchManifest, VideoMeta
 from ..runner import (
     compact_path,
     format_count,
@@ -141,10 +144,16 @@ class MainStage(VerticalScroll):
             super().__init__()
             self.target = target
 
-    class ListUrlDetected(Message):
+    class ScopeUrlDetected(Message):
         def __init__(self, target: str) -> None:
             super().__init__()
             self.target = target
+
+    class SearchRequested(Message):
+        def __init__(self, request: SearchRequest, label: str) -> None:
+            super().__init__()
+            self.request = request
+            self.label = label
 
     class BatchTextDetected(Message):
         def __init__(self, text: str) -> None:
@@ -167,6 +176,7 @@ class MainStage(VerticalScroll):
         self._embed_metadata = embed_metadata
         self._resolved_target: Optional[str] = None
         self._meta: Optional[VideoMeta] = None
+        self._search_result: Optional[SearchResult] = None
         self._has_subtitles: Optional[bool] = None
         self._busy = False
 
@@ -174,14 +184,23 @@ class MainStage(VerticalScroll):
     def has_content(self) -> bool:
         return self._meta is not None and self._resolved_target is not None
 
+    @property
+    def has_search(self) -> bool:
+        return self._search_result is not None
+
     def compose(self) -> ComposeResult:
         with Vertical(id="stage-column", classes="stage-column stage-empty"):
             with Vertical(id="hero-header"):
                 yield Static(Text("保存 B 站视频、音频与文字"), id="hero-title")
-                yield Static(Text("粘贴视频链接、分享文案、BV 号或合集列表"), id="hero-subtitle")
+                yield Static(
+                    Text("粘贴视频链接、BV 号、合集列表，或输入关键词回车搜索视频与 UP 主"),
+                    id="hero-subtitle",
+                )
 
             with Horizontal(id="input-box"):
-                yield Input(placeholder="粘贴链接或 BV 号，按 Enter 自动识别…", id="stage-input")
+                yield Input(
+                    placeholder="粘贴链接 / BV 号 / 合集，或输入关键词回车搜索…", id="stage-input"
+                )
                 yield Button("识别", id="btn-stage-resolve", variant="primary", flat=True)
                 yield Button("清空", id="btn-stage-clear", flat=True, classes="ghost hidden")
 
@@ -191,6 +210,14 @@ class MainStage(VerticalScroll):
                     Text("Ctrl+U 清空输入 · Ctrl+B 批量 · Ctrl+A 账号 · Ctrl+S 偏好 · Ctrl+T 主题"),
                     classes="hint-line",
                 )
+
+            with Vertical(id="search-stage", classes="surface-sheet hidden"):
+                with Horizontal(classes="feedback-header"):
+                    yield Static(Text(""), id="search-title", classes="feedback-title")
+                    yield Button("视频", id="btn-search-tab-a", compact=True, flat=True)
+                    yield Button("UP 主", id="btn-search-tab-b", compact=True, flat=True)
+                    yield Button("×", id="btn-search-close", compact=True, flat=True)
+                yield DataTable(id="search-table", zebra_stripes=True, cursor_type="row")
 
             with Vertical(id="content-stage", classes="hidden"):
                 with Vertical(id="meta-card", classes="surface-sheet"):
@@ -215,12 +242,12 @@ class MainStage(VerticalScroll):
                         yield Button(Text("[a] 提取音频 M4A"), id="btn-act-audio", flat=True)
                     with Horizontal(classes="action-row-last"):
                         yield Static(Text("文"), classes="group-tag tag-text")
-                        yield Button(Text("[d] 导出 AI 摘要"), id="btn-act-digest", flat=True)
+                        yield Button(Text("[d] 导出视频文稿"), id="btn-act-digest", flat=True)
                         yield Button(Text("[s] 下载字幕 SRT"), id="btn-act-subtitle", flat=True)
                         yield Button(Text("[r] 导出评论 JSON"), id="btn-act-comments", flat=True)
 
                 with Collapsible(
-                    title="按需展开：分 P 范围 / AI 摘要深度 / 字幕与评论微调",
+                    title="按需展开：分 P 范围 / 视频文稿深度 / 字幕与评论微调",
                     collapsed=True,
                     id="stage-options",
                 ):
@@ -228,14 +255,14 @@ class MainStage(VerticalScroll):
                         yield Static(Text("分 P 范围（例如 1-3,5 或 all）"), classes="sheet-label")
                         yield Input(placeholder="留空默认当前分 P", id="opt-parts")
                     with Horizontal(classes="option-row"):
-                        yield Static(Text("摘要评论"), classes="option-key")
+                        yield Static(Text("文稿热评"), classes="option-key")
                         yield PillGroup(
                             _DIGEST_DEPTH_OPTIONS,
                             value=CommentDepth.STANDARD.value,
                             id="opt-digest-depth",
                         )
                     with Horizontal(classes="option-row"):
-                        yield Static(Text("摘要格式"), classes="option-key")
+                        yield Static(Text("文稿格式"), classes="option-key")
                         yield PillGroup(
                             _DIGEST_FORMAT_OPTIONS,
                             value=DigestFormat.MD.value,
@@ -336,7 +363,7 @@ class MainStage(VerticalScroll):
         btn.disabled = self._busy or self._has_subtitles is False
 
     def reset_to_empty(self) -> None:
-        self._resolved_target = self._meta = self._has_subtitles = None
+        self._resolved_target = self._meta = self._search_result = self._has_subtitles = None
         self.query_one("#stage-input", Input).value = ""
         self.query_one("#opt-parts", Input).value = ""
         self.query_one("#stage-column", Vertical).add_class("stage-empty")
@@ -344,6 +371,7 @@ class MainStage(VerticalScroll):
             ("#hero-header", False),
             ("#empty-hints", False),
             ("#btn-stage-clear", True),
+            ("#search-stage", True),
             ("#content-stage", True),
             ("#result-card", True),
         ):
@@ -351,14 +379,87 @@ class MainStage(VerticalScroll):
         self._sync_subtitle_button()
         self.focus_input()
 
-    def show_resolved(self, target: str, inspection: VideoInspection) -> None:
-        meta = inspection.meta
-        self._resolved_target, self._meta = target, meta
+    def show_search_result(self, result: SearchResult) -> None:
+        self._search_result = result
+        self._resolved_target = self._meta = self._has_subtitles = None
         self.query_one("#stage-column", Vertical).remove_class("stage-empty")
         for wid, hide in (
             ("#hero-header", True),
             ("#empty-hints", True),
             ("#btn-stage-clear", False),
+            ("#search-stage", False),
+            ("#content-stage", True),
+            ("#result-card", True),
+        ):
+            self.query_one(wid).set_class(hide, "hidden")
+
+        is_space = result.scope.kind == ScopeKind.SPACE
+        btn_a = self.query_one("#btn-search-tab-a", Button)
+        btn_b = self.query_one("#btn-search-tab-b", Button)
+        if is_space:
+            btn_a.label = "合集与系列"
+            btn_b.label = "空间投稿"
+        else:
+            btn_a.label = "视频"
+            btn_b.label = "UP 主"
+
+        count_txt = f"{len(result.items)} 条"
+        if result.total_count is not None:
+            count_txt += f" / 共 {result.total_count}"
+        self.query_one("#search-title", Static).update(
+            Text(f"{sanitize_text(result.title)}（{count_txt} · Enter 选定）")
+        )
+
+        table = self.query_one("#search-table", DataTable)
+        table.clear(columns=True)
+        if result.result_kind == SearchType.USER:
+            table.add_columns("#", "UID", "UP 主", "粉丝", "投稿", "简介")
+            for idx, item in enumerate(result.items, 1):
+                if isinstance(item, UserItem):
+                    table.add_row(
+                        str(idx),
+                        str(item.mid),
+                        sanitize_text(item.uname),
+                        format_count(item.fans),
+                        str(item.videos or 0),
+                        sanitize_text(item.sign)[:32],
+                    )
+        elif result.result_kind == SearchType.COLLECTION:
+            table.add_columns("#", "类型", "条数", "合集 / 系列标题")
+            for idx, item in enumerate(result.items, 1):
+                if isinstance(item, CollectionItem):
+                    kind_lbl = "合集" if item.kind == "collection" else "系列"
+                    table.add_row(
+                        str(idx),
+                        kind_lbl,
+                        str(item.total_count or "-"),
+                        sanitize_text(item.title),
+                    )
+        else:
+            table.add_columns("#", "BV 号", "时长", "播放", "UP 主", "标题")
+            for idx, item in enumerate(result.items, 1):
+                if isinstance(item, VideoItem):
+                    table.add_row(
+                        str(idx),
+                        item.bvid,
+                        format_duration(item.duration_seconds),
+                        format_count(item.play_count),
+                        sanitize_text(item.owner_name)[:12],
+                        sanitize_text(item.title),
+                    )
+        if result.items:
+            table.focus()
+
+    def show_resolved(self, target: str, inspection: VideoInspection) -> None:
+        meta = inspection.meta
+        self._resolved_target, self._meta = target, meta
+        self._search_result = None
+        self.query_one("#stage-column", Vertical).remove_class("stage-empty")
+        for wid, hide in (
+            ("#hero-header", True),
+            ("#empty-hints", True),
+            ("#btn-stage-clear", False),
+            ("#search-stage", True),
             ("#content-stage", False),
             ("#result-card", True),
         ):
@@ -458,22 +559,80 @@ class MainStage(VerticalScroll):
         raw = self.query_one("#stage-input", Input).value.strip()
         parsed = parse_user_input(raw)
         if parsed.kind == "batch":
-            self.post_message(self.BatchTextDetected("\n".join(parsed.items)))
-        elif parsed.kind == "list":
-            self.post_message(self.ListUrlDetected(parsed.target))
+            text = BatchManifest(targets=parsed.items, subdir=parsed.subdir).to_text()
+            self.post_message(self.BatchTextDetected(text))
+        elif parsed.kind == "scope":
+            if parsed.scope is not None and parsed.scope.kind == ScopeKind.SPACE:
+                req = RequestDefaults(self._config).search(
+                    scope=parsed.target,
+                    search_type=parsed.scope.default_type,
+                    max_items=20,
+                )
+                self.post_message(self.SearchRequested(req, f"浏览空间 · {parsed.target}"))
+            else:
+                self.post_message(self.ScopeUrlDetected(parsed.target))
         elif parsed.kind == "video":
             self.post_message(self.ResolveRequested(parsed.target))
+        elif parsed.kind == "query":
+            req = RequestDefaults(self._config).search(
+                keyword=parsed.target,
+                search_type=SearchType.VIDEO,
+                max_items=20,
+            )
+            self.post_message(self.SearchRequested(req, f"搜索 · {parsed.target}"))
         else:
             self.app.notify(
-                "请粘贴有效的 B 站视频链接、BV 号或合集/收藏夹链接。", severity="warning"
+                "请输入关键词，或粘贴有效的 B 站视频 / 合集 / 收藏夹 / UP 空间链接。",
+                severity="warning",
             )
+
+    def _switch_search_tab(self, which: str) -> None:
+        res = self._search_result
+        if res is None:
+            return
+        defaults = RequestDefaults(self._config)
+        if res.scope.kind == ScopeKind.SPACE and res.scope.mid is not None:
+            next_type = SearchType.COLLECTION if which == "a" else SearchType.VIDEO
+            if next_type == res.result_kind:
+                return
+            req = defaults.search(
+                scope=res.scope.canonical_url, search_type=next_type, max_items=20
+            )
+            self.post_message(self.SearchRequested(req, f"空间 · {next_type.value}"))
+            return
+        next_type = SearchType.VIDEO if which == "a" else SearchType.USER
+        if next_type == res.result_kind:
+            return
+        req = defaults.search(keyword=res.keyword, search_type=next_type, max_items=20)
+        self.post_message(self.SearchRequested(req, f"搜索 · {res.keyword}"))
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        if event.data_table.id != "search-table" or self._search_result is None:
+            return
+        idx = event.cursor_row
+        if not (0 <= idx < len(self._search_result.items)):
+            return
+        item = self._search_result.items[idx]
+        if isinstance(item, VideoItem):
+            self.query_one("#stage-input", Input).value = item.bvid
+            self.post_message(self.ResolveRequested(item.bvid))
+        elif isinstance(item, UserItem):
+            req = RequestDefaults(self._config).search(
+                scope=item.collections_url,
+                search_type=SearchType.COLLECTION,
+                max_items=20,
+            )
+            self.post_message(self.SearchRequested(req, f"UP 合集 · {item.uname}"))
+        elif isinstance(item, CollectionItem):
+            self.post_message(self.ScopeUrlDetected(item.canonical_url))
+        event.stop()
 
     def _focus_option_error(self, msg: str, widget_id: str) -> None:
         self.app.notify(msg, severity="warning")
         self.query_one("#stage-options", Collapsible).collapsed = False
         self.query_one(f"#{widget_id}", Input).focus()
 
-    def _build_comment_request(self, out_dir: Path) -> Optional[tuple[str, CommentRequest]]:
+    def _build_comment_request(self) -> Optional[tuple[str, CommentRequest]]:
         scope = self.query_one("#opt-cmt-scope", PillGroup).value
         root_id: Optional[str] = None
         reply_limit: Optional[int] = DEFAULT_REPLY_LIMIT
@@ -502,7 +661,6 @@ class MainStage(VerticalScroll):
 
         label = "楼中楼" if root_id else ("完整回复树" if scope == "tree" else "主评论")
         return label, RequestDefaults(self._config).comments(
-            output_dir=out_dir,
             root_id=root_id,
             sort=CommentSort(self.query_one("#opt-cmt-sort", PillGroup).value),
             limit=limit,
@@ -522,7 +680,6 @@ class MainStage(VerticalScroll):
 
         target = self._resolved_target
         defaults = RequestDefaults(self._config)
-        out_dir = self._config.resolved_output_dir()
         raw_parts = self.query_one("#opt-parts", Input).value.strip()
         if raw_parts and (err := validate_parts(raw_parts)):
             self._focus_option_error(err, "opt-parts")
@@ -535,34 +692,30 @@ class MainStage(VerticalScroll):
             subject, label = "媒体下载", f"下载 ({mode.value}) · {target}"
             req = defaults.media(
                 mode=mode,
-                output_dir=out_dir,
-                audio_dir=self._config.resolved_audio_dir(),
                 parts=parts,
                 embed_metadata=self._embed_metadata,
             )
         elif action == "cover":
             subject, label = "封面保存", f"保存封面 · {target}"
-            req = defaults.cover(output_dir=out_dir)
+            req = defaults.cover()
         elif action == "subtitle":
             if self._has_subtitles is False:
                 self.app.notify("该视频暂无在线字幕。", severity="warning")
                 return
             subject, label = "字幕下载", f"下载字幕 · {target}"
             req = defaults.subtitle(
-                output_dir=out_dir,
                 all_tracks=(self.query_one("#opt-sub-strategy", PillGroup).value == "all"),
                 parts=parts,
             )
         elif action == "digest":
-            subject, label = "AI 摘要导出", f"导出 AI 摘要 · {target}"
+            subject, label = "视频文稿导出", f"导出视频文稿 · {target}"
             req = defaults.digest(
-                output_dir=out_dir,
                 output_format=DigestFormat(self.query_one("#opt-digest-format", PillGroup).value),
                 comment_depth=CommentDepth(self.query_one("#opt-digest-depth", PillGroup).value),
                 parts=parts,
             )
         elif action == "comments":
-            built = self._build_comment_request(out_dir)
+            built = self._build_comment_request()
             if built is None:
                 return
             scope_label, req = built
@@ -583,8 +736,12 @@ class MainStage(VerticalScroll):
         bid = event.button.id or ""
         if bid == "btn-stage-resolve":
             self._submit_input()
-        elif bid == "btn-stage-clear":
+        elif bid in {"btn-stage-clear", "btn-search-close"}:
             self.reset_to_empty()
+        elif bid == "btn-search-tab-a":
+            self._switch_search_tab("a")
+        elif bid == "btn-search-tab-b":
+            self._switch_search_tab("b")
         elif bid == "btn-result-close":
             self.query_one("#result-card", Vertical).add_class("hidden")
         elif bid in _ACTION_BUTTONS:

@@ -151,7 +151,7 @@ def test_frontends_consume_sdk_facade_not_low_level_services() -> None:
             "CoverService",
             "CommentService",
             "DigestService",
-            "ListService",
+            "SearchService",
         }
     )
     for pkg in ("cli", "tui", "web"):
@@ -327,7 +327,7 @@ def test_frontends_build_requests_via_core_defaults() -> None:
             "CoverRequest",
             "CommentRequest",
             "DigestRequest",
-            "ListRequest",
+            "SearchRequest",
         }
     )
     offenders: list[str] = []
@@ -384,24 +384,34 @@ def test_sdk_domain_value_objects_are_frozen_and_carry_uniform_warnings() -> Non
     import dataclasses
 
     from bili_dl import (
+        BatchManifest,
+        CollectionItem,
         ProgressSnapshot,
+        QueryScope,
         QueueEvent,
         QueueSnapshot,
+        SearchResult,
         TaskResult,
         TaskSnapshot,
         TaskSpec,
+        UserItem,
         VideoDigest,
         VideoInspection,
-        VideoList,
+        VideoItem,
         VideoMeta,
     )
     from bili_dl.targets import ClassifiedInput
 
     for cls in (
+        BatchManifest,
+        CollectionItem,
+        QueryScope,
+        SearchResult,
+        UserItem,
+        VideoItem,
         VideoMeta,
         VideoInspection,
         VideoDigest,
-        VideoList,
         TaskResult,
         ClassifiedInput,
         TaskSpec,
@@ -414,7 +424,7 @@ def test_sdk_domain_value_objects_are_frozen_and_carry_uniform_warnings() -> Non
         params = getattr(cls, "__dataclass_params__", None)
         assert params is not None and params.frozen, f"{cls.__name__} must be frozen=True"
 
-    for cls in (VideoDigest, VideoList, TaskResult):
+    for cls in (VideoDigest, SearchResult, TaskResult):
         field_names = {f.name for f in dataclasses.fields(cls)}
         assert "warnings" in field_names, (
             f"{cls.__name__} must expose a uniform `warnings` field for non-fatal diagnostics"
@@ -448,10 +458,13 @@ def test_public_sdk_contract_snapshot() -> None:
     expected_exports = {
         "COMMENT_DEPTH_PRESETS",
         "DEFAULT_COMMENT_LIMIT",
-        "DEFAULT_LIST_MAX_ITEMS",
+        "DEFAULT_GLOBAL_SEARCH_LIMIT",
         "DEFAULT_REPLY_LIMIT",
+        "DEFAULT_SCOPE_SEARCH_LIMIT",
         "DIGEST_SCHEMA_VERSION",
-        "MAX_LIST_LIMIT",
+        "GLOBAL_SCOPE",
+        "MAX_GLOBAL_SEARCH_LIMIT",
+        "MAX_SCOPE_SEARCH_LIMIT",
         "STAGE_LABELS",
         "AppConfig",
         "Artifact",
@@ -461,11 +474,13 @@ def test_public_sdk_contract_snapshot() -> None:
         "AuthError",
         "AuthLockError",
         "AuthStatus",
+        "BatchManifest",
         "BatchResult",
         "BiliClient",
         "BiliError",
         "CancelToken",
         "CancelledError",
+        "CollectionItem",
         "CommentDefaults",
         "CommentDepth",
         "CommentDepthBudget",
@@ -492,9 +507,6 @@ def test_public_sdk_contract_snapshot() -> None:
         "HttpStatusError",
         "InvalidReferenceError",
         "JobState",
-        "ListItem",
-        "ListKind",
-        "ListRequest",
         "LoginResult",
         "LogoutResult",
         "MediaError",
@@ -505,7 +517,6 @@ def test_public_sdk_contract_snapshot() -> None:
         "NetworkError",
         "NotLoggedInError",
         "PageMeta",
-        "ParsedListReference",
         "ParsedReference",
         "PartNotFoundError",
         "PartSelector",
@@ -516,15 +527,23 @@ def test_public_sdk_contract_snapshot() -> None:
         "QrExpiredError",
         "QrSession",
         "QualityPreference",
+        "QueryScope",
         "QueueEvent",
         "QueueSnapshot",
         "RateLimitedError",
         "RenewalState",
         "RequestDefaults",
+        "ScopeKind",
+        "SearchItem",
+        "SearchRequest",
+        "SearchResult",
+        "SearchSort",
+        "SearchType",
         "SessionExpiredError",
         "SessionSnapshot",
         "SessionStore",
         "StageEvent",
+        "StorageBucket",
         "SubtitleDefaults",
         "SubtitleNotFoundError",
         "SubtitleRequest",
@@ -539,10 +558,11 @@ def test_public_sdk_contract_snapshot() -> None:
         "TaskSpec",
         "TaskStatus",
         "UnsupportedTargetError",
+        "UserItem",
         "VideoCodecPreference",
         "VideoDigest",
         "VideoInspection",
-        "VideoList",
+        "VideoItem",
         "VideoMeta",
         "VideoStats",
         "WarningEvent",
@@ -552,10 +572,12 @@ def test_public_sdk_contract_snapshot() -> None:
         "classify_input",
         "format_digest",
         "load_config",
+        "parse_batch_manifest",
         "parse_batch_text",
-        "parse_list_reference",
-        "render_batch_manifest",
+        "parse_scope",
+        "read_batch_manifest",
         "render_digest_markdown",
+        "render_search_manifest",
         "write_config",
     }
     assert set(bili_dl.__all__) == expected_exports, (
@@ -572,8 +594,7 @@ def test_public_sdk_contract_snapshot() -> None:
         "download_digest": ["self", "target", "request", "on_event", "cancel"],
         "download_media": ["self", "target", "request", "on_event", "cancel"],
         "download_subtitles": ["self", "target", "request", "on_event", "cancel"],
-        "export_list": ["self", "target", "request", "on_event", "cancel"],
-        "fetch_list": ["self", "target", "request", "on_event", "cancel"],
+        "export_search": ["self", "request", "on_event", "cancel"],
         "from_default_config": ["config_path", "proxy", "session_dir", "ffmpeg_bin"],
         "inspect_video": ["self", "target", "parts", "probe_subtitles", "cancel"],
         "list_subtitles": ["self", "target", "parts"],
@@ -583,7 +604,8 @@ def test_public_sdk_contract_snapshot() -> None:
         "run": ["self", "target", "request", "on_event", "cancel"],
         "run_batch": ["self", "targets", "request", "on_event", "cancel", "max_workers"],
         "save_digest": ["self", "digest", "request", "target", "on_event"],
-        "save_list": ["self", "vlist", "request", "target", "on_event"],
+        "save_search": ["self", "result", "request", "target", "on_event"],
+        "search": ["self", "request", "on_event", "cancel"],
     }
     actual_methods = {
         name: list(inspect.signature(getattr(bili_dl.BiliClient, name)).parameters)
@@ -603,7 +625,7 @@ def test_public_sdk_contract_snapshot() -> None:
             "replies",
             "cover",
             "digest",
-            "list",
+            "manifest",
         ],
         "TargetKind": ["video"],
         "JobState": [
@@ -616,9 +638,12 @@ def test_public_sdk_contract_snapshot() -> None:
             "failed",
         ],
         "TaskStatus": ["succeeded", "partial", "skipped", "cancelled", "failed"],
-        "ListKind": ["collection", "series", "favorite", "space", "watchlater"],
+        "ScopeKind": ["global", "space", "collection", "series", "favorite", "watchlater"],
+        "SearchType": ["video", "user", "collection"],
+        "SearchSort": ["default", "newest", "views", "favorites"],
         "MediaMode": ["all", "video", "audio", "subtitle"],
         "ConflictPolicy": ["skip", "overwrite", "rename"],
+        "StorageBucket": ["video", "audio", "doc"],
     }
     for enum_name, expected_values in expected_enums.items():
         enum_cls = getattr(bili_dl, enum_name)

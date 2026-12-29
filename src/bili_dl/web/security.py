@@ -201,14 +201,17 @@ class SecurityManager:
                 return False
         return True
 
-    def resolve_output_dir(self, raw_dir: Optional[str], default_dir: Path) -> Path:
+    def resolve_optional_dir(self, raw_dir: Optional[str]) -> Optional[Path]:
         if raw_dir is None or not raw_dir.strip():
-            return default_dir
+            return None
         if not self.policy.allow_custom_paths:
             raise ConfigError(
                 ErrorCode.CONFIG_INVALID, "局域网模式已锁定默认输出目录，禁止自定义写入路径。"
             )
         return expand_path(raw_dir.strip())
+
+    def resolve_output_dir(self, raw_dir: Optional[str], default_dir: Path) -> Path:
+        return self.resolve_optional_dir(raw_dir) or default_dir
 
     def response_headers(self, *, is_api: bool) -> dict[str, str]:
         headers = {
@@ -221,8 +224,8 @@ class SecurityManager:
         else:
             headers["Content-Security-Policy"] = (
                 "default-src 'self'; script-src 'self'; style-src 'self'; "
-                "img-src 'self' data: https://*.hdslb.com; connect-src 'self'; "
-                "frame-ancestors 'none'; base-uri 'none'"
+                "img-src 'self' data: https://*.hdslb.com https://*.biliimg.com; "
+                "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
             )
             headers["Cache-Control"] = "no-cache"
         return headers

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from .errors import ConfigError, ErrorCode
+from .fs import sanitize_segment
 from .models import (
     AudioCodecPreference,
     CommentFields,
@@ -22,10 +23,12 @@ from .models import (
     ConflictPolicy,
     MediaMode,
     QualityPreference,
+    StorageBucket,
     VideoCodecPreference,
 )
 from .paths import (
     default_audio_dir,
+    default_doc_dir,
     default_session_dir,
     default_video_dir,
     expand_path,
@@ -40,6 +43,7 @@ _TOP_LEVEL_KEYS = frozenset({"version", "paths", "network", "download", "subtitl
 class PathsConfig:
     output_dir: Optional[Path] = None
     audio_dir: Optional[Path] = None
+    doc_dir: Optional[Path] = None
     session_dir: Optional[Path] = None
 
 
@@ -81,15 +85,45 @@ class AppConfig:
     subtitles: SubtitleDefaults = field(default_factory=SubtitleDefaults)
     comments: CommentDefaults = field(default_factory=CommentDefaults)
 
-    def resolved_output_dir(self, override: Optional[Path] = None) -> Path:
+    def resolve_dir(
+        self,
+        bucket: StorageBucket,
+        *,
+        override: Optional[Path] = None,
+        subdir: Optional[str] = None,
+    ) -> Path:
+        """Single source of truth for resolving an output bucket directory and optional subdir."""
         if override is not None:
-            return expand_path(override)
-        return self.paths.output_dir or default_video_dir()
+            base = expand_path(override)
+        elif bucket == StorageBucket.VIDEO:
+            base = self.paths.output_dir or default_video_dir()
+        elif bucket == StorageBucket.AUDIO:
+            base = self.paths.audio_dir or default_audio_dir()
+        else:
+            base = self.paths.doc_dir or default_doc_dir()
 
-    def resolved_audio_dir(self, override: Optional[Path] = None) -> Path:
-        if override is not None:
-            return expand_path(override)
-        return self.paths.audio_dir or default_audio_dir()
+        if subdir is not None:
+            collapsed = " ".join(subdir.split())
+            if collapsed:
+                clean = sanitize_segment(collapsed, max_bytes=100, fallback="")
+                if clean:
+                    return base / clean
+        return base
+
+    def resolved_output_dir(
+        self, override: Optional[Path] = None, *, subdir: Optional[str] = None
+    ) -> Path:
+        return self.resolve_dir(StorageBucket.VIDEO, override=override, subdir=subdir)
+
+    def resolved_audio_dir(
+        self, override: Optional[Path] = None, *, subdir: Optional[str] = None
+    ) -> Path:
+        return self.resolve_dir(StorageBucket.AUDIO, override=override, subdir=subdir)
+
+    def resolved_doc_dir(
+        self, override: Optional[Path] = None, *, subdir: Optional[str] = None
+    ) -> Path:
+        return self.resolve_dir(StorageBucket.DOC, override=override, subdir=subdir)
 
     def resolved_session_dir(self, override: Optional[Path] = None) -> Path:
         if override is not None:
@@ -248,7 +282,9 @@ def load_config(path: Path) -> AppConfig:
             f"不支持的配置版本 {version_raw}（当前仅支持 version = {CONFIG_SCHEMA_VERSION}）",
         )
 
-    paths_tbl = _expect_table(data, "paths", frozenset({"output_dir", "audio_dir", "session_dir"}))
+    paths_tbl = _expect_table(
+        data, "paths", frozenset({"output_dir", "audio_dir", "doc_dir", "session_dir"})
+    )
     net_tbl = _expect_table(data, "network", frozenset({"proxy", "timeout"}))
     dl_tbl = _expect_table(
         data,
@@ -292,6 +328,7 @@ def load_config(path: Path) -> AppConfig:
         paths=PathsConfig(
             output_dir=_expect_optional_path(paths_tbl, "output_dir"),
             audio_dir=_expect_optional_path(paths_tbl, "audio_dir"),
+            doc_dir=_expect_optional_path(paths_tbl, "doc_dir"),
             session_dir=_expect_optional_path(paths_tbl, "session_dir"),
         ),
         network=NetworkConfig(
@@ -330,6 +367,8 @@ def dump_config_toml(cfg: AppConfig, *, strip_proxy_auth: bool = True) -> str:
         lines.append(f"output_dir = {_toml_str(str(cfg.paths.output_dir))}")
     if cfg.paths.audio_dir is not None:
         lines.append(f"audio_dir = {_toml_str(str(cfg.paths.audio_dir))}")
+    if cfg.paths.doc_dir is not None:
+        lines.append(f"doc_dir = {_toml_str(str(cfg.paths.doc_dir))}")
     if cfg.paths.session_dir is not None:
         lines.append(f"session_dir = {_toml_str(str(cfg.paths.session_dir))}")
 

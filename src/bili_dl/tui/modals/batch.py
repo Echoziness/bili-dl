@@ -12,20 +12,21 @@ from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Input, Static, TextArea
 
-from ...content.lists import VideoList, render_batch_manifest
+from ...content.search import SearchResult
 from ...core.config import AppConfig
 from ...core.errors import BiliError
 from ...core.models import (
     BatchResult,
     ConflictPolicy,
-    ListRequest,
+    SearchRequest,
+    SearchType,
     TaskRequest,
     TaskStatus,
 )
 from ...core.paths import expand_path
 from ...core.requests import RequestDefaults
-from ...targets.resolver import parse_batch_text, read_batch_file
-from ..runner import sanitize_text, validate_list_target
+from ...targets.resolver import BatchManifest, parse_batch_manifest, read_batch_manifest
+from ..runner import sanitize_text, validate_scope_target
 from ..widgets.pills import PillGroup
 
 _LIST_LIMIT_OPTIONS = [("30 条", "30"), ("100 条", "100"), ("300 条", "300")]
@@ -34,7 +35,7 @@ _BATCH_ACTION_OPTIONS = [
     ("音频", "audio"),
     ("视+音", "all"),
     ("字幕", "subtitle"),
-    ("摘要", "digest"),
+    ("文稿", "digest"),
     ("封面", "cover"),
     ("评论", "comments"),
 ]
@@ -59,17 +60,21 @@ class BatchModal(ModalScreen[None]):
         Binding("escape", "close_or_cancel", "关闭/取消", priority=True),
     ]
 
-    class FetchListRequested(Message):
-        def __init__(self, target: str, request: ListRequest) -> None:
+    class FetchScopeRequested(Message):
+        def __init__(self, target: str, request: SearchRequest) -> None:
             super().__init__()
             self.target, self.request = target, request
 
-    class SaveListRequested(Message):
+    class SaveScopeRequested(Message):
         def __init__(
-            self, *, target: str, request: ListRequest, cached_list: Optional[VideoList] = None
+            self,
+            *,
+            target: str,
+            request: SearchRequest,
+            cached_result: Optional[SearchResult] = None,
         ) -> None:
             super().__init__()
-            self.target, self.request, self.cached_list = target, request, cached_list
+            self.target, self.request, self.cached_result = target, request, cached_result
 
     class StartBatchRequested(Message):
         def __init__(self, *, targets: list[str], action_label: str, request: TaskRequest) -> None:
@@ -97,8 +102,9 @@ class BatchModal(ModalScreen[None]):
         self._auto_extract = auto_extract
         self._busy = busy
         self._failed_targets: tuple[str, ...] = ()
-        self._cached_list: Optional[VideoList] = None
-        self._cached_list_key: Optional[tuple[str, int]] = None
+        self._last_subdir: Optional[str] = None
+        self._cached_result: Optional[SearchResult] = None
+        self._cached_result_key: Optional[tuple[str, str, int]] = None
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="sheet-modal"):
@@ -117,11 +123,15 @@ class BatchModal(ModalScreen[None]):
                 with Horizontal(classes="row-inline"):
                     yield Input(
                         value=self._initial_list_url,
-                        placeholder="粘贴列表链接或 ml 收藏夹号（支持 b23.tv）",
+                        placeholder="粘贴范围链接、ml 收藏夹号、watchlater 或 UP UID",
                         id="batch-list-url",
                     )
                     yield Button("提取到队列", id="btn-list-fetch", variant="primary", flat=True)
                     yield Button("另存 .txt", id="btn-list-save", flat=True)
+                yield Input(
+                    placeholder="可选：仅保留包含该关键词的标题（留空提取全部）",
+                    id="batch-scope-keyword",
+                )
                 with Horizontal(classes="option-row-last field-gap"):
                     yield Static(Text("提取上限"), classes="option-key")
                     yield PillGroup(_LIST_LIMIT_OPTIONS, value="100", id="batch-list-limit")
@@ -198,11 +208,12 @@ class BatchModal(ModalScreen[None]):
     def update_live_status(self, message: str) -> None:
         self.query_one("#batch-live-status", Static).update(Text(sanitize_text(message)))
 
-    def apply_fetched_list(self, target: str, vlist: VideoList) -> None:
+    def apply_fetched_result(self, target: str, result: SearchResult) -> None:
         limit = int(self.query_one("#batch-list-limit", PillGroup).value)
-        self._cached_list, self._cached_list_key = vlist, (target, limit)
-        self.query_one("#batch-targets", TextArea).load_text(render_batch_manifest(vlist))
-        self.app.notify(f"已提取 {vlist.valid_count} 条有效视频到批量队列。")
+        keyword = self.query_one("#batch-scope-keyword", Input).value.strip()
+        self._cached_result, self._cached_result_key = result, (target, keyword, limit)
+        self.query_one("#batch-targets", TextArea).load_text(result.to_manifest())
+        self.app.notify(f"已提取 {result.valid_count} 条有效视频到批量队列。")
 
     def show_batch_result(self, batch: BatchResult) -> None:
         self._failed_targets = batch.failed_targets
@@ -228,23 +239,30 @@ class BatchModal(ModalScreen[None]):
 
     def _trigger_list(self, *, save: bool) -> None:
         target = self.query_one("#batch-list-url", Input).value.strip()
-        if err := validate_list_target(target):
+        if err := validate_scope_target(target):
             self.app.notify(err, severity="warning")
             self.query_one("#batch-list-url", Input).focus()
             return
+        keyword = self.query_one("#batch-scope-keyword", Input).value.strip()
         max_items = int(self.query_one("#batch-list-limit", PillGroup).value)
-        req = RequestDefaults(self._config).list(
-            output_dir=self._config.resolved_output_dir(),
+        req = RequestDefaults(self._config).search(
+            scope=target,
+            keyword=keyword,
+            search_type=SearchType.VIDEO,
             max_items=max_items,
             conflict=ConflictPolicy(self.query_one("#batch-conflict", PillGroup).value),
         )
         if save:
-            cached = self._cached_list if self._cached_list_key == (target, max_items) else None
+            cached = (
+                self._cached_result
+                if self._cached_result_key == (target, keyword, max_items)
+                else None
+            )
             self.post_message(
-                self.SaveListRequested(target=target, request=req, cached_list=cached)
+                self.SaveScopeRequested(target=target, request=req, cached_result=cached)
             )
         else:
-            self.post_message(self.FetchListRequested(target, req))
+            self.post_message(self.FetchScopeRequested(target, req))
 
     def _load_file(self) -> None:
         raw_path = self.query_one("#batch-file", Input).value.strip()
@@ -252,34 +270,34 @@ class BatchModal(ModalScreen[None]):
             self.app.notify("请先输入批量文件路径。", severity="warning")
             return
         try:
-            targets = read_batch_file(expand_path(raw_path))
+            manifest = read_batch_manifest(expand_path(raw_path))
         except BiliError as exc:
             self.app.notify(exc.message, severity="error")
             return
-        if not targets:
+        if not manifest.targets:
             self.app.notify("文件中没有有效链接。", severity="warning")
             return
-        self.query_one("#batch-targets", TextArea).load_text("\n".join(targets))
-        self.app.notify(f"已读取 {len(targets)} 条目标链接。")
+        self.query_one("#batch-targets", TextArea).load_text(manifest.to_text())
+        self.app.notify(f"已读取 {len(manifest.targets)} 条目标链接。")
 
-    def _dispatch_targets(self, targets: list[str]) -> None:
+    def _dispatch_targets(self, targets: list[str], *, subdir: Optional[str] = None) -> None:
         if not targets:
             self.app.notify("请先提取列表、粘贴链接或读取批量文件。", severity="warning")
             return
+        self._last_subdir = subdir
         action = self.query_one("#batch-action", PillGroup).value
         conflict = ConflictPolicy(self.query_one("#batch-conflict", PillGroup).value)
         labels = {
             "comments": "评论",
-            "digest": "AI 摘要",
+            "digest": "视频文稿",
             "cover": "封面",
             "subtitle": "字幕",
         }
         req = RequestDefaults(self._config).for_action(
             action,
-            output_dir=self._config.resolved_output_dir(),
-            audio_dir=self._config.resolved_audio_dir(),
             conflict=conflict,
             embed_metadata=self._embed_metadata,
+            subdir=subdir,
         )
         self.post_message(
             self.StartBatchRequested(
@@ -294,7 +312,7 @@ class BatchModal(ModalScreen[None]):
         self.dismiss(None)
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
-        if event.input.id == "batch-list-url":
+        if event.input.id in {"batch-list-url", "batch-scope-keyword"}:
             self._trigger_list(save=False)
             event.stop()
         elif event.input.id == "batch-file":
@@ -310,13 +328,13 @@ class BatchModal(ModalScreen[None]):
         elif bid == "btn-batch-load":
             self._load_file()
         elif bid == "btn-batch-start":
-            self._dispatch_targets(
-                parse_batch_text(self.query_one("#batch-targets", TextArea).text)
-            )
+            manifest = parse_batch_manifest(self.query_one("#batch-targets", TextArea).text)
+            self._dispatch_targets(list(manifest.targets), subdir=manifest.subdir)
         elif bid == "btn-batch-retry-failed" and self._failed_targets:
             failed = list(self._failed_targets)
-            self.query_one("#batch-targets", TextArea).load_text("\n".join(failed))
-            self._dispatch_targets(failed)
+            text = BatchManifest(targets=tuple(failed), subdir=self._last_subdir).to_text()
+            self.query_one("#batch-targets", TextArea).load_text(text)
+            self._dispatch_targets(failed, subdir=self._last_subdir)
         elif bid == "btn-batch-clear":
             self.query_one("#batch-targets", TextArea).load_text("")
             self.query_one("#batch-table", DataTable).clear()

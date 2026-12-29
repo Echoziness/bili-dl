@@ -36,7 +36,7 @@ BV = "BV1Got26ZE5K"
         ["info", "--help"],
         ["cover", "--help"],
         ["digest", "--help"],
-        ["list", "--help"],
+        ["search", "--help"],
         ["web", "--help"],
         ["auth", "--help"],
         ["auth", "login", "--help"],

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional, TypeVar
@@ -12,6 +12,7 @@ import click
 from ..client import BiliClient
 from ..core.config import AppConfig, load_config
 from ..core.paths import default_config_file
+from ..targets.resolver import read_batch_manifest
 from .presenter import CliPresenter
 
 F = TypeVar("F", bound=Callable[..., Any])
@@ -112,3 +113,17 @@ def common_options(func: F) -> F:
     for opt in reversed(options):
         func = opt(func)
     return func
+
+
+def load_batch_inputs(
+    urls: Sequence[str], batch_file: Optional[Path], *, flat: bool
+) -> tuple[list[str], Optional[str]]:
+    """Combine CLI positional URLs with an optional ``--batch`` manifest and ``# @dir:``."""
+    targets = list(urls)
+    subdir: Optional[str] = None
+    if batch_file is not None:
+        manifest = read_batch_manifest(batch_file)
+        targets.extend(manifest.targets)
+        if not flat:
+            subdir = manifest.subdir
+    return targets, subdir

@@ -11,7 +11,7 @@ from textual.widgets import Button, DataTable, Input, Switch, TextArea
 
 from bili_dl.auth import AuthStatus, LoginResult, LogoutResult, QrSession
 from bili_dl.client import VideoInspection
-from bili_dl.content.lists import ListItem, VideoList
+from bili_dl.content.search import SearchResult, VideoItem
 from bili_dl.content.subtitles import SubtitleTrack
 from bili_dl.core import (
     AppConfig,
@@ -26,10 +26,12 @@ from bili_dl.core import (
     DigestRequest,
     ErrorCode,
     ErrorInfo,
-    ListKind,
     MediaRequest,
     ProgressEvent,
     QualityPreference,
+    ScopeKind,
+    SearchSort,
+    SearchType,
     StageEvent,
     SubtitleRequest,
     TaskRequest,
@@ -37,7 +39,7 @@ from bili_dl.core import (
     TaskStatus,
     WarningEvent,
 )
-from bili_dl.targets import PageMeta, VideoMeta, VideoStats
+from bili_dl.targets import PageMeta, QueryScope, VideoMeta, VideoStats
 from bili_dl.tui import BiliTuiApp
 from bili_dl.tui.modals import AccountModal, BatchModal, SettingsModal
 from bili_dl.tui.widgets import ConfirmModal, ExportConfigModal, PillGroup
@@ -282,9 +284,9 @@ def test_stage_single_part_without_subtitles_disables_subtitle_action(tmp_path: 
     asyncio.run(scenario())
 
 
-def test_list_url_routes_to_batch_modal_reuses_manifest_save_and_retry(tmp_path: Path) -> None:
+def test_scope_url_routes_to_batch_modal_reuses_manifest_save_and_retry(tmp_path: Path) -> None:
     calls: list[str] = []
-    run_calls: list[tuple[str, str]] = []
+    run_calls: list[tuple[str, str, str | None]] = []
     failed_once = {"done": False}
 
     class FakeClient:
@@ -300,30 +302,36 @@ def test_list_url_routes_to_batch_modal_reuses_manifest_save_and_retry(tmp_path:
         def auth_status(self) -> AuthStatus:
             return AuthStatus(logged_in=True, online_verified=True, uname="bob")
 
-        def fetch_list(self, target: str, req: Any, **_kw: Any) -> VideoList:
-            calls.append(f"fetch_list:{target}:{req.max_items}")
-            return VideoList(
-                kind=ListKind.FAVORITE,
-                source_url="https://www.bilibili.com/list/ml123456",
+        def search(self, req: Any, **_kw: Any) -> SearchResult:
+            calls.append(f"search:{req.scope}:{req.max_items}")
+            return SearchResult(
+                scope=QueryScope(
+                    ScopeKind.FAVORITE,
+                    "https://www.bilibili.com/list/ml123456",
+                    list_id=123456,
+                ),
+                result_kind=SearchType.VIDEO,
+                keyword=req.keyword,
+                sort=SearchSort.DEFAULT,
                 title="默认收藏夹",
                 items=(
-                    ListItem(bvid=BV, title="视频1", duration_seconds=120),
-                    ListItem(bvid="BV1xx411c7mD", title="视频2", duration_seconds=90),
-                    ListItem(bvid="", title="已失效", invalid=True, invalid_reason="已失效"),
+                    VideoItem(bvid=BV, title="视频1", duration_seconds=120),
+                    VideoItem(bvid="BV1xx411c7mD", title="视频2", duration_seconds=90),
+                    VideoItem(bvid="", title="已失效", invalid=True, invalid_reason="已失效"),
                 ),
             )
 
-        def save_list(self, vlist: VideoList, _req: Any, **_kw: Any) -> TaskResult:
-            calls.append(f"save_list:{vlist.title}")
+        def save_search(self, result: SearchResult, _req: Any, **_kw: Any) -> TaskResult:
+            calls.append(f"save_search:{result.title}")
             return TaskResult(
-                vlist.source_url,
+                result.scope.canonical_url,
                 TaskStatus.SUCCEEDED,
-                artifacts=(Artifact(ArtifactKind.LIST, tmp_path / "fav.txt"),),
+                artifacts=(Artifact(ArtifactKind.MANIFEST, tmp_path / "fav.txt"),),
             )
 
         def run(self, target: str, req: TaskRequest, **_kw: Any) -> TaskResult:
             kind = "digest" if isinstance(req, DigestRequest) else "other"
-            run_calls.append((kind, target))
+            run_calls.append((kind, target, req.subdir))
             if target == "BV1xx411c7mD" and not failed_once["done"]:
                 failed_once["done"] = True
                 return TaskResult(
@@ -352,7 +360,7 @@ def test_list_url_routes_to_batch_modal_reuses_manifest_save_and_retry(tmp_path:
                 pilot,
                 lambda: (
                     isinstance(app.screen, BatchModal)
-                    and "fetch_list:ml123456:100" in calls
+                    and "search:https://www.bilibili.com/list/ml123456:100" in calls
                     and not app._busy
                 ),
             )
@@ -360,11 +368,11 @@ def test_list_url_routes_to_batch_modal_reuses_manifest_save_and_retry(tmp_path:
             assert isinstance(modal, BatchModal)
             manifest_text = modal.query_one("#batch-targets", TextArea).text
             assert BV in manifest_text
-            assert "默认收藏夹" in manifest_text
+            assert "# @dir: 默认收藏夹" in manifest_text
             assert "[已失效]" in manifest_text
 
             modal.query_one("#btn-list-save", Button).press()
-            await _wait_until(pilot, lambda: "save_list:默认收藏夹" in calls and not app._busy)
+            await _wait_until(pilot, lambda: "save_search:默认收藏夹" in calls and not app._busy)
 
             modal.query_one("#batch-action", PillGroup).value = "digest"
             await pilot.pause()
@@ -377,7 +385,10 @@ def test_list_url_routes_to_batch_modal_reuses_manifest_save_and_retry(tmp_path:
                     and modal.query_one("#batch-table", DataTable).row_count == 2
                 ),
             )
-            assert run_calls == [("digest", BV), ("digest", "BV1xx411c7mD")]
+            assert run_calls == [
+                ("digest", BV, "默认收藏夹"),
+                ("digest", "BV1xx411c7mD", "默认收藏夹"),
+            ]
             retry_btn = modal.query_one("#btn-batch-retry-failed", Button)
             assert retry_btn.disabled is False and not retry_btn.has_class("hidden")
 
@@ -390,7 +401,7 @@ def test_list_url_routes_to_batch_modal_reuses_manifest_save_and_retry(tmp_path:
                     and modal.query_one("#btn-batch-retry-failed", Button).disabled is True
                 ),
             )
-            assert run_calls[2] == ("digest", "BV1xx411c7mD")
+            assert run_calls[2] == ("digest", "BV1xx411c7mD", "默认收藏夹")
 
     asyncio.run(scenario())
 

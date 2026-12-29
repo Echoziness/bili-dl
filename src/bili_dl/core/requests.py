@@ -11,7 +11,6 @@ from .config import AppConfig
 from .errors import ConfigError, ErrorCode
 from .models import (
     DEFAULT_COMMENT_LIMIT,
-    DEFAULT_LIST_MAX_ITEMS,
     DEFAULT_REPLY_LIMIT,
     AudioCodecPreference,
     CommentDepth,
@@ -22,10 +21,12 @@ from .models import (
     CoverRequest,
     DigestFormat,
     DigestRequest,
-    ListRequest,
     MediaMode,
     MediaRequest,
     QualityPreference,
+    SearchRequest,
+    SearchSort,
+    SearchType,
     SubtitleRequest,
     TaskRequest,
     VideoCodecPreference,
@@ -63,6 +64,7 @@ class RequestDefaults:
         filename_template: Optional[str] = None,
         parts: Optional[str] = None,
         embed_metadata: bool = True,
+        subdir: Optional[str] = None,
     ) -> MediaRequest:
         dl = self.config.download
         return MediaRequest(
@@ -77,6 +79,7 @@ class RequestDefaults:
             filename_template=self._template(filename_template),
             parts=parts,
             embed_metadata=embed_metadata,
+            subdir=subdir,
         )
 
     def subtitle(
@@ -88,6 +91,7 @@ class RequestDefaults:
         conflict: Optional[ConflictPolicy] = None,
         filename_template: Optional[str] = None,
         parts: Optional[str] = None,
+        subdir: Optional[str] = None,
     ) -> SubtitleRequest:
         return SubtitleRequest(
             output_dir=output_dir,
@@ -96,6 +100,7 @@ class RequestDefaults:
             conflict=self._conflict(conflict),
             filename_template=self._template(filename_template),
             parts=parts,
+            subdir=subdir,
         )
 
     def subtitle_from_media(self, request: MediaRequest) -> SubtitleRequest:
@@ -105,6 +110,7 @@ class RequestDefaults:
             conflict=request.conflict,
             filename_template=request.filename_template,
             parts=request.parts,
+            subdir=request.subdir,
         )
 
     def cover(
@@ -113,11 +119,13 @@ class RequestDefaults:
         output_dir: Optional[Path] = None,
         conflict: Optional[ConflictPolicy] = None,
         filename_template: Optional[str] = None,
+        subdir: Optional[str] = None,
     ) -> CoverRequest:
         return CoverRequest(
             output_dir=output_dir,
             conflict=self._conflict(conflict),
             filename_template=self._template(filename_template),
+            subdir=subdir,
         )
 
     def comments(
@@ -132,6 +140,7 @@ class RequestDefaults:
         filename_template: Optional[str] = None,
         with_replies: bool = False,
         reply_limit: Optional[int] = DEFAULT_REPLY_LIMIT,
+        subdir: Optional[str] = None,
     ) -> CommentRequest:
         cmts = self.config.comments
         return CommentRequest(
@@ -144,6 +153,7 @@ class RequestDefaults:
             filename_template=self._template(filename_template),
             with_replies=with_replies,
             reply_limit=reply_limit,
+            subdir=subdir,
         )
 
     def digest(
@@ -159,6 +169,7 @@ class RequestDefaults:
         parts: Optional[str] = None,
         conflict: Optional[ConflictPolicy] = None,
         filename_template: Optional[str] = None,
+        subdir: Optional[str] = None,
     ) -> DigestRequest:
         return DigestRequest(
             output_dir=output_dir,
@@ -171,20 +182,29 @@ class RequestDefaults:
             parts=parts,
             conflict=self._conflict(conflict),
             filename_template=self._template(filename_template),
+            subdir=subdir,
         )
 
-    def list(
+    def search(
         self,
         *,
+        scope: Optional[str] = None,
+        keyword: str = "",
+        search_type: Optional[SearchType] = None,
+        sort: SearchSort = SearchSort.DEFAULT,
+        max_items: Optional[int] = None,
         output_dir: Optional[Path] = None,
         output_file: Optional[Path] = None,
-        max_items: int = DEFAULT_LIST_MAX_ITEMS,
         conflict: Optional[ConflictPolicy] = None,
-    ) -> ListRequest:
-        return ListRequest(
+    ) -> SearchRequest:
+        return SearchRequest(
+            scope=scope,
+            keyword=keyword,
+            search_type=search_type,
+            sort=sort,
+            max_items=max_items,
             output_dir=output_dir,
             output_file=output_file,
-            max_items=max_items,
             conflict=self._conflict(conflict),
         )
 
@@ -208,6 +228,7 @@ class RequestDefaults:
         fields: Optional[CommentFields] = None,
         with_replies: bool = False,
         reply_limit: Optional[int] = DEFAULT_REPLY_LIMIT,
+        subdir: Optional[str] = None,
     ) -> TaskRequest:
         """Build a typed request for a named frontend action (media/video/audio/all/subtitle/cover/digest/comments)."""
         if action in {"video", "audio", "all"}:
@@ -219,6 +240,7 @@ class RequestDefaults:
                 quality=quality,
                 parts=parts,
                 embed_metadata=embed_metadata,
+                subdir=subdir,
             )
         if action == "media":
             return self.media(
@@ -229,6 +251,7 @@ class RequestDefaults:
                 quality=quality,
                 parts=parts,
                 embed_metadata=embed_metadata,
+                subdir=subdir,
             )
         if action == "subtitle":
             return self.subtitle(
@@ -236,9 +259,10 @@ class RequestDefaults:
                 all_tracks=all_tracks,
                 conflict=conflict,
                 parts=parts,
+                subdir=subdir,
             )
         if action == "cover":
-            return self.cover(output_dir=output_dir, conflict=conflict)
+            return self.cover(output_dir=output_dir, conflict=conflict, subdir=subdir)
         if action == "digest":
             return self.digest(
                 output_dir=output_dir,
@@ -247,6 +271,7 @@ class RequestDefaults:
                 comment_sort=comment_sort,
                 parts=parts,
                 conflict=conflict,
+                subdir=subdir,
             )
         if action == "comments":
             return self.comments(
@@ -257,5 +282,6 @@ class RequestDefaults:
                 conflict=conflict,
                 with_replies=with_replies,
                 reply_limit=reply_limit,
+                subdir=subdir,
             )
         raise ConfigError(ErrorCode.CONFIG_INVALID, "不支持的任务类型。")
