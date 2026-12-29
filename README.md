@@ -9,7 +9,7 @@
 <h3>面向人与 AI Agent 的跨平台 B 站内容工具箱</h3>
 
 <p>
-  视频 · 音频 · 字幕 · 封面 · 评论 · AI 摘要<br>
+  检索 · 视频 · 音频 · 字幕 · 封面 · 评论 · 视频文稿<br>
   本地网页端 · 全屏终端界面 · 脚本化 CLI · Python SDK · 内置 FFmpeg 免配置
 </p>
 
@@ -26,7 +26,7 @@
   &nbsp;&nbsp;|&nbsp;&nbsp;
   <a href="#快速上手">快速上手</a> ·
   <a href="#给人用也给-ai-用">核心能力</a> ·
-  <a href="#为-ai-与-agent-准备的摘要模式">AI 摘要</a> ·
+  <a href="#为-ai-与阅读准备的视频文稿模式">视频文稿</a> ·
   <a href="#python-sdk">SDK</a> ·
   <a href="#常用命令">命令</a> ·
   <a href="https://github.com/Echoziness/bili-dl/blob/main/docs/usage.md">文档</a>
@@ -69,12 +69,13 @@ pip install bili-dl
 首次使用可在网页端右上角直接扫码登录，或在终端执行 `bili-dl auth login`。支持直接传入任意 B 站链接、BV / AV 号、`b23.tv` 短链或手机端分享文本：
 
 ```bash
-bili-dl web                                       # 启动本地网页界面（默认打开浏览器，贴链接即用）
+bili-dl web                                       # 启动本地网页界面（默认打开浏览器，搜词或贴链接即用）
 bili-dl                                           # 打开全屏终端交互界面（TUI）
+bili-dl search "生成式软件工程"                     # 全站搜索视频（加 --type user 搜 UP，--in 搜合集/收藏夹/空间）
 bili-dl BV1ra411d7xU                              # 下载视频 + 独立音频（自动写入标题、UP 主、简介与封面图）
 bili-dl -a BV1ra411d7xU                           # 仅提取音频（保留原流，不做二次转码）
 bili-dl -s --all-subs BV1ra411d7xU                # 导出全部可用字幕（通用 SRT 格式）
-bili-dl digest BV1ra411d7xU --stdout              # 一条命令输出视频信息 + 字幕 + 高赞评论单份摘要，直接喂给 AI
+bili-dl digest BV1ra411d7xU --stdout              # 一条命令输出视频文稿（简介 + 时间轴字幕 + 精选热评），可直读或喂给 AI
 bili-dl comments BV1ra411d7xU --with-replies      # 导出主评论与完整楼中楼回复树 JSON
 ```
 
@@ -83,20 +84,20 @@ bili-dl comments BV1ra411d7xU --with-replies      # 导出主评论与完整楼�
 `bili-dl` 把同一套核心能力同时提供给**日常使用者**、**AI Agent / 自动化脚本**和 **Python 开发者**：
 
 ### 给人用：直观、省心、开箱整齐
-- **本地网页端（`bili-dl web`）**：打开浏览器即可上手，粘贴链接自动识别高清封面、分 P 与字幕状态，直接按「**视 · 音 · 文**」一键获取视频、音频、AI 摘要、字幕或评论；内置 FIFO 任务队列与可展开队列抽屉（预览解析与下载排队互不阻塞），支持大号二维码扫码、合集/收藏夹批量提取、自动跟随系统亮/暗外观，也支持设置口令在局域网手机浏览器使用。
-- **全屏终端界面（`bili-dl`）**：打开即聚焦输入框，粘贴链接自动识别视频或列表；三行横向「视 · 音 · 文」动作区配单键直达（`v` 视频、`a` 音频、`d` AI 摘要），通过 `Ctrl+B / Ctrl+A / Ctrl+S` 按需呼出批量清单、全屏扫码与偏好设置，内置暗色 / 灰调 / 亮色 / 透明 4 套主题。
-- **下载稳健、落盘即整齐**：常规视频自动优选稳定线路并支持断点续传；MP4 与 M4A 默认自动写入标题、UP 主、简介与高清封面图，拖进播放器或媒体库直接整齐展示（不需要可加 `--no-metadata`）。
+- **本地网页端（`bili-dl web`）**：单一输入框同时支持贴链接与按回车搜索视频/UP 主；粘贴单视频自动识别高清封面、分 P 与字幕状态，按「**视 · 音 · 文**」一键获取视频、音频、视频文稿、字幕或评论；点选 UP 主可浏览其合集/系列并带 `# @dir:` 送入批量队列自动分文件夹归档；内置 FIFO 任务队列与可展开队列抽屉（检索、预览与下载排队互不阻塞），支持视频 / 音频 / 文稿三目录独立配置、大号二维码扫码与自动亮/暗外观。
+- **全屏终端界面（`bili-dl`）**：打开即聚焦输入框，支持粘贴链接识别或直接回车搜索视频/UP 主与合集；三行横向「视 · 音 · 文」动作区配单键直达（`v` 视频、`a` 音频、`d` 视频文稿），通过 `Ctrl+B / Ctrl+A / Ctrl+S` 按需呼出批量清单、全屏扫码与三目录偏好设置，内置暗色 / 灰调 / 亮色 / 透明 4 套主题。
+- **三桶整洁落盘与合集自动归档**：视频/字幕/封面默认归入 `Videos/bili_videos`，独立音频归入 `Music/bili_audio`，视频文稿/评论/清单归入 `Documents/bili_docs`（三目录各自可独立自定义）；合集/系列/收藏夹/UP 空间导出的清单自动带 `# @dir:` 指令，批量执行时在三桶下对称创建合集子目录（可用 `--flat` 关闭）；MP4 与 M4A 默认自动写入标题、UP 主、简介与高清封面图。
 - **安全省心、防误操作**：扫码后自动按需续期，不需要导出浏览器 Cookie；登录会话按系统级安全策略本机加密/隔离保存，退出登录同步吊销远端会话；默认跳过已存在文件，避免意外覆盖。
 
 ### 给 AI 与自动化用：脚本化 CLI、结构干净
-- **专为脚本与 AI Agent 设计的 CLI**：全部功能均可通过清晰的命令行子命令无交互调用，支持 `--stdout` 管道直出、`--json` 结构化输出和明确退出码（`0` 成功 / `1` 失败 / `2` 参数错误 / `3` 未登录 / `130` 取消），天然适配 Shell 脚本、定时任务与各类 AI Coding Agent。
-- **一条命令拿到完整上下文（`digest`）**：把视频元信息、带时间戳的字幕与高赞评论/楼中楼去噪后合并为单份极简结构化 `.md` 摘要（比缩进 JSON 省一半 Token，直接用编辑器也能一眼看清；脚本需要时可加 `--format json`），按档位控制评论深度，避免全量拉取撑爆上下文或触发风控。
-- **先扫目录再精准挑选（`list`）**：支持把合集、系列、收藏夹、稍后再看或 UP 主投稿导出为带 `#` 标题/时长/日期注释的 `.txt` 批量清单（或 `--stdout` 直出），人工删改后可直接喂给 `--batch`，AI 也能先扫目录再只挑相关视频做摘要。
+- **专为脚本与 AI Agent 设计的 CLI**：全部功能均可通过清晰的命令行子命令无交互调用，支持 `--stdout` / `--manifest` 管道直出、`--json` 结构化输出和明确退出码（`0` 成功 / `1` 失败 / `2` 参数错误 / `3` 未登录 / `130` 取消），天然适配 Shell 脚本、定时任务与各类 AI Coding Agent。
+- **端到端统一检索（`search`）**：一个命令覆盖全站视频/UP 主搜索、UP 合集总览、合集/系列/收藏夹/稍后再看与空间投稿筛选（`--in`、`--type`、`--sort`、`--manifest`、`--json`），支持 `space.bilibili.com/<uid>/lists?sid=<id>` 等全形态链接，让 AI Agent 先精准找源再按需抓取。
+- **一条命令拿到完整视频文稿（`digest`）**：把视频简介、带 `[00:00]` 时间戳的字幕与精选热评/楼中楼去噪后合并为单份极简结构化 `.md` 文稿（比缩进 JSON 省一半 Token，人眼直读与喂给 AI 俱佳；脚本需要时可加 `--format json`），按档位控制评论深度，避免全量拉取撑爆上下文或触发风控。
 - **开箱可用的 Agent Skill 与 Python SDK**：仓库内置标准 [Agent Skill (`skills/bili-dl/SKILL.md`)](https://github.com/Echoziness/bili-dl/blob/main/skills/bili-dl/SKILL.md)，可直接交给 Claude Code、Cursor、Codex 等 AI Agent 使用；Python 开发者也能通过 `BiliClient` 直接在代码或工作流中集成全部能力。
 
-## 为 AI 与 Agent 准备的摘要模式
+## 为 AI 与阅读准备的视频文稿模式
 
-想让 Claude、ChatGPT、NotebookLM 或你自己的 AI Agent 快速读懂一个 B 站视频，直接用 `digest`：
+想快速阅读一个 B 站视频的完整文字信息，或直接交给 Claude、ChatGPT、NotebookLM 与 AI Agent 分析，用 `digest`：
 
 ```bash
 # 直接输出到标准输出，方便管道传给 AI 工具或脚本
@@ -134,9 +135,9 @@ bili-dl digest BV1ra411d7xU --comment-depth deep      # 前 50 条热评 + 前 1
 
 | 快捷键 | 功能 |
 | --- | --- |
-| `Enter` / `/` | 识别视频或列表链接 / 随时聚焦回顶部输入框 |
+| `Enter` / `/` | 识别视频、打开合集/空间，或回车搜索全站视频与 UP 主 / 随时聚焦回顶部输入框 |
 | `Ctrl+U` | 在输入框内一键清空已粘贴内容 |
-| `v` `m` `c` / `a` / `d` `s` `r` | 识别后单键直达：视频、视+音、封面 / 音频 / AI 摘要、字幕、评论 |
+| `v` `m` `c` / `a` / `d` `s` `r` | 识别后单键直达：视频、视+音、封面 / 音频 / 视频文稿、字幕、评论 |
 | `Ctrl+B` / `Ctrl+A` / `Ctrl+S` | 按需打开「批量与清单」/「账号与扫码」/「偏好与设置」浮层 |
 | `Ctrl+T` | 循环切换 4 套主题（暗色 / 灰调 / 亮色 / 透明） |
 | `Ctrl+L` | 展开 / 收起活动日志抽屉 |
@@ -193,11 +194,11 @@ with BiliClient(credential=cred, proxy="socks5://127.0.0.1:1080") as client:
 | 仅视频 / 仅音频 / 仅字幕 | `bili-dl -v URL` / `bili-dl -a URL` / `bili-dl -s URL` |
 | 多 P 与画质 / 编码偏好 | `bili-dl download URL -p 1-3 --quality 1080p --vcodec hevc` |
 | 指定语言或全部字幕轨 | `bili-dl -s URL --sub-lang zh-CN --sub-lang en-US` / `--all-subs` |
-| 导出 AI 摘要文档 / 管道直出 | `bili-dl digest URL` / `bili-dl digest URL --stdout` |
-| 提取合集 / 收藏夹 / UP 投稿批量清单 | `bili-dl list LIST_URL --max 100` / `--stdout` |
+| 统一检索（全站视频/UP、合集总览、范围清单） | `bili-dl search "关键词"` / `--type user` / `--in UID --type collection` / `SCOPE_URL --manifest` |
+| 导出视频文稿 / 管道直出 | `bili-dl digest URL` / `bili-dl digest URL --stdout` |
 | 查看视频元信息 / 下载高清封面 | `bili-dl info URL` / `bili-dl cover URL` |
 | 导出评论 / 回复树 / 指定楼中楼（默认上限 200，`--limit 0` 不限） | `bili-dl comments URL` / `--with-replies` / `--root ROOT_ID` |
-| 批量下载 / 批量导摘要 / 批量导评论 | `bili-dl download --batch urls.txt` / `digest --batch` / `comments --batch` |
+| 批量下载 / 批量导文稿 / 批量导评论（自动按 `# @dir:` 分文件夹，加 `--flat` 关闭） | `bili-dl download --batch urls.txt` / `digest --batch` / `comments --batch` |
 | 扫码登录 / 查看状态 / 退出登录 | `bili-dl auth login` / `bili-dl auth status` / `bili-dl auth logout` |
 | 初始化 / 查看配置 | `bili-dl config init` / `bili-dl config show` / `bili-dl config path` |
 | 脚本与 Agent 结构化 JSON 输出 | `bili-dl --json download URL` |

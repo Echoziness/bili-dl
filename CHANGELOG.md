@@ -7,11 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking (CLI / SDK / Default Paths — target `v2.0.0`)
+
+- **Unified search engine replaces `list`**:
+  - Removed CLI `bili-dl list`, `targets/lists.py`, `content/lists.py`, `BiliClient.fetch_list()` / `save_list()` / `export_list()`, `ListKind`, `ListRequest`, `ListItem`, `VideoList`, `ArtifactKind.LIST`, and Web `/api/tasks/list*`.
+  - Replaced with orthogonal `bili-dl search` (`Scope × SearchType × Keyword × Sort × Limit`), `targets/query.py` (`QueryScope`, `parse_scope`, `resolve_scope`), `content/search.py` (`SearchService`, `SearchResult`, `VideoItem`, `UserItem`, `CollectionItem`, `render_search_manifest`), `BiliClient.search()` / `save_search()` / `export_search()`, `ArtifactKind.MANIFEST`, and Web `POST /api/search` + `POST /api/search/save`.
+- **Three-bucket default directories (`bili_{videos,audio,docs}`)**:
+  - Renamed default output directories from `bilibili_videos` / `bilibili_audio` to `bili_videos` / `bili_audio`, and added a dedicated `bili_docs` bucket (`Documents/bili_docs`, Linux XDG fallback to `Downloads/bili_docs`) for `digest` (`.md`/`.digest.json`), `comments` (`.json`), and `search` batch manifests (`.txt`).
+
+### Added
+
+- **Unified Bilibili discovery (`search`)**:
+  - Global video and creator (`--type user`) search backed by lazy in-memory `buvid3`/`buvid4`/`b_nut` hydration via `/x/frontend/finger/spi` (`BiliHttpClient.ensure_device_cookies()`, zero `session.json` schema change) and explicit `v_voucher` anti-bot detection (`RateLimitedError`).
+  - Full query-style & path-style scope normalization including `space.bilibili.com/<mid>/lists?sid=<id>`, bare `/lists` (creator collections/series overview via `/x/polymer/web-space/seasons_series_list`), server-side keyword filtering on favorites and UP spaces, and bounded local keyword filtering with truncation warnings (`search_local_filter_truncated`) on collections/series/watchlater.
+- **Three-bucket storage & `# @dir:` batch archiving**:
+  - Added `StorageBucket`, `PathsConfig.doc_dir`, `AppConfig.resolve_dir(bucket, override=..., subdir=...)` as the single source of truth across all 6 persistence services, and `BatchManifest` / `parse_batch_manifest()` / `read_batch_manifest()` supporting `# @dir: <title>` subfolder projection symmetrically across video, audio, and doc buckets (with `--flat` on CLI batch commands to opt out).
+  - Split Web & TUI preferences into three independent customizable directory fields (Video / Audio / Docs), with desktop shell browse/open buttons and reveal allowlist coverage for all three roots.
+- **Web & TUI dual-mode Omni search**:
+  - Enter-triggered search candidate stage (`[视频 | UP 主]` + sort, Top 20, strictly offline classify on typing debounce) with direct click-to-resolve for videos and UP collection/series navigation feeding `# @dir:` manifests into the batch dialog.
+
 ### Changed
 
+- **Renamed Chinese UI/docs copy for `digest`**: Updated Chinese UI labels and documentation from 「AI 摘要」 to **「视频文稿」** (CLI/SDK `digest` symbols unchanged).
 - **CI determinism & atomic release pipeline** (`.github/workflows/ci.yml`, `.github/workflows/publish.yml`):
   - Unified all CI jobs (`lint`, `test` matrix, `coverage`) onto `uv sync --locked` so pull-request checks match the locked release environment.
   - Split `publish.yml` into pre-publish `build-dist` + `build-windows` verification gates so PyPI publication only runs after both Python distributions and the Windows portable bundle succeed.
+
+### Fixed
+
+- Added `biliimg.com` to cover host validation (`targets/resolver.py::_COVER_HOSTS`) and `https://*.biliimg.com` to Web CSP `img-src` so collection covers from `archive.biliimg.com` load cleanly.
+- Fixed Web default-directory pass-through so blank custom path settings route `digest`/`comments`/`search` manifests to `doc_dir` instead of overriding them with `output_dir`.
 
 ## [1.5.6] - 2026-12-27
 

@@ -9,7 +9,7 @@
 <h3>Cross-platform Bilibili toolkit for humans and AI agents</h3>
 
 <p>
-  Video · Audio · Subtitles · Covers · Comments · AI Digests<br>
+  Search · Video · Audio · Subtitles · Covers · Comments · Video Digests<br>
   Local Web UI · Full-screen TUI · Scriptable CLI · Python SDK · Bundled FFmpeg
 </p>
 
@@ -71,6 +71,7 @@ Sign in once by scanning the QR code in the Web UI (or running `bili-dl auth log
 ```bash
 bili-dl web                                       # Launch the local Web UI in your browser
 bili-dl                                           # Launch the full-screen interactive TUI
+bili-dl search "generative software engineering"  # Unified search across videos, creators, and collections/spaces
 bili-dl BV1ra411d7xU                              # Download video + audio with embedded metadata & cover art
 bili-dl -a BV1ra411d7xU                           # Extract audio only (original stream copy, no re-encoding)
 bili-dl -s --all-subs BV1ra411d7xU                # Export all available subtitle tracks as SRT
@@ -83,15 +84,15 @@ bili-dl comments BV1ra411d7xU --with-replies      # Export main comments and nes
 `bili-dl` puts the exact same capabilities in the hands of **everyday users**, **AI agents / automation scripts**, and **Python developers**:
 
 ### For Humans: Clean, Visual, Ready to Play
-- **Local Web UI (`bili-dl web`)**: Open straight in your browser — paste a link to auto-detect HD cover art, multi-part videos, and subtitle availability, then grab **Video / Audio / Text & AI Digest** in one click, with a built-in FIFO task queue drawer (non-blocking previews while downloads run), crisp vector QR login, collection/favorite batch extraction, automatic light/dark themes, and password-protected LAN access for phones.
-- **Full-Screen Terminal UI (`bili-dl`)**: Focuses the input immediately on launch and auto-routes video or list URLs; three horizontal **Video · Audio · Text** rows with single-key actions (`v` video, `a` audio, `d` AI digest), on-demand modals (`Ctrl+B` batch & lists, `Ctrl+A` account & QR, `Ctrl+S` preferences), and 4 themes (Dark, Gray, Light, Transparent).
-- **Reliable & Organized Out of the Box**: Automatically prefers stable CDN nodes with resumable downloads; downloaded MP4 and M4A files keep original streams without re-encoding and embed title, creator, description, and **HD cover art** (`--no-metadata` to opt out).
+- **Local Web UI (`bili-dl web`)**: One Omni bar for both pasting URLs and pressing Enter to search videos or creators; auto-detects HD cover art, multi-part videos, and subtitle availability for one-click **Video / Audio / Text** actions; browse a creator's collections and send them with `# @dir:` into the batch queue; built-in FIFO task queue drawer, three independent customizable folders (`bili_videos`, `bili_audio`, `bili_docs`), vector QR login, automatic light/dark themes, and password-protected LAN mode.
+- **Full-Screen Terminal UI (`bili-dl`)**: Focuses the input immediately on launch for video URLs, scopes, or Enter-triggered keyword search; three horizontal **Video · Audio · Text** rows with single-key actions (`v` video, `a` audio, `d` digest), on-demand modals (`Ctrl+B` batch & lists, `Ctrl+A` account & QR, `Ctrl+S` 3-bucket preferences), and 4 themes.
+- **Three-Bucket Storage & Collection Archiving**: Videos/subtitles/covers go to `bili_videos`, standalone audio to `bili_audio`, and digests/comments/manifests to `bili_docs` (each independently customizable); manifests exported from collections/series/favorites/spaces include `# @dir: <title>` to auto-create matching subfolders symmetrically across all three buckets (`--flat` to disable).
 - **Safe by Default**: QR sessions renew automatically without reading browser cookies, are stored securely per OS user (encrypted at rest on Windows, `0600` on POSIX), and revoke remotely on logout; existing files are skipped by default so nothing is overwritten by accident.
 
 ### For AI Agents & Automation: Scriptable CLI, Clean Structure
-- **Scriptable CLI Made for Automation & AI Agents**: Every feature works non-interactively from the command line with `--stdout` piping, `--json` structured output, and predictable exit codes (`0` ok, `1` failed, `2` invalid arguments, `3` auth required, `130` cancelled) — effortless to compose in shell scripts, cron jobs, and AI coding agents.
-- **Single-File Context Package (`digest`)**: Combines video metadata, `[MM:SS]` subtitles, and bounded top comments/replies into one minimal structured `.md` document (~50% fewer tokens than indented JSON, directly readable in VS Code / Obsidian / NotebookLM, with optional `--format json`) — sized for LLM context windows without scraping an entire comment section.
-- **Inspect Before Batching (`list`)**: Export a Bilibili collection, series, favorite folder, watch-later queue, or UP space into an annotated `.txt` batch manifest (with `#` title/duration/date comments, or `--stdout` for agents) so humans can prune lines before `--batch` and AI agents can pick only the relevant videos to digest.
+- **Scriptable CLI Made for Automation & AI Agents**: Every feature works non-interactively from the command line with `--stdout` / `--manifest` piping, `--json` structured output, and predictable exit codes (`0` ok, `1` failed, `2` invalid arguments, `3` auth required, `130` cancelled).
+- **Unified Discovery (`search`)**: One command searches global videos/creators, lists a creator's collections/series, or extracts bounded manifests from collections (`lists?sid=...`), series, favorites, watch later, and UP spaces (`--in`, `--type`, `--sort`, `--manifest`, `--json`).
+- **Single-File Video Digest (`digest`)**: Combines video metadata, `[MM:SS]` subtitles, and bounded top comments/replies into one minimal structured `.md` document (~50% fewer tokens than indented JSON, readable in VS Code / Obsidian / NotebookLM, with optional `--format json`).
 - **Ready-to-Use Agent Skill & Python SDK**: Ships with a standard [Agent Skill (`skills/bili-dl/SKILL.md`)](https://github.com/Echoziness/bili-dl/blob/main/skills/bili-dl/SKILL.md) for Claude Code, Cursor, Codex, and similar coding agents; Python developers can embed `BiliClient` directly in workflows or custom agent tools with optional in-memory credentials.
 
 ## AI & Agent Digest Mode
@@ -193,11 +194,11 @@ with BiliClient(credential=cred, proxy="socks5://127.0.0.1:1080") as client:
 | Video / Audio / Subtitles only | `bili-dl -v URL` / `bili-dl -a URL` / `bili-dl -s URL` |
 | Multi-part & quality / codec selection | `bili-dl download URL -p 1-3 --quality 1080p --vcodec hevc` |
 | Language preference or all subtitle tracks | `bili-dl -s URL --sub-lang zh-CN --sub-lang en-US` / `--all-subs` |
-| Export AI digest / stream to stdout | `bili-dl digest URL` / `bili-dl digest URL --stdout` |
-| Extract collection / favorite / UP batch list | `bili-dl list LIST_URL --max 100` / `--stdout` |
+| Unified search (global videos/UPs, UP collections, scope manifests) | `bili-dl search "query"` / `--type user` / `--in UID --type collection` / `SCOPE_URL --manifest` |
+| Export video digest / stream to stdout | `bili-dl digest URL` / `bili-dl digest URL --stdout` |
 | Inspect video metadata / save HD cover | `bili-dl info URL` / `bili-dl cover URL` |
 | Comments / full reply tree / single thread (default cap 200; `--limit 0` unlimited) | `bili-dl comments URL` / `--with-replies` / `--root ROOT_ID` |
-| Batch download / digest / comments | `bili-dl download --batch urls.txt` / `digest --batch` / `comments --batch` |
+| Batch download / digest / comments (auto `# @dir:` subfolder, `--flat` to disable) | `bili-dl download --batch urls.txt` / `digest --batch` / `comments --batch` |
 | QR login / status / logout | `bili-dl auth login` / `bili-dl auth status` / `bili-dl auth logout` |
 | Initialize / inspect config | `bili-dl config init` / `bili-dl config show` / `bili-dl config path` |
 | Structured JSON output for scripts & agents | `bili-dl --json download URL` |

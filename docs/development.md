@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 独立前端层 | `cli/`、`tui/`、`web/` | Click + Rich 命令行（含 `--json`）、全屏 Textual 交互工作台与 Starlette + Uvicorn 本地轻量 Web 界面；彼此平级解耦，只消费公开 SDK |
 | Public SDK 门面 | `__init__.py`、`client.py` | `BiliClient` 统一编排、任务派发（`run` / `run_batch` / `inspect_video`）、连接池生命周期与批量调度 |
-| 领域层 | `auth/`、`targets/`、`media/`、`content/` | 认证与续期事务、目标/列表与多 P 解析、原生 DASH 媒体引擎与兼容层、字幕/封面/评论/摘要/批量清单 |
+| 领域层 | `auth/`、`targets/`、`media/`、`content/` | 认证与续期事务、目标/查询范围与多 P 解析、原生 DASH 媒体引擎与兼容层、字幕/封面/评论/视频文稿/统一检索引擎 |
 | 核心基础设施 | `core/` | 类型化异常/事件/模型、`httpx[socks]` 传输、WBI 签名、安全命名与原子 staging、`platformdirs` 路径与分组配置 |
 
 代码质量与架构边界由两套自动化门禁强制守卫：
@@ -59,8 +59,9 @@ Core 全部为同步阻塞接口且无全局可变状态，通过 `CancelToken`�
 ## 命名、冲突与配置（`core/fs.py`、`core/paths.py`、`core/config.py`）
 
 - 命名模板经 `render_output_path()` 校验允许占位符、逐段清洗跨平台非法字符与 Windows 保留设备名、截断 UTF-8 字节并校验路径不越出 `root_dir`。
-- `ConflictPolicy` 默认 `skip`（仅跳过非空文件），支持 `overwrite` 与 `rename`；评论默认上限 `DEFAULT_COMMENT_LIMIT = 200`（`0` / `None` 为不限），单条楼中楼默认 `DEFAULT_REPLY_LIMIT = 20`，批量清单默认 `DEFAULT_LIST_MAX_ITEMS = 100`（上限 `1000`）。
-- `core/paths.py` 基于 `platformdirs` 遵循 Windows Known Folders、macOS 标准目录与 Linux XDG（含 `XDG_STATE_HOME` / `user_state_dir` 状态隔离）；`config.toml`（`version = 1`）与所有路径参数统一展开 `~` 与环境变量。
+- `ConflictPolicy` 默认 `skip`（仅跳过非空文件），支持 `overwrite` 与 `rename`；评论默认上限 `DEFAULT_COMMENT_LIMIT = 200`（`0` / `None` 为不限），单条楼中楼默认 `DEFAULT_REPLY_LIMIT = 20`，全站搜索默认 `DEFAULT_GLOBAL_SEARCH_LIMIT = 20`（上限 `100`），范围内检索默认 `DEFAULT_SCOPE_SEARCH_LIMIT = 100`（上限 `1000`）。
+- 三桶存储（`StorageBucket.{VIDEO,AUDIO,DOC}`）由 `AppConfig.resolve_dir(bucket, override=..., subdir=...)` 唯一解析：视频/字幕/封面走 `bili_videos`，独立音频走 `bili_audio`，视频文稿/评论 JSON/检索清单走 `bili_docs`（`Documents/bili_docs`，Linux 若 `user_documents_dir()` 退化为 `$HOME` 则回退 `Downloads/bili_docs`）；`BatchManifest` 经 `parse_batch_manifest()` 一次解析 `# @dir:` 指令并经 `sanitize_segment()` 清洗后对称作用于三桶。
+- `core/paths.py` 基于 `platformdirs` 遵循 Windows Known Folders、macOS 标准目录与 Linux XDG（含 `XDG_STATE_HOME` / `user_state_dir` 状态隔离）；`config.toml`（`version = 1`）支持 `[paths]` `output_dir` / `audio_dir` / `doc_dir` / `session_dir` 独立配置，并统一展开 `~` 与环境变量。
 
 ## 测试策略
 
