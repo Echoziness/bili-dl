@@ -6,8 +6,11 @@ import contextlib
 import json
 import os
 import signal
+import struct
 import sys
+import tempfile
 import threading
+import zlib
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,7 +30,7 @@ from rich.progress import (
 from rich.text import Text
 
 from ..auth.service import AuthStatus, LoginResult
-from ..core.errors import BiliError, ErrorCode
+from ..core.errors import BiliError, ConfigError, ErrorCode
 from ..core.events import (
     ArtifactEvent,
     CancelToken,
@@ -37,6 +40,7 @@ from ..core.events import (
     WarningEvent,
 )
 from ..core.models import BatchResult, TaskResult, TaskStatus
+from ..core.paths import expand_path
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -102,6 +106,26 @@ def display_path(path: Path) -> str:
         return str(path)
 
 
+def format_duration(seconds: Optional[int]) -> str:
+    """Format a video duration in seconds as ``HH:MM:SS`` or ``MM:SS``."""
+    if seconds is None or seconds < 0:
+        return "--:--"
+    h, rem = divmod(seconds, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h:02d}:{m:02d}:{s:02d}" if h > 0 else f"{m:02d}:{s:02d}"
+
+
+def format_count(value: Optional[int]) -> str:
+    """Format a public counter using compact Chinese units (万 / 亿)."""
+    if value is None:
+        return "-"
+    if value >= 100_000_000:
+        return f"{value / 100_000_000:.2f}亿"
+    if value >= 10_000:
+        return f"{value / 10_000:.1f}万"
+    return str(value)
+
+
 def render_qr_matrix(url: str) -> str:
     """Render a compact half-block Unicode QR code (only used in terminal frontends)."""
     import qrcode
@@ -118,6 +142,63 @@ def render_qr_matrix(url: str) -> str:
         )
         for row in range(0, len(matrix), 2)
     )
+
+
+def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
+    crc = zlib.crc32(chunk_type + data) & 0xFFFFFFFF
+    return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
+
+
+def render_qr_png(url: str, *, scale: int = 8, border: int = 4) -> bytes:
+    """Render *url* as a standards-compliant 8-bit grayscale PNG without Pillow."""
+    import qrcode
+
+    code = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_L, border=border)
+    code.add_data(url)
+    code.make(fit=True)
+    matrix = code.get_matrix()
+    mod_count = len(matrix)
+    size = mod_count * scale
+    black = b"\x00" * scale
+    white = b"\xff" * scale
+
+    rows = bytearray()
+    for row in matrix:
+        scanline = b"\x00" + b"".join(black if cell else white for cell in row)
+        rows.extend(scanline * scale)
+
+    ihdr = struct.pack(">IIBBBBB", size, size, 8, 0, 0, 0, 0)
+    idat = zlib.compress(bytes(rows), level=9)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", ihdr)
+        + _png_chunk(b"IDAT", idat)
+        + _png_chunk(b"IEND", b"")
+    )
+
+
+def write_qr_png(path: Path, url: str, *, scale: int = 8, border: int = 4) -> Path:
+    """Atomically write a QR PNG image for *url* to *path* (0o600 on POSIX)."""
+    dest = expand_path(path)
+    png_bytes = render_qr_png(url, scale=scale, border=border)
+    tmp_path: Optional[Path] = None
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        fd, raw = tempfile.mkstemp(prefix=".bili-qr-", suffix=".png", dir=dest.parent)
+        tmp_path = Path(raw)
+        with os.fdopen(fd, "wb") as stream:
+            with contextlib.suppress(OSError):
+                os.chmod(tmp_path, 0o600)
+            stream.write(png_bytes)
+        os.replace(tmp_path, dest)
+        tmp_path = None
+    except OSError as exc:
+        raise ConfigError(ErrorCode.CONFIG_IO, f"无法写入二维码图片 {dest}: {exc}") from exc
+    finally:
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
+    return dest.resolve()
 
 
 @contextlib.contextmanager
@@ -307,13 +388,25 @@ class CliPresenter:
         else:
             self.warn(summary)
 
-    def present_qr(self, url: str, *, url_only: bool = False) -> None:
+    def present_qr(
+        self,
+        url: str,
+        *,
+        url_only: bool = False,
+        qr_image: Optional[Path] = None,
+    ) -> None:
+        saved_image = write_qr_png(qr_image, url) if qr_image is not None else None
         if self.json_mode:
-            self.emit_json({"event": "qr_session", "url": url})
+            payload: dict[str, Any] = {"event": "qr_session", "url": url}
+            if saved_image is not None:
+                payload["qr_image"] = str(saved_image)
+            self.emit_json(payload)
             return
         self.info("B 站扫码确认网址（约 180 秒内有效；手机打开后在 B 站 App 确认）：")
         self.console.print(Text(url))
-        if url_only:
+        if saved_image is not None:
+            self.ok(f"[二维码已保存] {saved_image}")
+        if url_only or saved_image is not None:
             return
         try:
             image = render_qr_matrix(url)
@@ -328,6 +421,12 @@ class CliPresenter:
             self.console.print(Text(image, style=style))
         else:
             self.info("终端空间不足以完整显示二维码，已仅展示确认网址。")
+
+    def present_qr_scanned(self) -> None:
+        if self.json_mode:
+            self.emit_json({"event": "qr_scanned"})
+            return
+        self.info("已扫码，请在 B 站 App 中确认；如需切换账号请 Ctrl+C 后重新登录。")
 
     def present_login_result(self, result: LoginResult) -> None:
         if self.json_mode:

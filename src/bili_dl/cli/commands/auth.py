@@ -27,11 +27,19 @@ def auth_group() -> None:
 
 @auth_group.command("login", help="通过 B 站 App 扫码建立独立 Web 会话并启用每日自动续期。")
 @click.option("--url-only", is_flag=True, default=False, help="仅输出扫码确认网址，不绘制二维码")
+@click.option(
+    "--qr-image",
+    type=click.Path(path_type=Path),
+    default=None,
+    metavar="PNG",
+    help="将登录二维码保存为 PNG 文件并输出确认网址（适合云端 AI 或无交互终端）",
+)
 @common_options
 @click.pass_obj
 def auth_login(
     parent_ctx: CliContext,
     url_only: bool,
+    qr_image: Optional[Path],
     config_path: Optional[Path],
     session_dir: Optional[Path],
     proxy: Optional[str],
@@ -48,8 +56,10 @@ def auth_login(
         json_mode=json_mode,
     )
     presenter = ctx.presenter()
-    if not sys.stdin.isatty() and not json_mode:
-        presenter.error("扫码登录需要交互终端。")
+    if not sys.stdin.isatty() and not (ctx.json_mode or url_only or qr_image is not None):
+        presenter.error(
+            "扫码登录需要交互终端，或使用 --qr-image PATH / --url-only / --json 进行非交互式登录。"
+        )
         raise SystemExit(EXIT_USAGE)
 
     cancel = CancelToken()
@@ -57,10 +67,10 @@ def auth_login(
         cfg = ctx.load_config()
         with ctx.build_client(cfg) as client, sigint_to_cancel(cancel):
             result = client.login_qr(
-                on_session=lambda session: presenter.present_qr(session.url, url_only=url_only),
-                on_scanned=lambda: presenter.info(
-                    "已扫码，请在 B 站 App 中确认；如需切换账号请 Ctrl+C 后重新登录。"
+                on_session=lambda session: presenter.present_qr(
+                    session.url, url_only=url_only, qr_image=qr_image
                 ),
+                on_scanned=presenter.present_qr_scanned,
                 cancel=cancel,
             )
     except BiliError as exc:

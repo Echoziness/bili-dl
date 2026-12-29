@@ -12,25 +12,7 @@ import click
 from ...core.errors import BiliError
 from ...targets.resolver import VideoMeta
 from ..context import CliContext, common_options
-from ..presenter import EXIT_OK, exit_code_for_error
-
-
-def _fmt_duration(seconds: Optional[int]) -> str:
-    if seconds is None or seconds < 0:
-        return "--:--"
-    mins, secs = divmod(seconds, 60)
-    hours, mins = divmod(mins, 60)
-    return f"{hours}:{mins:02d}:{secs:02d}" if hours else f"{mins:02d}:{secs:02d}"
-
-
-def _fmt_count(value: Optional[int]) -> str:
-    if value is None:
-        return "-"
-    if value >= 100_000_000:
-        return f"{value / 100_000_000:.2f}亿"
-    if value >= 10_000:
-        return f"{value / 10_000:.1f}万"
-    return str(value)
+from ..presenter import EXIT_OK, exit_code_for_error, format_count, format_duration
 
 
 def _render_human(meta: VideoMeta) -> str:
@@ -48,16 +30,16 @@ def _render_human(meta: VideoMeta) -> str:
         pub = datetime.fromtimestamp(meta.pubdate, tz=UTC).strftime("%Y-%m-%d %H:%M UTC")
         meta_bits.append(f"发布 {pub}")
     if meta.duration_seconds is not None:
-        meta_bits.append(f"时长 {_fmt_duration(meta.duration_seconds)}")
+        meta_bits.append(f"时长 {format_duration(meta.duration_seconds)}")
     if meta_bits:
         lines.append("信息：" + "  ·  ".join(meta_bits))
     if meta.stats is not None:
         s = meta.stats
         lines.append(
             "数据："
-            f"播放 {_fmt_count(s.view)}  ·  点赞 {_fmt_count(s.like)}  ·  "
-            f"投币 {_fmt_count(s.coin)}  ·  收藏 {_fmt_count(s.favorite)}  ·  "
-            f"评论 {_fmt_count(s.reply)}  ·  弹幕 {_fmt_count(s.danmaku)}"
+            f"播放 {format_count(s.view)}  ·  点赞 {format_count(s.like)}  ·  "
+            f"投币 {format_count(s.coin)}  ·  收藏 {format_count(s.favorite)}  ·  "
+            f"评论 {format_count(s.reply)}  ·  弹幕 {format_count(s.danmaku)}"
         )
     if meta.cover_url:
         lines.append(f"封面：{meta.cover_url}")
@@ -68,7 +50,9 @@ def _render_human(meta: VideoMeta) -> str:
         lines.append(f"简介：{snippet}")
     lines.append(f"分 P：共 {len(meta.pages)} P")
     for page in meta.pages[:20]:
-        lines.append(f"  P{page.part:02d}  [{_fmt_duration(page.duration_seconds)}]  {page.title}")
+        lines.append(
+            f"  P{page.part:02d}  [{format_duration(page.duration_seconds)}]  {page.title}"
+        )
     if len(meta.pages) > 20:
         lines.append(f"  ... 其余 {len(meta.pages) - 20} 个分 P 已省略")
     return "\n".join(lines)

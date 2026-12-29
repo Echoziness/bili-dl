@@ -11,7 +11,7 @@ from click.testing import CliRunner
 
 from bili_dl.auth import AuthStatus, LoginResult, LogoutResult, QrSession
 from bili_dl.cli import cli, main
-from bili_dl.cli.presenter import CliPresenter, render_qr_matrix
+from bili_dl.cli.presenter import CliPresenter, render_qr_matrix, render_qr_png, write_qr_png
 from bili_dl.core import (
     Artifact,
     ArtifactEvent,
@@ -374,7 +374,9 @@ def test_search_cli_global_scope_manifest_json_and_exclusions(
         def __exit__(self, *_a: Any) -> None:
             return None
 
-        def search(self, req: Any, **_kw: Any) -> SearchResult:
+        def search(self, req: Any, *, on_event: Any = None, **_kw: Any) -> SearchResult:
+            if on_event is not None:
+                on_event(StageEvent("s1", "searching", req.scope or req.keyword))
             recorded.append(
                 (
                     "search",
@@ -470,7 +472,22 @@ def test_search_cli_global_scope_manifest_json_and_exclusions(
     assert user_json["result_kind"] == "user" and user_json["items"][0]["mid"] == 202224425
 
     assert main(["search", "--in", "202224425", "--type", "collection"]) == 0
-    assert "生成式软件工程" in capsys.readouterr().out
+    col_out = capsys.readouterr().out
+    assert "生成式软件工程" in col_out
+    assert "https://space.bilibili.com/202224425/lists/8942017?type=season" in col_out
+
+    # --save exports directly to default doc_dir (output_dir=None, output_file=None)
+    assert main(["search", "ml123", "--save"]) == 0
+    capsys.readouterr()
+    assert (
+        "export",
+        "https://www.bilibili.com/list/ml123",
+        "",
+        None,
+        None,
+        None,
+        "skip",
+    ) in recorded
 
     explicit_file = tmp_path / "my.txt"
     assert main(["search", "ml123", "-o", str(explicit_file), "--overwrite"]) == 0
@@ -500,6 +517,7 @@ def test_search_cli_global_scope_manifest_json_and_exclusions(
     # Exclusions & missing args -> exit 2
     assert main(["search"]) == 2
     assert main(["--json", "search", "ml123", "--manifest"]) == 2
+    assert main(["search", "ml123", "--manifest", "--save"]) == 2
     assert main(["search", "ml123", "--manifest", "-o", str(explicit_file)]) == 2
     # Bangumi / unsupported URLs / single video URL must fail fast instead of searching as keywords
     before_count = len(recorded)
@@ -510,7 +528,7 @@ def test_search_cli_global_scope_manifest_json_and_exclusions(
     capsys.readouterr()
 
 
-def test_auth_cli_status_login_and_logout(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_auth_cli_status_login_and_logout(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     captured: list[dict[str, Any]] = []
 
     class FakeClient:
@@ -558,15 +576,53 @@ def test_auth_cli_status_login_and_logout(monkeypatch: pytest.MonkeyPatch) -> No
 
     r_login = runner.invoke(cli, ["auth", "login", "--url-only", "--json"])
     assert r_login.exit_code == 0
-    assert json.loads(r_login.stdout.strip().splitlines()[-1])["uname"] == "bob"
+    events = [json.loads(line) for line in r_login.stdout.strip().splitlines()]
+    assert [e["event"] for e in events] == ["qr_session", "qr_scanned", "login_result"]
+    assert events[-1]["uname"] == "bob"
+
+    # Non-interactive PNG + URL login (cloud AI / headless shell)
+    qr_png = tmp_path / "qr" / "login.png"
+    r_png = runner.invoke(cli, ["auth", "login", "--qr-image", str(qr_png), "--json"])
+    assert r_png.exit_code == 0
+    png_events = [json.loads(line) for line in r_png.stdout.strip().splitlines()]
+    assert png_events[0]["event"] == "qr_session"
+    assert Path(png_events[0]["qr_image"]) == qr_png.resolve()
+    assert qr_png.is_file() and qr_png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+
+    # Non-interactive human mode with --qr-image is permitted; bare non-TTY login still exits 2
+    qr_png2 = tmp_path / "login2.png"
+    r_human_png = runner.invoke(cli, ["auth", "login", "--qr-image", str(qr_png2)])
+    assert r_human_png.exit_code == 0 and qr_png2.is_file()
+    r_bare_non_tty = runner.invoke(cli, ["auth", "login"])
+    assert r_bare_non_tty.exit_code == 2
 
     r_logout = runner.invoke(cli, ["auth", "logout"])
     assert r_logout.exit_code == 0 and captured[-1] == {"op": "logout"}
 
 
 def test_presenter_human_and_qr_rendering(tmp_path: Path) -> None:
-    qr_text = render_qr_matrix("https://passport.bilibili.com/scan?qrcode_key=test")
+    import struct
+    import zlib
+
+    url = "https://passport.bilibili.com/scan?qrcode_key=test"
+    qr_text = render_qr_matrix(url)
     assert "█" in qr_text or "▀" in qr_text or "▄" in qr_text
+
+    png = render_qr_png(url, scale=4, border=2)
+    assert png.startswith(b"\x89PNG\r\n\x1a\n")
+    # Parse IHDR + IDAT and verify valid zlib payload and dimensions
+    ihdr_len = struct.unpack(">I", png[8:12])[0]
+    assert png[12:16] == b"IHDR" and ihdr_len == 13
+    width, height, bit_depth, color_type = struct.unpack(">IIBB", png[16:26])
+    assert width == height and width > 0 and bit_depth == 8 and color_type == 0
+    idat_offset = 8 + 12 + ihdr_len
+    idat_len = struct.unpack(">I", png[idat_offset : idat_offset + 4])[0]
+    assert png[idat_offset + 4 : idat_offset + 8] == b"IDAT"
+    raw_scanlines = zlib.decompress(png[idat_offset + 8 : idat_offset + 8 + idat_len])
+    assert len(raw_scanlines) == height * (1 + width)
+
+    out_png = write_qr_png(tmp_path / "sub" / "qr.png", url)
+    assert out_png.is_file() and out_png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
 
     p = CliPresenter(no_color=True)
     p.on_event(WarningEvent("t1", "w", "warn msg"))
