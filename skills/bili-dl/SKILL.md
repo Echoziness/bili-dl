@@ -18,7 +18,9 @@ bili-dl auth status
 
 - If `bili-dl` is missing, suggest installing it with `uv tool install bili-dl` (or `pip install bili-dl`).
 - `bili-dl auth status` is strictly read-only. Public discovery (`search` for global videos/UPs, UP collections overview, public collections/series/favorites) works even anonymously.
-- If a command requiring login (e.g., UP space full uploads, watch later, high-bitrate streams, subtitles, or comments) exits with code `3`, **do not** run `bili-dl auth login` unattended—ask the user to run `bili-dl auth login` in their terminal (or sign in via `bili-dl web`) and scan the QR code, then retry.
+- If a command requiring login (e.g., UP space full uploads, watch later, high-bitrate streams, subtitles, or comments) exits with code `3`:
+  - In a local interactive terminal, ask the user to run `bili-dl auth login` (or sign in via `bili-dl web`).
+  - In a **headless / cloud AI environment** (no interactive TTY, e.g. Gemini Task Mode), run `bili-dl --json auth login --qr-image /path/to/bili-qr.png` in the background; as soon as the first JSON line `{"event": "qr_session", "url": "...", "qr_image": "..."}` flushes, display both the PNG image and the confirmation URL to the user and wait for the background process to emit `{"event": "login_result", ...}` and exit `0` (up to ~180s).
 - `bili-dl auth logout` revokes the remote session best-effort and removes the local encrypted/isolated `session.json`. Never inspect, print, or copy `session.json`, cookies, or proxy credentials.
 
 ## 2. Core End-to-End AI Workflows
@@ -39,13 +41,18 @@ bili-dl --json search --in 202224425 --type collection
 # or directly pass the /lists URL:
 bili-dl --json search "https://space.bilibili.com/202224425/lists"
 
-# 4. Inspect a specific collection/series/favorite/space as a --batch manifest on stdout
-#    (includes `# @dir: <title>` for automatic subfolder archiving across videos/audio/docs)
+# 4. Save a collection/series/favorite manifest directly into default Documents/bili_docs
+#    (includes `# @dir: <title>` for automatic subfolder archiving across videos/audio/docs;
+#     add `--json` to receive the exact saved path in the final `result` event)
+bili-dl --json search "https://space.bilibili.com/202224425/lists?sid=8942017" --save
+
+# Or print the manifest directly to stdout without writing a file:
 bili-dl search "https://space.bilibili.com/202224425/lists?sid=8942017" --max 30 --manifest
 
 # 5. Filter inside a favorite folder, collection, or UP space by keyword
 bili-dl search "第3讲" --in "https://space.bilibili.com/202224425/lists?sid=8942017" --manifest
-bili-dl search "系统" --in ml123456 -o playlist.txt
+bili-dl search "系统" --in ml123456 --save
+bili-dl search "系统" --in ml123456 -o custom.txt
 ```
 
 Supported scope URLs & shorthands (`--in` or positional argument):
@@ -106,7 +113,7 @@ bili-dl download --batch playlist.txt --flat
   - `bili_videos`: `.mp4` videos, `.srt` subtitles, cover images
   - `bili_audio`: standalone `.m4a` audio
   - `bili_docs`: `digest` (`.md`/`.digest.json`), `comments` (`.json`), `search` manifests (`.txt`)
-- **Streams**: Human messages go to `stderr`; `--stdout`, `--manifest`, `info`, `search` tables, and `--json` go to `stdout`. `--stdout`/`--manifest` and `--json` are mutually exclusive.
+- **Streams**: Human messages go to `stderr`; `--stdout`, `--manifest`, `info`, `search`, and `--json` go to `stdout`. Read-only queries (`--json search`, `--json info`, `--json config path`) emit a single clean JSON object; persistence tasks (`--json download/digest/comments/cover/search --save`) emit NDJSON event streams. `--stdout`/`--manifest` and `--json` are mutually exclusive.
 - **Exit codes**:
   - `0` — succeeded or skipped (file already exists under default `skip` policy)
   - `1` — failed or partial completion

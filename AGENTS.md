@@ -49,7 +49,7 @@
 
 - Core 全同步、线程安全（`BiliClient`/`BiliHttpClient`/`WbiSigner` 内置轻量 `RLock`）、无全局可变状态：查询/内存构建型方法（`resolve_video`/`list_subtitles`/`inspect_video`/`build_digest`→`VideoDigest`/`search`→`SearchResult`）抛 `BiliError`；执行/落盘型方法返回类型化 `TaskResult`/`BatchResult`，配合 `CancelToken` 与 `EventSink` 运行在异步 TUI/GUI 工作线程。
 - **Core 统一任务调度（`core/queue.py::TaskQueue`）**：通过 `TaskExecutor` Protocol（`BiliClient` 结构匹配，零循环依赖）统一 Web、TUI 与 SDK 的单条/批量排队与取消；公开端默认 `max_workers=1`，Core 与 `BiliClient.run_batch(..., max_workers=...)` / `create_queue(max_workers=...)` 保留并发扩展能力与 `task_id` 事件隔离；Web 预览与搜索端点和下载队列分离互不阻塞。
-- CLI 人类消息发 stderr，帮助、版本、`config show/path`、`--stdout`、`--manifest`、`search` 表格与 `--json` NDJSON 发 stdout；规范子命令树：`download` / `comments` / `info` / `cover` / `digest` / `search` / `web` / `auth (login|status|logout)` / `config (init|show|path)` / `tui`（另经 `DefaultDownloadGroup` 支持 `bili-dl <URL>` / `-a/-v/-s`）。无参数且 TTY 启动 TUI（零启动网络/工具探测）；非 TTY 或 `TERM=dumb` 报用法错误（退出码 `2`）。
+- CLI 人类消息发 stderr，帮助、版本、`config show/path`、`--stdout`、`--manifest`、`info`、`search` 列表与 `--json`（只读查询发单 JSON 对象，落盘任务发 NDJSON 事件流）发 stdout；规范子命令树：`download` / `comments` / `info` / `cover` / `digest` / `search`（支持 `--save` 落默认 `bili_docs`）/ `web` / `auth (login [--qr-image PATH]|status|logout)` / `config (init|show|path)` / `tui`（另经 `DefaultDownloadGroup` 支持 `bili-dl <URL>` / `-a/-v/-s`）。无参数且 TTY 启动 TUI（零启动网络/工具探测）；非 TTY 或 `TERM=dumb` 报用法错误（退出码 `2`）。
 - 退出码契约：`0` 成功/跳过、`1` 失败或 `PARTIAL`、`2` 参数/配置错误、`3` 未登录或会话失效、`130` 取消。
 
 ### 媒体、内容与文件

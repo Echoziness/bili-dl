@@ -28,10 +28,11 @@ Windows 非技术用户也可直接前往 GitHub Releases 下载免安装便携�
 ## 登录与会话
 
 ```bash
-bili-dl auth login              # 终端扫码登录（空间不足时自动仅展示确认网址）
-bili-dl auth login --url-only   # 仅输出确认网址
-bili-dl auth status             # 只读查看账号与续期状态
-bili-dl auth logout             # 吊销远端会话并清除本地 session.json
+bili-dl auth login                         # 终端扫码登录（空间不足时自动仅展示确认网址）
+bili-dl auth login --qr-image ./qr.png     # 导出二维码 PNG + 确认网址（适合云端 AI / 无交互终端）
+bili-dl auth login --url-only              # 仅输出确认网址
+bili-dl auth status                        # 只读查看账号与续期状态
+bili-dl auth logout                        # 吊销远端会话并清除本地 session.json
 ```
 
 扫码登录建立独立的 B 站 Web 会话，不读取浏览器配置或 Cookie。会话与续期状态统一保存在独立于 `config.toml` 的本机状态目录（Windows `%LOCALAPPDATA%\bili-dl`、Linux `$XDG_STATE_HOME/bili-dl`、macOS `~/Library/Application Support/bili-dl`）下的单一 `session.json` 文件中，由同目录 `.session.lock` 跨进程锁保护：
@@ -57,8 +58,9 @@ bili-dl digest BV1ra411d7xU                         # 导出单文件视频文�
 bili-dl digest BV1ra411d7xU --stdout                # 直接将视频文稿输出到 stdout（便于管道传给 AI / Agent）
 bili-dl search "生成式软件工程" --sort views         # 全站搜索视频（--type user 搜 UP 主）
 bili-dl search --in 202224425 --type collection     # 查看指定 UP 主的全部合集与系列
-bili-dl search "https://space.bilibili.com/202224425/lists?sid=8942017" --manifest  # 输出带 # @dir: 的批量清单
-bili-dl search "第3讲" --in ml123456 -o list.txt     # 在收藏夹/合集/空间内按关键词筛选并导出清单到 bili_docs
+bili-dl search "https://space.bilibili.com/202224425/lists?sid=8942017" --save      # 直接导出带 # @dir: 的批量清单到默认 bili_docs
+bili-dl search "https://space.bilibili.com/202224425/lists?sid=8942017" --manifest  # 输出带 # @dir: 的批量清单到 stdout
+bili-dl search "第3讲" --in ml123456 -o list.txt     # 在收藏夹/合集/空间内按关键词筛选并导出到指定路径
 bili-dl download --batch list.txt --overwrite       # 批量下载（自动按 # @dir: 建立合集子目录，加 --flat 忽略）
 ```
 
