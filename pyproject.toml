@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "bili-dl"
 dynamic = ["version"]
-description = "Cross-platform Bilibili toolkit for humans and AI agents: video, audio, subtitles, covers, comments & AI-ready digests via Web UI, TUI, CLI, and Python SDK."
+description = "Cross-platform Bilibili toolkit for humans and AI agents: search, video, audio, subtitles, covers, comments & AI-ready digests via Web UI, TUI, CLI, and Python SDK."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"

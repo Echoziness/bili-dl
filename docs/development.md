@@ -37,7 +37,7 @@ Core 全部为同步阻塞接口且无全局可变状态，通过 `CancelToken`�
 
 ## 网络传输与 WBI（`core/http.py`、`core/wbi.py`）
 
-- 所有 B 站认证、内容 API、原生 CDN 媒体流与 `yt-dlp` 兼容层均始终强制启用系统 TLS 校验（全栈无跳过证书校验开关），统一经 `BiliHttpClient`（基于 `httpx[socks]` + `ssl.create_default_context()`），自动复用连接池与标准压缩解码，统一支持 `http` / `https` / `socks4` / `socks5` / `socks5h`。
+- 所有 B 站认证、内容 API、原生 CDN 媒体流与 `yt-dlp` 兼容层均始终强制启用系统 TLS 校验（全栈无跳过证书校验开关），统一经 `BiliHttpClient`（基于 `httpx[socks]` + `ssl.create_default_context()`），自动复用连接池与标准压缩解码，统一支持 `http` / `https` / `socks5` / `socks5h`。
 - `proxy=""` 明确设 `trust_env=False` 屏蔽环境变量；`http.public()` 返回无 Cookie 的同代理客户端，专用于原生 DASH 媒体流下载、封面原图、字幕 CDN 与 `b23.tv` 重定向（`HEAD` + `405` 回退流式 `GET`）。
 - `WbiSigner` 缓存任务期密钥并在 `-403` 时至多刷新一次，同时服务评论主接口、字幕 `/x/player/wbi/v2` 与播放流 `/x/player/wbi/playurl`。
 

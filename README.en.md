@@ -90,8 +90,8 @@ bili-dl comments BV1ra411d7xU --with-replies      # Export main comments and nes
 - **Safe by Default**: QR sessions renew automatically without reading browser cookies, are stored securely per OS user (encrypted at rest on Windows, `0600` on POSIX), and revoke remotely on logout; existing files are skipped by default so nothing is overwritten by accident.
 
 ### For AI Agents & Automation: Scriptable CLI, Clean Structure
-- **Scriptable CLI Made for Automation & AI Agents**: Every feature works non-interactively from the command line with `--stdout` / `--manifest` piping, `--json` structured output, and predictable exit codes (`0` ok, `1` failed, `2` invalid arguments, `3` auth required, `130` cancelled).
-- **Unified Discovery (`search`)**: One command searches global videos/creators, lists a creator's collections/series, or extracts bounded manifests from collections (`lists?sid=...`), series, favorites, watch later, and UP spaces (`--in`, `--type`, `--sort`, `--manifest`, `--json`).
+- **Scriptable CLI Made for Automation & AI Agents**: Every feature works non-interactively from the command line with `--stdout` / `--manifest` piping, `--json` structured output (single clean JSON object for read-only queries; NDJSON event stream for persistence/login tasks), headless/cloud QR PNG login (`bili-dl auth login --qr-image qr.png`), and predictable exit codes (`0` ok, `1` failed, `2` invalid arguments, `3` auth required, `130` cancelled).
+- **Unified Discovery (`search`)**: One command searches global videos/creators, lists a creator's collections/series, or extracts bounded manifests from collections (`lists?sid=...`), series, favorites, watch later, and UP spaces (`--in`, `--type`, `--sort`, `--save`, `--manifest`, `--json`).
 - **Single-File Video Digest (`digest`)**: Combines video metadata, `[MM:SS]` subtitles, and bounded top comments/replies into one minimal structured `.md` document (~50% fewer tokens than indented JSON, readable in VS Code / Obsidian / NotebookLM, with optional `--format json`).
 - **Ready-to-Use Agent Skill & Python SDK**: Ships with a standard [Agent Skill (`skills/bili-dl/SKILL.md`)](https://github.com/Echoziness/bili-dl/blob/main/skills/bili-dl/SKILL.md) for Claude Code, Cursor, Codex, and similar coding agents; Python developers can embed `BiliClient` directly in workflows or custom agent tools with optional in-memory credentials.
 
@@ -135,10 +135,10 @@ Prefer keyboard-first control or working over SSH? Run `bili-dl` to open the bor
 
 | Shortcut | Action |
 | --- | --- |
-| `Enter` / `/` | Auto-detect video or list URL / refocus input bar |
+| `Enter` / `/` | Resolve video, open collection/space, or search videos & creators / refocus input bar |
 | `Ctrl+U` | Clear the input bar in one keystroke |
-| `v` `m` `c` / `a` / `d` `s` `r` | One-key actions after resolve: Video, All, Cover / Audio / AI Digest, Subtitles, Comments |
-| `Ctrl+B` / `Ctrl+A` / `Ctrl+S` | Open Batch & List / Account & QR / Preferences modal |
+| `v` `m` `c` / `a` / `d` `s` `r` | One-key actions after resolve: Video, All, Cover / Audio / Video Digest, Subtitles, Comments |
+| `Ctrl+B` / `Ctrl+A` / `Ctrl+S` | Open Batch & Manifest / Account & QR / Preferences modal |
 | `Ctrl+T` | Cycle 4 themes (Dark / Gray / Light / Transparent) |
 | `Ctrl+L` | Toggle activity log drawer |
 | `Esc` | Cancel task, unfocus input, return to home stage, or dismiss modal |
@@ -194,14 +194,14 @@ with BiliClient(credential=cred, proxy="socks5://127.0.0.1:1080") as client:
 | Video / Audio / Subtitles only | `bili-dl -v URL` / `bili-dl -a URL` / `bili-dl -s URL` |
 | Multi-part & quality / codec selection | `bili-dl download URL -p 1-3 --quality 1080p --vcodec hevc` |
 | Language preference or all subtitle tracks | `bili-dl -s URL --sub-lang zh-CN --sub-lang en-US` / `--all-subs` |
-| Unified search (global videos/UPs, UP collections, scope manifests) | `bili-dl search "query"` / `--type user` / `--in UID --type collection` / `SCOPE_URL --manifest` |
+| Unified search (global videos/UPs, UP collections, scope manifests) | `bili-dl search "query"` / `--type user` / `--in UID --type collection` / `SCOPE_URL --save` (or `--manifest`) |
 | Export video digest / stream to stdout | `bili-dl digest URL` / `bili-dl digest URL --stdout` |
 | Inspect video metadata / save HD cover | `bili-dl info URL` / `bili-dl cover URL` |
 | Comments / full reply tree / single thread (default cap 200; `--limit 0` unlimited) | `bili-dl comments URL` / `--with-replies` / `--root ROOT_ID` |
 | Batch download / digest / comments (auto `# @dir:` subfolder, `--flat` to disable) | `bili-dl download --batch urls.txt` / `digest --batch` / `comments --batch` |
-| QR login / status / logout | `bili-dl auth login` / `bili-dl auth status` / `bili-dl auth logout` |
+| QR login / status / logout | `bili-dl auth login` (`--qr-image qr.png` for headless/cloud) / `bili-dl auth status` / `bili-dl auth logout` |
 | Initialize / inspect config | `bili-dl config init` / `bili-dl config show` / `bili-dl config path` |
-| Structured JSON output for scripts & agents | `bili-dl --json download URL` |
+| Structured JSON output for scripts & agents | `bili-dl --json search "query"` / `bili-dl --json download URL` |
 
 Global options (`--config`, `--session-dir`, `--proxy`, `--no-color`, `-q/--quiet`, `--json`) work both before and after subcommands.
 
