@@ -3,19 +3,27 @@
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+and this project follows [EffVer](https://effver.org/) (Intended Effort Versioning):
+`PATCH` releases are zero-effort, strictly backwards-compatible fixes; `MINOR` releases
+introduce new features and may include small, clearly documented breaking adjustments;
+`MAJOR` releases are reserved for substantial architectural or high-effort transitions.
 
 ## [Unreleased]
 
 ### Changed
 
+- **Versioning policy switched to [EffVer](https://effver.org/)**: `PATCH` releases stay strictly zero-effort and backwards-compatible; `MINOR` releases allow small, clearly documented breaking improvements; `MAJOR` releases are reserved for high-effort architectural transitions.
 - **Stateless two-phase QR login architecture (`auth/qr.py`, `auth/service.py`, `client.py`, `cli/commands/auth.py`)**:
   - Simplified `QrSession` into a pure immutable stateless value object (`url`, `key`, `warnings`; removed live `http` socket handle) and unified QR login around `start_qr_login()` + `poll_qr_login()` (`AuthService.login_qr()` now directly composes `start_qr_login()` and `complete_qr_login()`).
   - Added `BiliClient.start_qr_login()` / `complete_qr_login()` and `QrPendingError` (`ErrorCode.AUTH_QR_PENDING`, distinguishing unscanned vs. scanned-awaiting-confirmation without falsely reporting expiration).
   - Split CLI non-interactive cloud QR login out of blocking `auth login` into dedicated stateless subcommands: `bili-dl auth qr-init [--qr-image PNG]` (immediate non-blocking return) and `bili-dl auth qr-complete KEY [--wait SEC]` (default 15s grace window; `--wait 0` single-shot check). Interactive `bili-dl auth login` now strictly requires a TTY so cloud AI agents can never deadlock on a 180s poll.
+- **Cross-layer architecture cleanup & hardened test/guard suite**:
+  - Consolidated duplicated display formatters (`compact_path`, `format_bytes`, `format_speed`, `format_duration`, `format_count`) into `core/formatters.py`, unified CLI batch task execution (`execute_cli_tasks`, `resolve_cli_targets`, `resolve_conflict`) across `download`/`cover`/`comments`/`digest`/`search`, removed the 19-arg `RequestDefaults.for_action()` monolith, decomposed top-complexity functions (`render_search_manifest`, `SubtitleService.download`, `resolve_video_meta`, `download_to_staging`, `mux_dash_streams`) so all production code stays within `C901 <= 15`, simplified `prepare_web_server()` config-box wiring, sanitized unexpected TUI QR modal errors, and aligned legacy `list*` Web static identifiers to `scope*`.
+  - Hardened `tests/test_architecture_guard.py` (27 guards, including full `BiliClient` signature/return & public dataclass field snapshots, alias-aware exception string checks, generic `*Service`/`.sign()` interception, and a zero-build Web static API-route / DOM-ID / DOM-XSS guard), expanded protocol/fs/renewal/CLI seam tests, and upgraded CI coverage to `--branch --fail-under=80`.
 
 ### Fixed
 
+- Enforced `TERM=dumb` detection alongside `sys.stdin.isatty()` via a single `cli/context.py::is_interactive_tty()` helper across no-arg TUI launch, `bili-dl tui`, and `bili-dl auth login`.
 - Updated the missing-`pywebview` error message in `bili-dl web --app` (`web/desktop.py`) to suggest end-user installation commands (`uv tool install --force "bili-dl[desktop]"` / `pip install "bili-dl[desktop]"`) instead of repo-only `uv sync --extra desktop`.
 
 ## [2.0.0] - 2026-12-30

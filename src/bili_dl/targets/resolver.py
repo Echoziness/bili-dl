@@ -360,6 +360,63 @@ def _normalize_cover_url(value: Any) -> Optional[str]:
     return str(urllib.parse.urlunsplit(parsed._replace(scheme="https")))
 
 
+def _non_negative_int(value: object) -> Optional[int]:
+    return value if type(value) is int and value >= 0 else None
+
+
+def _positive_int(value: object) -> Optional[int]:
+    return value if type(value) is int and value > 0 else None
+
+
+def _parse_video_stats(raw: object) -> Optional[VideoStats]:
+    if not isinstance(raw, dict):
+        return None
+    candidate = VideoStats(
+        view=_non_negative_int(raw.get("view")),
+        like=_non_negative_int(raw.get("like")),
+        coin=_non_negative_int(raw.get("coin")),
+        favorite=_non_negative_int(raw.get("favorite")),
+        share=_non_negative_int(raw.get("share")),
+        reply=_non_negative_int(raw.get("reply")),
+        danmaku=_non_negative_int(raw.get("danmaku")),
+    )
+    return candidate if candidate.to_dict() else None
+
+
+def _parse_video_pages(raw_pages: list[object]) -> tuple[PageMeta, ...]:
+    pages: list[PageMeta] = []
+    for fallback_index, item in enumerate(raw_pages, 1):
+        if not isinstance(item, dict):
+            raise TargetError(ErrorCode.VIDEO_META_ERROR, "视频分 P 列表格式异常")
+        cid = _positive_int(item.get("cid"))
+        if cid is None:
+            raise TargetError(ErrorCode.VIDEO_META_ERROR, "视频分 P 缺少有效的 cid")
+        page_num = _positive_int(item.get("page")) or fallback_index
+        part_title = str(item.get("part") or f"P{page_num}")
+        pages.append(
+            PageMeta(
+                part=page_num,
+                cid=cid,
+                title=part_title,
+                duration_seconds=_non_negative_int(item.get("duration")),
+            )
+        )
+    return tuple(pages)
+
+
+def _select_video_parts(
+    pages: tuple[PageMeta, ...],
+    default_part: int,
+    parts: Optional[str | PartSelector],
+) -> tuple[PageMeta, ...]:
+    if parts is None:
+        if default_part == 1 and all(page.part != 1 for page in pages):
+            return (pages[0],)
+        return PartSelector.single(default_part).select_pages(pages)
+    selector = PartSelector.parse(parts) if isinstance(parts, str) else parts
+    return selector.select_pages(pages)
+
+
 def resolve_video_meta(
     http: BiliHttpClient,
     raw: str,
@@ -382,85 +439,31 @@ def resolve_video_meta(
     payload = http.get_json(VIDEO_INFO_API, params=params, timeout=DEFAULT_TIMEOUT)
     data = unwrap_api_data(payload, stage="获取视频信息")
 
-    aid = data.get("aid")
+    aid = _positive_int(data.get("aid"))
     raw_pages = data.get("pages")
-    if type(aid) is not int or aid <= 0 or not isinstance(raw_pages, list) or not raw_pages:
+    if aid is None or not isinstance(raw_pages, list) or not raw_pages:
         raise TargetError(ErrorCode.VIDEO_META_ERROR, "视频缺少有效的 aid 或分 P 信息")
 
     bvid = str(data.get("bvid") or f"av{aid}")
-    title = str(data.get("title") or bvid)
     owner = data.get("owner")
-    owner_name = str(owner.get("name") or "") if isinstance(owner, dict) else ""
-    owner_mid_raw = owner.get("mid") if isinstance(owner, dict) else None
-    owner_mid = owner_mid_raw if type(owner_mid_raw) is int and owner_mid_raw > 0 else None
-    cover_url = _normalize_cover_url(data.get("pic"))
+    owner_dict = owner if isinstance(owner, dict) else {}
     desc_raw = data.get("desc")
-    description = desc_raw.strip() if isinstance(desc_raw, str) else ""
-    pubdate_raw = data.get("pubdate")
-    pubdate = pubdate_raw if type(pubdate_raw) is int and pubdate_raw > 0 else None
     tname_raw = data.get("tname") or data.get("tname_v2")
-    tname = tname_raw.strip() if isinstance(tname_raw, str) else ""
-    dur_total_raw = data.get("duration")
-    duration_seconds = dur_total_raw if type(dur_total_raw) is int and dur_total_raw >= 0 else None
-
-    def _stat_int(mapping: dict[str, Any], key: str) -> Optional[int]:
-        val = mapping.get(key)
-        return val if type(val) is int and val >= 0 else None
-
-    stat_raw = data.get("stat")
-    stats: Optional[VideoStats] = None
-    if isinstance(stat_raw, dict):
-        candidate_stats = VideoStats(
-            view=_stat_int(stat_raw, "view"),
-            like=_stat_int(stat_raw, "like"),
-            coin=_stat_int(stat_raw, "coin"),
-            favorite=_stat_int(stat_raw, "favorite"),
-            share=_stat_int(stat_raw, "share"),
-            reply=_stat_int(stat_raw, "reply"),
-            danmaku=_stat_int(stat_raw, "danmaku"),
-        )
-        if candidate_stats.to_dict():
-            stats = candidate_stats
-
-    pages: list[PageMeta] = []
-    for fallback_index, item in enumerate(raw_pages, 1):
-        if not isinstance(item, dict):
-            raise TargetError(ErrorCode.VIDEO_META_ERROR, "视频分 P 列表格式异常")
-        cid = item.get("cid")
-        if type(cid) is not int or cid <= 0:
-            raise TargetError(ErrorCode.VIDEO_META_ERROR, "视频分 P 缺少有效的 cid")
-        page_num_raw = item.get("page", fallback_index)
-        page_num = (
-            page_num_raw if type(page_num_raw) is int and page_num_raw > 0 else fallback_index
-        )
-        part_title = str(item.get("part") or f"P{page_num}")
-        dur_raw = item.get("duration")
-        duration = dur_raw if type(dur_raw) is int and dur_raw >= 0 else None
-        pages.append(PageMeta(part=page_num, cid=cid, title=part_title, duration_seconds=duration))
-
-    if parts is None:
-        if ref.default_part == 1 and all(page.part != 1 for page in pages):
-            selected: tuple[PageMeta, ...] = (pages[0],)
-        else:
-            selected = PartSelector.single(ref.default_part).select_pages(pages)
-    elif isinstance(parts, str):
-        selected = PartSelector.parse(parts).select_pages(pages)
-    else:
-        selected = parts.select_pages(pages)
+    pages = _parse_video_pages(raw_pages)
     return VideoMeta(
         aid=aid,
         bvid=bvid,
-        title=title,
-        owner_name=owner_name,
-        pages=tuple(pages),
-        selected_parts=selected,
-        cover_url=cover_url,
-        owner_mid=owner_mid,
-        description=description,
-        pubdate=pubdate,
-        tname=tname,
-        duration_seconds=duration_seconds,
-        stats=stats,
+        title=str(data.get("title") or bvid),
+        owner_name=str(owner_dict.get("name") or ""),
+        pages=pages,
+        selected_parts=_select_video_parts(pages, ref.default_part, parts),
+        cover_url=_normalize_cover_url(data.get("pic")),
+        owner_mid=_positive_int(owner_dict.get("mid")),
+        description=desc_raw.strip() if isinstance(desc_raw, str) else "",
+        pubdate=_positive_int(data.get("pubdate")),
+        tname=tname_raw.strip() if isinstance(tname_raw, str) else "",
+        duration_seconds=_non_negative_int(data.get("duration")),
+        stats=_parse_video_stats(data.get("stat")),
     )
 
 

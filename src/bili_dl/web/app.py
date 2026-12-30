@@ -234,9 +234,14 @@ def _build_request(
     conflict, out_dir, parts = _parse_common_options(cfg, security, body)
     audio_dir = security.resolve_optional_dir(_opt_str(body, "audio_dir"))
     defaults = RequestDefaults(cfg)
-    if action == "media":
+    if action in {"media", "video", "audio", "all"}:
+        mode = (
+            MediaMode(action)
+            if action != "media"
+            else _opt_enum(body, "mode", MediaMode, cfg.download.mode)
+        )
         return defaults.media(
-            mode=_opt_enum(body, "mode", MediaMode, cfg.download.mode),
+            mode=mode,
             output_dir=out_dir,
             audio_dir=audio_dir,
             conflict=conflict,
@@ -244,6 +249,16 @@ def _build_request(
             parts=parts,
             subdir=subdir,
         )
+    if action == "subtitle":
+        return defaults.subtitle(
+            output_dir=out_dir,
+            all_tracks=bool(body.get("all_tracks", False)),
+            conflict=conflict,
+            parts=parts,
+            subdir=subdir,
+        )
+    if action == "cover":
+        return defaults.cover(output_dir=out_dir, conflict=conflict, subdir=subdir)
     if action == "comments":
         raw_limit = _opt_int(body, "limit", default=DEFAULT_COMMENT_LIMIT, lo=0)
         return defaults.comments(
@@ -254,14 +269,7 @@ def _build_request(
             with_replies=bool(body.get("with_replies", False)),
             subdir=subdir,
         )
-    return defaults.for_action(
-        action,
-        output_dir=out_dir,
-        audio_dir=audio_dir,
-        conflict=conflict,
-        parts=parts,
-        subdir=subdir,
-    )
+    raise ConfigError(ErrorCode.CONFIG_INVALID, "不支持的任务类型。")
 
 
 # ── Pure ASGI Security Middleware & Native Exception Handlers ────────
@@ -811,6 +819,7 @@ async def _lifespan(app: Starlette) -> AsyncIterator[None]:
 def create_app(
     *,
     config: AppConfig,
+    config_box: Optional[_ConfigBox] = None,
     config_path: Optional[Path] = None,
     proxy: str = "",
     security: SecurityManager,
@@ -821,7 +830,7 @@ def create_app(
 ) -> Starlette:
     """Assemble the thin Starlette ASGI application backed by ``BiliClient``."""
     runtime = WebRuntime(client_factory)
-    config_box = _ConfigBox(config)
+    active_config_box = config_box if config_box is not None else _ConfigBox(config)
     static_root = Path(str(resources.files("bili_dl.web").joinpath("static")))
     routes = [
         Route("/", _index, methods=["GET"]),
@@ -856,7 +865,7 @@ def create_app(
         exception_handlers={BiliError: _handle_bili_error},
     )
     app.state.ctx = _WebState(
-        config_box=config_box,
+        config_box=active_config_box,
         config_path=config_path or default_config_file(),
         proxy=proxy,
         security=security,
@@ -867,7 +876,7 @@ def create_app(
     )
     app.state.runtime = runtime
     app.state.security = security
-    app.state.config_box = config_box
+    app.state.config_box = active_config_box
     return app
 
 
@@ -884,18 +893,10 @@ class _GracefulUvicornServer(uvicorn.Server):
 
 
 class _ServerHandle:
-    """Mutable coordinator linking ``PreparedWebServer`` lifecycle with app callbacks."""
+    """Minimal exit-signal bridge between ``PreparedWebServer`` and Uvicorn."""
 
-    def __init__(self, initial_config: AppConfig) -> None:
-        self._config_box = _ConfigBox(initial_config)
+    def __init__(self) -> None:
         self._server: Optional[uvicorn.Server] = None
-
-    @property
-    def config_box(self) -> _ConfigBox:
-        return self._config_box
-
-    def bind_config_box(self, box: _ConfigBox) -> None:
-        self._config_box = box
 
     def attach_server(self, server: uvicorn.Server) -> None:
         self._server = server
@@ -975,14 +976,16 @@ def prepare_web_server(
     sock.bind((bind_host, effective_port))
     bound_port = int(sock.getsockname()[1])
 
-    handle = _ServerHandle(config)
+    config_box = _ConfigBox(config)
+    handle = _ServerHandle()
     app = create_app(
         config=config,
+        config_box=config_box,
         config_path=config_path,
         proxy=resolved_proxy,
         security=security,
         client_factory=lambda: BiliClient(
-            config=handle.config_box.get(),
+            config=config_box.get(),
             proxy=proxy,
             session_dir=session_dir,
         ),
@@ -990,7 +993,6 @@ def prepare_web_server(
         desktop=desktop,
         on_shutdown=handle.request_exit,
     )
-    handle.bind_config_box(app.state.config_box)
 
     display_host = (
         "127.0.0.1"

@@ -6,7 +6,7 @@ import {
   cancelTask,
   clearTaskHistory,
   closeSearchStage,
-  fetchList,
+  fetchScopeManifest,
   handleSmartInput,
   onApiErr,
   openCollectionInBatch,
@@ -22,7 +22,7 @@ import {
   runSearch,
   runSingle,
   saveDigest,
-  saveList,
+  saveScopeManifest,
   submitOmni,
 } from "./actions.js";
 import { postJson } from "./api.js";
@@ -32,9 +32,9 @@ import {
   renderAuth,
   renderDigestDrawer,
   renderDock,
-  renderListResult,
   renderQr,
   renderQuickMode,
+  renderScopePreview,
   renderSearchStage,
   renderSmartBanner,
   renderStage,
@@ -127,7 +127,7 @@ function mountRenderer() {
     }
     if (changed.has("resolved") || changed.has("parts")) renderVideoCard();
     if (changed.has("digestCache")) renderDigestDrawer();
-    if (changed.has("listCache")) renderListResult();
+    if (changed.has("scopeCache")) renderScopePreview();
     if (
       changed.has("queue") ||
       changed.has("queueExpanded") ||
@@ -255,17 +255,17 @@ function bind() {
     if (e.key === "Enter") runSpaceFilter();
   });
 
-  // Batch & list dialog
-  $("list-fetch-btn").addEventListener("click", fetchList);
-  $("list-keyword")?.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") fetchList();
+  // Batch & scope manifest dialog
+  $("scope-fetch-btn").addEventListener("click", fetchScopeManifest);
+  $("scope-keyword")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") fetchScopeManifest();
   });
-  $("list-fill-btn").addEventListener("click", () => {
-    if (!store.listCache?.manifest) return;
-    $("batch-text").value = store.listCache.manifest;
+  $("scope-fill-btn").addEventListener("click", () => {
+    if (!store.scopeCache?.manifest) return;
+    $("batch-text").value = store.scopeCache.manifest;
     toast("已填入批量队列，可按需删减条目");
   });
-  $("list-save-btn").addEventListener("click", saveList);
+  $("scope-save-btn").addEventListener("click", saveScopeManifest);
   $("batch-run-btn").addEventListener("click", runBatch);
   $("batch-clear-btn").addEventListener("click", () => { $("batch-text").value = ""; });
 

@@ -187,3 +187,16 @@ def test_cli_json_mode_emits_structured_error_on_usage_failure() -> None:
     payload2 = json.loads(res2.stdout.strip())
     assert payload2["event"] == "error"
     assert payload2["code"] == "config_invalid"
+
+
+def test_term_dumb_blocks_interactive_tui_and_auth_login(monkeypatch: pytest.MonkeyPatch) -> None:
+    from bili_dl.cli import context as cli_ctx
+
+    monkeypatch.setattr(cli_ctx.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setenv("TERM", "dumb")
+    assert cli_ctx.is_interactive_tty() is False
+
+    runner = CliRunner()
+    assert runner.invoke(cli, []).exit_code == 2
+    assert runner.invoke(cli, ["tui"]).exit_code == 2
+    assert runner.invoke(cli, ["auth", "login"]).exit_code == 2

@@ -2,18 +2,30 @@
 
 from __future__ import annotations
 
+import os
+import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional, TypeVar
+from typing import Any, NoReturn, Optional, TypeVar
 
 import click
 
 from ..client import BiliClient
 from ..core.config import AppConfig, load_config
+from ..core.errors import BiliError
+from ..core.events import CancelToken
+from ..core.models import ConflictPolicy, TaskRequest
 from ..core.paths import default_config_file
 from ..targets.resolver import read_batch_manifest
-from .presenter import CliPresenter
+from .presenter import (
+    EXIT_OK,
+    EXIT_USAGE,
+    CliPresenter,
+    exit_code_for_error,
+    exit_code_for_result,
+    sigint_to_cancel,
+)
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -115,6 +127,11 @@ def common_options(func: F) -> F:
     return func
 
 
+def is_interactive_tty() -> bool:
+    """Return ``True`` only when stdin is a real interactive terminal (not ``TERM=dumb``)."""
+    return sys.stdin.isatty() and os.environ.get("TERM") != "dumb"
+
+
 def load_batch_inputs(
     urls: Sequence[str], batch_file: Optional[Path], *, flat: bool
 ) -> tuple[list[str], Optional[str]]:
@@ -127,3 +144,65 @@ def load_batch_inputs(
         if not flat:
             subdir = manifest.subdir
     return targets, subdir
+
+
+def resolve_cli_targets(
+    presenter: CliPresenter,
+    urls: Sequence[str],
+    batch_file: Optional[Path],
+    *,
+    flat: bool,
+) -> tuple[list[str], Optional[str]]:
+    """Load positional + ``--batch`` targets, handling empty inputs and manifest errors uniformly."""
+    try:
+        targets, subdir = load_batch_inputs(urls, batch_file, flat=flat)
+    except BiliError as exc:
+        presenter.present_error(exc)
+        raise SystemExit(exit_code_for_error(exc)) from None
+
+    if not targets:
+        if batch_file is not None:
+            presenter.warn("批量文件中没有有效链接。")
+            raise SystemExit(EXIT_OK)
+        presenter.error("请提供至少一个视频链接、BV/AV 号或 --batch 文件。")
+        raise SystemExit(EXIT_USAGE)
+    return targets, subdir
+
+
+def load_cli_config(ctx: CliContext, presenter: CliPresenter) -> AppConfig:
+    """Load ``AppConfig`` or present a typed error and exit with its mapped status code."""
+    try:
+        return ctx.load_config()
+    except BiliError as exc:
+        presenter.present_error(exc)
+        raise SystemExit(exit_code_for_error(exc)) from None
+
+
+def resolve_conflict(cfg: AppConfig, conflict: Optional[str], *, overwrite: bool) -> ConflictPolicy:
+    """Resolve effective conflict policy from ``--overwrite`` / ``--conflict`` / config default."""
+    if overwrite:
+        return ConflictPolicy.OVERWRITE
+    if conflict:
+        return ConflictPolicy(conflict)
+    return cfg.download.conflict
+
+
+def execute_cli_tasks(
+    ctx: CliContext,
+    presenter: CliPresenter,
+    cfg: AppConfig,
+    targets: Sequence[str],
+    req: TaskRequest,
+) -> NoReturn:
+    """Run one or more typed SDK tasks through ``BiliClient`` and exit with the mapped code."""
+    cancel = CancelToken()
+    with ctx.build_client(cfg) as client, sigint_to_cancel(cancel), presenter.progress_scope():
+        if len(targets) == 1:
+            res = client.run(targets[0], req, on_event=presenter.on_event, cancel=cancel)
+            presenter.present_task_result(res)
+            raise SystemExit(exit_code_for_result(res))
+        batch = client.run_batch(targets, req, on_event=presenter.on_event, cancel=cancel)
+        for item in batch.items:
+            presenter.present_task_result(item)
+        presenter.present_batch_result(batch)
+        raise SystemExit(exit_code_for_result(batch))

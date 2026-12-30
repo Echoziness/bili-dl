@@ -207,11 +207,7 @@ def _matches_keyword(item: SearchItem, needle_lower: str) -> bool:
     return needle_lower in f"{item.uname} {item.sign}".lower()
 
 
-def render_search_manifest(result: SearchResult, *, note: Optional[str] = None) -> str:
-    """Render a video :class:`SearchResult` as a comment-annotated UTF-8 ``--batch`` manifest."""
-    if result.result_kind != SearchType.VIDEO:
-        raise ConfigError(ErrorCode.CONFIG_INVALID, "仅视频检索结果支持导出批量清单")
-
+def _render_manifest_header(result: SearchResult, note: Optional[str]) -> list[str]:
     meta = [f"类型：{_SCOPE_LABELS[result.scope.kind]}"]
     if result.title:
         meta.append(f"标题：{_one_line(result.title)}")
@@ -240,6 +236,32 @@ def render_search_manifest(result: SearchResult, *, note: Optional[str] = None) 
         lines.append(f"# @dir: {result.archive_subdir}")
     if note:
         lines.append(f"# 提示：{_one_line(note)}")
+    return lines
+
+
+def _render_manifest_entry(idx: int, width: int, item: VideoItem, *, show_owner: bool) -> list[str]:
+    title = _one_line(item.title) or "未命名视频"
+    if item.invalid or not item.bvid:
+        entry = [f"# [{_one_line(item.invalid_reason) or '已失效'}] {idx:0{width}d} | {title}"]
+        if item.bvid:
+            entry.append(f"# {item.bvid}")
+        return entry
+
+    bits = [f"{idx:0{width}d}", _fmt_dur(item.duration_seconds)]
+    if item.pubdate and item.pubdate > 0:
+        bits.append(datetime.fromtimestamp(item.pubdate, tz=UTC).strftime("%Y-%m-%d"))
+    if item.owner_name and show_owner:
+        bits.append(_one_line(item.owner_name))
+    bits.append(title)
+    return ["# " + " | ".join(bits), item.bvid]
+
+
+def render_search_manifest(result: SearchResult, *, note: Optional[str] = None) -> str:
+    """Render a video :class:`SearchResult` as a comment-annotated UTF-8 ``--batch`` manifest."""
+    if result.result_kind != SearchType.VIDEO:
+        raise ConfigError(ErrorCode.CONFIG_INVALID, "仅视频检索结果支持导出批量清单")
+
+    lines = _render_manifest_header(result, note)
     if not result.items:
         return "\n".join([*lines, "", "# （当前结果为空）"]) + "\n"
 
@@ -249,21 +271,7 @@ def render_search_manifest(result: SearchResult, *, note: Optional[str] = None) 
         if not isinstance(item, VideoItem):
             continue
         lines.append("")
-        title = _one_line(item.title) or "未命名视频"
-        if item.invalid or not item.bvid:
-            lines.append(
-                f"# [{_one_line(item.invalid_reason) or '已失效'}] {idx:0{width}d} | {title}"
-            )
-            if item.bvid:
-                lines.append(f"# {item.bvid}")
-            continue
-        bits = [f"{idx:0{width}d}", _fmt_dur(item.duration_seconds)]
-        if item.pubdate and item.pubdate > 0:
-            bits.append(datetime.fromtimestamp(item.pubdate, tz=UTC).strftime("%Y-%m-%d"))
-        if item.owner_name and show_owner:
-            bits.append(_one_line(item.owner_name))
-        bits.append(title)
-        lines.extend(["# " + " | ".join(bits), item.bvid])
+        lines.extend(_render_manifest_entry(idx, width, item, show_owner=show_owner))
     return "\n".join(lines) + "\n"
 
 

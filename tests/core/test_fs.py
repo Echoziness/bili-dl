@@ -186,3 +186,74 @@ def test_staging_dir_emits_warning_when_cleanup_fails(
         created.append(stage)
     assert len(warnings) == 1 and warnings[0][0] == "staging_cleanup_failed"
     real_rmtree(created[0])
+
+
+def test_atomic_publish_concurrent_skip_and_rename_races(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import bili_dl.core.fs as fs_mod
+
+    # 1) SKIP race: destination appears non-empty right at hardlink time -> skipped=True & cleanup
+    dest_skip = tmp_path / "race.mp4"
+    staged_skip = tmp_path / "staged_skip.mp4"
+    staged_skip.write_bytes(b"new-payload")
+
+    def race_link_skip(_src: Path, dst: Path) -> bool:
+        dst.write_bytes(b"concurrent-winner")
+        raise FileExistsError("concurrent winner")
+
+    monkeypatch.setattr(fs_mod, "_link_without_overwrite", race_link_skip)
+    published, skipped = atomic_publish(staged_skip, dest_skip, ConflictPolicy.SKIP)
+    assert skipped is True and published == dest_skip
+    assert dest_skip.read_bytes() == b"concurrent-winner"
+    assert not staged_skip.exists()
+
+    # 2) RENAME race: first candidate collides concurrently -> retries with incremented suffix
+    dest_ren = tmp_path / "ren.mp4"
+    staged_ren = tmp_path / "staged_ren.mp4"
+    staged_ren.write_bytes(b"renamed-payload")
+    attempts = 0
+    real_replace = fs_mod.os.replace
+
+    def race_link_rename(src: Path, dst: Path) -> bool:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            dst.write_bytes(b"first-slot-taken")
+            raise FileExistsError("slot taken")
+        real_replace(src, dst)
+        return True
+
+    monkeypatch.setattr(fs_mod, "_link_without_overwrite", race_link_rename)
+    published_ren, skipped_ren = atomic_publish(staged_ren, dest_ren, ConflictPolicy.RENAME)
+    assert skipped_ren is False
+    assert published_ren == tmp_path / "ren (1).mp4"
+    assert published_ren.read_bytes() == b"renamed-payload"
+    assert dest_ren.read_bytes() == b"first-slot-taken"
+
+
+def test_replace_with_retry_recovers_from_transient_permission_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import bili_dl.core.fs as fs_mod
+
+    src = tmp_path / "src.tmp"
+    dst = tmp_path / "dst.mp4"
+    src.write_bytes(b"fresh")
+    dst.write_bytes(b"stale")
+    real_replace = fs_mod.os.replace
+    tries = 0
+
+    def flaky_replace(s: Path, d: Path) -> None:
+        nonlocal tries
+        tries += 1
+        if tries < 3:
+            raise PermissionError("Windows AV lock")
+        real_replace(s, d)
+
+    monkeypatch.setattr(fs_mod.os, "name", "nt")
+    monkeypatch.setattr(fs_mod.os, "replace", flaky_replace)
+    monkeypatch.setattr(fs_mod.time, "sleep", lambda _s: None)
+    fs_mod._replace_with_retry(src, dst)
+    assert tries == 3
+    assert dst.read_bytes() == b"fresh"

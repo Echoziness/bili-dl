@@ -195,31 +195,31 @@
       <div class="sheet-section">
         <div class="field-label">从合集 / 系列 / 收藏夹 / UP 主空间提取清单（支持可选关键词筛选）</div>
         <div class="inline-row">
-          <input type="text" id="list-input" class="input" placeholder="粘贴范围链接、ml 收藏夹号、watchlater 或 UP UID">
-          <select id="list-max" class="select select-auto" aria-label="提取上限">
+          <input type="text" id="scope-input" class="input" placeholder="粘贴范围链接、ml 收藏夹号、watchlater 或 UP UID">
+          <select id="scope-max" class="select select-auto" aria-label="提取上限">
             <option value="30">30 条</option>
             <option value="100" selected>100 条</option>
             <option value="300">300 条</option>
           </select>
-          <button type="button" class="btn btn-secondary" id="list-fetch-btn">提取清单</button>
+          <button type="button" class="btn btn-secondary" id="scope-fetch-btn">提取清单</button>
         </div>
         <div class="inline-row">
-          <input type="text" id="list-keyword" class="input" placeholder="可选：仅保留包含该关键词的标题（留空提取全部）">
-          <select id="list-sort" class="select select-auto" aria-label="范围排序">
+          <input type="text" id="scope-keyword" class="input" placeholder="可选：仅保留包含该关键词的标题（留空提取全部）">
+          <select id="scope-sort" class="select select-auto" aria-label="范围排序">
             <option value="default" selected>默认顺序</option>
             <option value="newest">最新发布</option>
             <option value="views">播放最多</option>
           </select>
         </div>
-        <div class="list-preview hidden" id="list-result">
+        <div class="scope-preview hidden" id="scope-result">
           <div class="drawer-head">
-            <span class="muted-sm" id="list-stats"></span>
+            <span class="muted-sm" id="scope-stats"></span>
             <div class="drawer-controls">
-              <button type="button" class="btn btn-primary btn-sm" id="list-fill-btn">填入下方队列</button>
-              <button type="button" class="btn btn-secondary btn-sm" id="list-save-btn">保存 .txt</button>
+              <button type="button" class="btn btn-primary btn-sm" id="scope-fill-btn">填入下方队列</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="scope-save-btn">保存 .txt</button>
             </div>
           </div>
-          <pre class="code-viewer code-viewer-sm" id="list-content"></pre>
+          <pre class="code-viewer code-viewer-sm" id="scope-content"></pre>
         </div>
       </div>
 

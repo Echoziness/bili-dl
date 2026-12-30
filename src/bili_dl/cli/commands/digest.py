@@ -11,12 +11,18 @@ from ...core.errors import BiliError
 from ...core.events import CancelToken
 from ...core.models import CommentDepth, CommentSort, ConflictPolicy, DigestFormat
 from ...core.requests import RequestDefaults
-from ..context import CliContext, common_options, load_batch_inputs
+from ..context import (
+    CliContext,
+    common_options,
+    execute_cli_tasks,
+    load_cli_config,
+    resolve_cli_targets,
+    resolve_conflict,
+)
 from ..presenter import (
     EXIT_OK,
     EXIT_USAGE,
     exit_code_for_error,
-    exit_code_for_result,
     sigint_to_cancel,
 )
 
@@ -168,36 +174,16 @@ def digest_cmd(
         presenter.error("--stdout 仅支持单个视频目标，不能与 --batch 同时使用。")
         raise SystemExit(EXIT_USAGE)
 
-    try:
-        targets, subdir = load_batch_inputs(urls, batch_file, flat=flat)
-    except BiliError as exc:
-        presenter.present_error(exc)
-        raise SystemExit(exit_code_for_error(exc)) from None
-
-    if not targets:
-        if batch_file is not None:
-            presenter.warn("批量文件中没有有效链接。")
-            raise SystemExit(EXIT_OK)
-        presenter.error("请提供至少一个视频链接、BV/AV 号或 --batch 文件。")
-        raise SystemExit(EXIT_USAGE)
+    targets, subdir = resolve_cli_targets(presenter, urls, batch_file, flat=flat)
 
     if to_stdout and len(targets) > 1:
         presenter.error("--stdout 仅支持单个视频目标。")
         raise SystemExit(EXIT_USAGE)
 
-    try:
-        cfg = ctx.load_config()
-    except BiliError as exc:
-        presenter.present_error(exc)
-        raise SystemExit(exit_code_for_error(exc)) from None
+    cfg = load_cli_config(ctx, presenter)
 
     eff_format = DigestFormat(output_format)
     eff_depth = CommentDepth.NONE if comment_limit == 0 else CommentDepth(comment_depth)
-    eff_conflict = (
-        ConflictPolicy.OVERWRITE
-        if overwrite
-        else (ConflictPolicy(conflict) if conflict else cfg.download.conflict)
-    )
     req = RequestDefaults(cfg).digest(
         output_dir=output_dir,
         output_format=eff_format,
@@ -207,13 +193,13 @@ def digest_cmd(
         languages=languages,
         all_subtitle_tracks=all_subtitles,
         parts=parts,
-        conflict=eff_conflict,
+        conflict=resolve_conflict(cfg, conflict, overwrite=overwrite),
         filename_template=template,
         subdir=subdir,
     )
-    cancel = CancelToken()
 
     if to_stdout:
+        cancel = CancelToken()
         try:
             with ctx.build_client(cfg) as client, sigint_to_cancel(cancel):
                 digest = client.build_digest(
@@ -225,15 +211,4 @@ def digest_cmd(
         click.echo(digest.format(eff_format))
         raise SystemExit(EXIT_OK)
 
-    with ctx.build_client(cfg) as client, sigint_to_cancel(cancel), presenter.progress_scope():
-        if len(targets) == 1:
-            res = client.download_digest(
-                targets[0], req, on_event=presenter.on_event, cancel=cancel
-            )
-            presenter.present_task_result(res)
-            raise SystemExit(exit_code_for_result(res))
-        batch = client.run_batch(targets, req, on_event=presenter.on_event, cancel=cancel)
-        for item in batch.items:
-            presenter.present_task_result(item)
-        presenter.present_batch_result(batch)
-        raise SystemExit(exit_code_for_result(batch))
+    execute_cli_tasks(ctx, presenter, cfg, targets, req)

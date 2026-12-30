@@ -859,3 +859,106 @@ def test_classify_input_video_scope_batch_query_and_invalid() -> None:
     ):
         assert extract_reference_text(wrapped) == f"https://www.bilibili.com/video/{BV1}"
         assert classify_input(wrapped) == "video"
+
+
+def test_search_series_and_watchlater_protocol_adapters(tmp_path: Path) -> None:
+    meta_should_fail = {"flag": False}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.startswith(SERIES_META_API):
+            if meta_should_fail["flag"]:
+                return httpx.Response(500)
+            return _resp({"code": 0, "data": {"meta": {"name": "合集・Agent 工程系列"}}})
+        if url.startswith(SERIES_ARCHIVES_API):
+            assert request.url.params.get("mid") == "14710405"
+            assert request.url.params.get("series_id") == "77"
+            return _resp(
+                {
+                    "code": 0,
+                    "data": {
+                        "page": {"total": 2},
+                        "archives": [
+                            {
+                                "bvid": BV1,
+                                "title": "第一讲：架构",
+                                "duration": 600,
+                                "pubdate": 1700000001,
+                                "stat": {"view": 5000},
+                            },
+                            {
+                                "bvid": BV2,
+                                "title": "第二讲：测试",
+                                "duration": 420,
+                                "pubdate": 1700000002,
+                                "stat": {"view": 3000},
+                            },
+                        ],
+                    },
+                }
+            )
+        if url.startswith(WATCHLATER_API):
+            return _resp(
+                {
+                    "code": 0,
+                    "data": {
+                        "count": 3,
+                        "list": [
+                            {
+                                "bvid": BV1,
+                                "title": "Rust 异步运行时",
+                                "owner": {"name": "UP1", "mid": 11},
+                                "duration": 300,
+                                "pubdate": 1700000003,
+                                "stat": {"view": 9000},
+                                "pic": "//i0.hdslb.com/bfs/archive/wl1.jpg",
+                            },
+                            {"bvid": "", "title": "缺失 bvid 的脏数据"},
+                            {
+                                "bvid": BV3,
+                                "title": "Python 并发指南",
+                                "owner": {"name": "UP2", "mid": 22},
+                                "duration": 500,
+                                "pubdate": 1700000004,
+                                "stat": {"view": 12000},
+                            },
+                        ],
+                    },
+                }
+            )
+        if request.url.path == "/x/web-interface/nav":
+            return _resp(_nav())
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    cfg = AppConfig(paths=PathsConfig(doc_dir=tmp_path / "docs"))
+    store = MemorySessionStore(
+        SessionSnapshot(credential=Credential(sessdata="s", bili_jct="j", dedeuserid="1"))
+    )
+    with BiliClient(
+        config=cfg,
+        session_store=store,
+        proxy="",
+        transport=httpx.MockTransport(handler),
+        page_delay=0.0,
+    ) as client:
+        # 1) Series adapter fetches title via SERIES_META_API and videos via SERIES_ARCHIVES_API
+        series_res = client.search(
+            client.defaults.search(scope="https://space.bilibili.com/14710405/lists/77?type=series")
+        )
+        assert series_res.title == "Agent 工程系列"
+        assert series_res.valid_count == 2
+        assert [it.bvid for it in series_res.items if isinstance(it, VideoItem)] == [BV1, BV2]
+        assert "# @dir: Agent 工程系列" in render_search_manifest(series_res)
+
+        # 2) Series meta failure degrades gracefully to default series title without failing fetch
+        meta_should_fail["flag"] = True
+        series_fallback = client.search(
+            client.defaults.search(scope="https://space.bilibili.com/14710405/lists/77?type=series")
+        )
+        assert series_fallback.title == "系列 77" and series_fallback.valid_count == 2
+
+        # 3) Watchlater adapter filters malformed entries and supports local keyword filtering
+        wl_all = client.search(client.defaults.search(scope="watchlater"))
+        assert wl_all.valid_count == 2 and wl_all.total_count == 3
+        wl_filtered = client.search(client.defaults.search(scope="watchlater", keyword="Python"))
+        assert [it.bvid for it in wl_filtered.items if isinstance(it, VideoItem)] == [BV3]

@@ -29,7 +29,7 @@ export const store = {
   searchState: null,
   searchPrev: null,
   digestCache: null,
-  listCache: null,
+  scopeCache: null,
   queue: { max_workers: 1, running: [], queued: [], history: [] },
   queueExpanded: false,
   dockDismissedId: "",

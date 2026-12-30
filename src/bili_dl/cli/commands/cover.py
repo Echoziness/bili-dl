@@ -7,17 +7,15 @@ from typing import Optional
 
 import click
 
-from ...core.errors import BiliError
-from ...core.events import CancelToken
 from ...core.models import ConflictPolicy
 from ...core.requests import RequestDefaults
-from ..context import CliContext, common_options, load_batch_inputs
-from ..presenter import (
-    EXIT_OK,
-    EXIT_USAGE,
-    exit_code_for_error,
-    exit_code_for_result,
-    sigint_to_cancel,
+from ..context import (
+    CliContext,
+    common_options,
+    execute_cli_tasks,
+    load_cli_config,
+    resolve_cli_targets,
+    resolve_conflict,
 )
 
 
@@ -81,45 +79,12 @@ def cover_cmd(
     )
     presenter = ctx.presenter()
 
-    try:
-        targets, subdir = load_batch_inputs(urls, batch_file, flat=flat)
-    except BiliError as exc:
-        presenter.present_error(exc)
-        raise SystemExit(exit_code_for_error(exc)) from None
-
-    if not targets:
-        if batch_file is not None:
-            presenter.warn("批量文件中没有有效链接。")
-            raise SystemExit(EXIT_OK)
-        presenter.error("请提供至少一个视频链接、BV/AV 号或 --batch 文件。")
-        raise SystemExit(EXIT_USAGE)
-
-    try:
-        cfg = ctx.load_config()
-    except BiliError as exc:
-        presenter.present_error(exc)
-        raise SystemExit(exit_code_for_error(exc)) from None
-
-    eff_conflict = (
-        ConflictPolicy.OVERWRITE
-        if overwrite
-        else (ConflictPolicy(conflict) if conflict else cfg.download.conflict)
-    )
+    targets, subdir = resolve_cli_targets(presenter, urls, batch_file, flat=flat)
+    cfg = load_cli_config(ctx, presenter)
     req = RequestDefaults(cfg).cover(
         output_dir=output_dir,
-        conflict=eff_conflict,
+        conflict=resolve_conflict(cfg, conflict, overwrite=overwrite),
         filename_template=template,
         subdir=subdir,
     )
-    cancel = CancelToken()
-
-    with ctx.build_client(cfg) as client, sigint_to_cancel(cancel), presenter.progress_scope():
-        if len(targets) == 1:
-            res = client.download_cover(targets[0], req, on_event=presenter.on_event, cancel=cancel)
-            presenter.present_task_result(res)
-            raise SystemExit(exit_code_for_result(res))
-        batch = client.run_batch(targets, req, on_event=presenter.on_event, cancel=cancel)
-        for item in batch.items:
-            presenter.present_task_result(item)
-        presenter.present_batch_result(batch)
-        raise SystemExit(exit_code_for_result(batch))
+    execute_cli_tasks(ctx, presenter, cfg, targets, req)

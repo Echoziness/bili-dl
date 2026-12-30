@@ -10,6 +10,7 @@ import click
 from ...content.search import CollectionItem, SearchResult, UserItem, VideoItem
 from ...core.errors import BiliError, InvalidReferenceError
 from ...core.events import CancelToken
+from ...core.formatters import format_count, format_duration
 from ...core.models import (
     ConflictPolicy,
     SearchSort,
@@ -18,14 +19,12 @@ from ...core.models import (
 from ...core.requests import RequestDefaults
 from ...targets.query import parse_scope, parse_user_input
 from ...targets.resolver import is_short_link
-from ..context import CliContext, common_options
+from ..context import CliContext, common_options, load_cli_config, resolve_conflict
 from ..presenter import (
     EXIT_OK,
     EXIT_USAGE,
     exit_code_for_error,
     exit_code_for_result,
-    format_count,
-    format_duration,
     sigint_to_cancel,
 )
 
@@ -216,17 +215,8 @@ def search_cmd(
         presenter.error("--manifest 不能与 --json、--save 或 -o/--output 同时使用。")
         raise SystemExit(EXIT_USAGE)
 
-    try:
-        cfg = ctx.load_config()
-    except BiliError as exc:
-        presenter.present_error(exc)
-        raise SystemExit(exit_code_for_error(exc)) from None
-
-    eff_conflict = (
-        ConflictPolicy.OVERWRITE
-        if overwrite
-        else (ConflictPolicy(conflict) if conflict else cfg.download.conflict)
-    )
+    cfg = load_cli_config(ctx, presenter)
+    eff_conflict = resolve_conflict(cfg, conflict, overwrite=overwrite)
     is_file = (
         output_path is not None
         and output_path.suffix.lower() == ".txt"

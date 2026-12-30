@@ -191,8 +191,8 @@ class QrLoginModal(ModalScreen[Optional[LoginResult]]):
         except BiliError as exc:
             self.post_message(_QrFailed(exc.message))
             return
-        except Exception as exc:
-            self.post_message(_QrFailed(str(exc)))
+        except Exception:
+            self.post_message(_QrFailed("扫码登录发生异常"))
             return
 
         self.post_message(_QrSucceeded(result))

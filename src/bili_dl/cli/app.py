@@ -10,7 +10,7 @@ from typing import Optional
 import click
 
 from .. import __version__
-from ..core.errors import BiliError, InvalidReferenceError, UnsupportedTargetError
+from ..core.errors import InvalidReferenceError, UnsupportedTargetError
 from ..targets import validate_video_target
 from .commands.auth import auth_group
 from .commands.comments import comments_cmd
@@ -21,8 +21,8 @@ from .commands.download import download_cmd
 from .commands.info import info_cmd
 from .commands.search import search_cmd
 from .commands.web import web_cmd
-from .context import CliContext, common_options
-from .presenter import EXIT_CANCELLED, EXIT_FAILED, EXIT_USAGE, exit_code_for_error
+from .context import CliContext, common_options, is_interactive_tty, load_cli_config
+from .presenter import EXIT_CANCELLED, EXIT_FAILED, EXIT_USAGE
 
 _GLOBAL_VALUE_OPTS = frozenset({"--config", "--session-dir", "--proxy"})
 _GLOBAL_FLAG_OPTS = frozenset({"--no-color", "-q", "--quiet", "--json"})
@@ -71,6 +71,26 @@ class DefaultDownloadGroup(click.Group):
             return True
         except InvalidReferenceError:
             return False
+
+
+def _launch_tui(ctx: CliContext, *, err_message: str) -> None:
+    presenter = ctx.presenter()
+    if ctx.json_mode or not is_interactive_tty():
+        presenter.error(err_message)
+        raise SystemExit(EXIT_USAGE)
+
+    # Lazy import keeps the independent TUI frontend out of CLI startup.
+    from ..tui import run as run_tui
+
+    cfg = load_cli_config(ctx, presenter)
+    code = run_tui(
+        config=cfg,
+        config_path=ctx.config_path,
+        session_dir=ctx.session_dir,
+        proxy=ctx.proxy,
+        no_color=presenter.no_color,
+    )
+    raise SystemExit(code)
 
 
 @click.group(
@@ -123,28 +143,10 @@ def cli(
     if click_ctx.invoked_subcommand is not None:
         return
 
-    presenter = ctx.presenter()
-    if json_mode or not sys.stdin.isatty():
-        presenter.error("非交互模式请提供目标链接或子命令（例如 bili-dl download <URL>）。")
-        raise SystemExit(EXIT_USAGE)
-
-    # Lazy import keeps the independent TUI frontend out of CLI startup.
-    from ..tui import run as run_tui
-
-    try:
-        cfg = ctx.load_config()
-    except BiliError as exc:
-        presenter.present_error(exc)
-        raise SystemExit(exit_code_for_error(exc)) from None
-
-    code = run_tui(
-        config=cfg,
-        config_path=ctx.config_path,
-        session_dir=ctx.session_dir,
-        proxy=ctx.proxy,
-        no_color=presenter.no_color,
+    _launch_tui(
+        ctx,
+        err_message="非交互模式请提供目标链接或子命令（例如 bili-dl download <URL>）。",
     )
-    raise SystemExit(code)
 
 
 @cli.command("tui", help="显式打开全屏交互工作台 (TUI)。")
@@ -167,27 +169,7 @@ def tui_cmd(
         quiet=quiet,
         json_mode=json_mode,
     )
-    presenter = ctx.presenter()
-    if not sys.stdin.isatty():
-        presenter.error("交互菜单需要 TTY 终端。")
-        raise SystemExit(EXIT_USAGE)
-
-    from ..tui import run as run_tui
-
-    try:
-        cfg = ctx.load_config()
-    except BiliError as exc:
-        presenter.present_error(exc)
-        raise SystemExit(exit_code_for_error(exc)) from None
-
-    code = run_tui(
-        config=cfg,
-        config_path=ctx.config_path,
-        session_dir=ctx.session_dir,
-        proxy=ctx.proxy,
-        no_color=presenter.no_color,
-    )
-    raise SystemExit(code)
+    _launch_tui(ctx, err_message="交互菜单需要 TTY 终端。")
 
 
 cli.add_command(download_cmd)

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 from typing import Optional
 
@@ -11,7 +10,7 @@ import click
 from ...auth.qr import DEFAULT_QR_COMPLETE_WAIT, QR_MAX_POLLS
 from ...core.errors import BiliError
 from ...core.events import CancelToken
-from ..context import CliContext, common_options
+from ..context import CliContext, common_options, is_interactive_tty
 from ..presenter import (
     EXIT_AUTH,
     EXIT_OK,
@@ -19,10 +18,6 @@ from ..presenter import (
     exit_code_for_error,
     sigint_to_cancel,
 )
-
-
-def _is_interactive_tty() -> bool:
-    return sys.stdin.isatty()
 
 
 @click.group(
@@ -63,7 +58,7 @@ def auth_login(
         json_mode=json_mode,
     )
     presenter = ctx.presenter()
-    if not _is_interactive_tty():
+    if not is_interactive_tty():
         presenter.error(
             "交互式扫码登录需要终端；无交互或云端环境请改用无阻塞两段式登录：\n"
             "  1) bili-dl --json auth qr-init --qr-image ./qr.png\n"

@@ -136,7 +136,7 @@ def test_comments_cli_options_batch_and_mutual_exclusions(
         def __exit__(self, *_a: Any) -> None:
             return None
 
-        def download_comments(self, target: str, req: Any, **_kw: Any) -> TaskResult:
+        def run(self, target: str, req: Any, **_kw: Any) -> TaskResult:
             captured.append(
                 {
                     "target": target,
@@ -222,7 +222,7 @@ def test_info_and_cover_commands(
                 stats=VideoStats(view=12000, like=500),
             )
 
-        def download_cover(self, target: str, req: Any, **_kw: Any) -> TaskResult:
+        def run(self, target: str, req: Any, **_kw: Any) -> TaskResult:
             recorded.append(("cover", (target, req.conflict)))
             return TaskResult(
                 target,
@@ -294,7 +294,7 @@ def test_digest_cli_stdout_depths_batch_and_exclusions(
                 }
             )
 
-        def download_digest(self, target: str, req: Any, **_kw: Any) -> TaskResult:
+        def run(self, target: str, req: Any, **_kw: Any) -> TaskResult:
             recorded.append(
                 (
                     "download",
@@ -600,13 +600,13 @@ def test_auth_cli_status_login_and_logout(monkeypatch: pytest.MonkeyPatch, tmp_p
     assert runner.invoke(cli, ["auth", "login", "--url-only", "--json"]).exit_code == 2
 
     # Interactive auth login succeeds when stdin is a TTY
-    monkeypatch.setattr("bili_dl.cli.commands.auth._is_interactive_tty", lambda: True)
+    monkeypatch.setattr("bili_dl.cli.commands.auth.is_interactive_tty", lambda: True)
     r_login = runner.invoke(cli, ["auth", "login", "--url-only", "--json"])
     assert r_login.exit_code == 0
     events = [json.loads(line) for line in r_login.stdout.strip().splitlines()]
     assert [e["event"] for e in events] == ["qr_session", "qr_scanned", "login_result"]
     assert events[-1]["uname"] == "bob"
-    monkeypatch.setattr("bili_dl.cli.commands.auth._is_interactive_tty", lambda: False)
+    monkeypatch.setattr("bili_dl.cli.commands.auth.is_interactive_tty", lambda: False)
 
     # Stateless two-phase login works in non-TTY shells (cloud AI / automation)
     qr_png = tmp_path / "qr" / "login.png"

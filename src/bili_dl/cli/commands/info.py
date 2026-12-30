@@ -10,9 +10,10 @@ from typing import Optional
 import click
 
 from ...core.errors import BiliError
+from ...core.formatters import format_count, format_duration
 from ...targets.resolver import VideoMeta
 from ..context import CliContext, common_options
-from ..presenter import EXIT_OK, exit_code_for_error, format_count, format_duration
+from ..presenter import EXIT_OK, exit_code_for_error
 
 
 def _render_human(meta: VideoMeta) -> str:

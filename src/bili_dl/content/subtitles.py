@@ -8,6 +8,7 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
+from pathlib import Path
 from typing import Any, Optional
 
 from ..core.config import AppConfig
@@ -240,6 +241,57 @@ class SubtitleService:
             results.append((page, fetch_part_tracks(signer, resolved.aid, page.cid)))
         return results
 
+    def _download_track(
+        self,
+        public_http: BiliHttpClient,
+        meta: VideoMeta,
+        page: PageMeta,
+        track: SubtitleTrack,
+        *,
+        output_dir: Path,
+        base_template: str,
+        policy: ConflictPolicy,
+        task_id: str,
+        warnings: WarningCollector,
+        on_event: Optional[EventSink],
+        cancel: Optional[CancelToken],
+    ) -> Artifact:
+        if cancel is not None:
+            cancel.raise_if_cancelled()
+        variables: dict[str, str | int] = {
+            "title": meta.title,
+            "bvid": meta.bvid,
+            "aid": meta.aid,
+            "part": page.part,
+            "part_title": page.title,
+            "owner": meta.owner_name,
+            "lan": track.lan,
+        }
+        # Append language tag cleanly when the template doesn't already reference {lan}.
+        template = base_template if "{lan" in base_template else f"{base_template}.{{lan}}"
+        dest = render_output_path(
+            output_dir, template, variables, extension="srt", fallback_stem="subtitle"
+        )
+        metadata = {"part": page.part, "lan": track.lan, "lan_doc": track.lan_doc}
+        resolved, should_skip = resolve_destination(dest, policy)
+        if should_skip and policy == ConflictPolicy.SKIP:
+            art = Artifact(ArtifactKind.SUBTITLE, resolved, skipped=True, metadata=metadata)
+            emit_event(on_event, ArtifactEvent(task_id=task_id, artifact=art))
+            return art
+
+        # Subtitle CDN requests NEVER carry session cookies.
+        payload = public_http.get_json(track.url, timeout=DEFAULT_TIMEOUT)
+        srt_text = cues_to_srt(payload.get("body"))
+        with staging_dir(output_dir, on_warning=warnings) as stage:
+            staged_srt = stage / "subtitle.srt"
+            # Fixed UTF-8 BOM + CRLF on all platforms for player compatibility.
+            atomic_write_text(staged_srt, srt_text, encoding="utf-8-sig", newline="\r\n")
+            published, skipped = atomic_publish(staged_srt, dest, policy, cancel=cancel)
+
+        art = Artifact(ArtifactKind.SUBTITLE, published, skipped=skipped, metadata=metadata)
+        emit_event(on_event, ArtifactEvent(task_id=task_id, artifact=art))
+        return art
+
     def download(
         self,
         http: BiliHttpClient,
@@ -266,7 +318,14 @@ class SubtitleService:
 
             emit_event(on_event, StageEvent(task_id=task_id, stage="resolving", detail=target))
             meta = resolve_video_meta(http, target, parts=request.parts)
-
+            default_template = (
+                DEFAULT_MULTI_TEMPLATE if len(meta.pages) > 1 else DEFAULT_SINGLE_TEMPLATE
+            )
+            base_template = (
+                request.filename_template
+                or self.config.download.filename_template
+                or default_template
+            )
             public_http = http.public()
 
             for page in meta.selected_parts:
@@ -277,90 +336,32 @@ class SubtitleService:
                     StageEvent(task_id=task_id, stage="subtitles", detail=f"p{page.part}"),
                 )
                 tracks = fetch_part_tracks(signer, meta.aid, page.cid)
-                selected = select_tracks(
-                    tracks,
-                    languages=languages,
-                    all_tracks=request.all_tracks,
-                )
-                default_template = (
-                    DEFAULT_MULTI_TEMPLATE if len(meta.pages) > 1 else DEFAULT_SINGLE_TEMPLATE
-                )
-                base_template = (
-                    request.filename_template
-                    or self.config.download.filename_template
-                    or default_template
-                )
-
+                selected = select_tracks(tracks, languages=languages, all_tracks=request.all_tracks)
                 for track in selected:
-                    if cancel is not None:
-                        cancel.raise_if_cancelled()
-                    variables: dict[str, str | int] = {
-                        "title": meta.title,
-                        "bvid": meta.bvid,
-                        "aid": meta.aid,
-                        "part": page.part,
-                        "part_title": page.title,
-                        "owner": meta.owner_name,
-                        "lan": track.lan,
-                    }
-                    # Append language tag cleanly when the template doesn't already reference {lan}.
-                    template = (
-                        base_template if "{lan" in base_template else f"{base_template}.{{lan}}"
-                    )
-                    dest = render_output_path(
-                        output_dir,
-                        template,
-                        variables,
-                        extension="srt",
-                        fallback_stem="subtitle",
-                    )
-                    resolved, should_skip = resolve_destination(dest, policy)
-                    if should_skip and policy == ConflictPolicy.SKIP:
-                        art = Artifact(
-                            ArtifactKind.SUBTITLE,
-                            resolved,
-                            skipped=True,
-                            metadata={
-                                "part": page.part,
-                                "lan": track.lan,
-                                "lan_doc": track.lan_doc,
-                            },
+                    artifacts.append(
+                        self._download_track(
+                            public_http,
+                            meta,
+                            page,
+                            track,
+                            output_dir=output_dir,
+                            base_template=base_template,
+                            policy=policy,
+                            task_id=task_id,
+                            warnings=warnings,
+                            on_event=on_event,
+                            cancel=cancel,
                         )
-                        artifacts.append(art)
-                        emit_event(on_event, ArtifactEvent(task_id=task_id, artifact=art))
-                        continue
-
-                    # Subtitle CDN requests NEVER carry session cookies.
-                    payload = public_http.get_json(track.url, timeout=DEFAULT_TIMEOUT)
-                    srt_text = cues_to_srt(payload.get("body"))
-
-                    with staging_dir(output_dir, on_warning=warnings) as stage:
-                        staged_srt = stage / "subtitle.srt"
-                        # Fixed UTF-8 BOM + CRLF on all platforms for player compatibility.
-                        atomic_write_text(
-                            staged_srt, srt_text, encoding="utf-8-sig", newline="\r\n"
-                        )
-                        published, skipped = atomic_publish(staged_srt, dest, policy, cancel=cancel)
-
-                    art = Artifact(
-                        ArtifactKind.SUBTITLE,
-                        published,
-                        skipped=skipped,
-                        metadata={"part": page.part, "lan": track.lan, "lan_doc": track.lan_doc},
                     )
-                    artifacts.append(art)
-                    emit_event(on_event, ArtifactEvent(task_id=task_id, artifact=art))
 
-            if artifacts and all(item.skipped for item in artifacts):
-                return TaskResult(
-                    target=target,
-                    status=TaskStatus.SKIPPED,
-                    artifacts=tuple(artifacts),
-                    warnings=warnings.as_tuple(),
-                )
+            status = (
+                TaskStatus.SKIPPED
+                if artifacts and all(item.skipped for item in artifacts)
+                else TaskStatus.SUCCEEDED
+            )
             return TaskResult(
                 target=target,
-                status=TaskStatus.SUCCEEDED,
+                status=status,
                 artifacts=tuple(artifacts),
                 warnings=warnings.as_tuple(),
             )

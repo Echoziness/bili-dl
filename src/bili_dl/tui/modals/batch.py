@@ -18,6 +18,7 @@ from ...core.errors import BiliError
 from ...core.models import (
     BatchResult,
     ConflictPolicy,
+    MediaMode,
     SearchRequest,
     SearchType,
     TaskRequest,
@@ -293,12 +294,23 @@ class BatchModal(ModalScreen[None]):
             "cover": "封面",
             "subtitle": "字幕",
         }
-        req = RequestDefaults(self._config).for_action(
-            action,
-            conflict=conflict,
-            embed_metadata=self._embed_metadata,
-            subdir=subdir,
-        )
+        defaults = RequestDefaults(self._config)
+        req: TaskRequest
+        if action in {"video", "audio", "all"}:
+            req = defaults.media(
+                mode=MediaMode(action),
+                conflict=conflict,
+                embed_metadata=self._embed_metadata,
+                subdir=subdir,
+            )
+        elif action == "subtitle":
+            req = defaults.subtitle(conflict=conflict, subdir=subdir)
+        elif action == "cover":
+            req = defaults.cover(conflict=conflict, subdir=subdir)
+        elif action == "digest":
+            req = defaults.digest(conflict=conflict, subdir=subdir)
+        else:
+            req = defaults.comments(conflict=conflict, subdir=subdir)
         self.post_message(
             self.StartBatchRequested(
                 targets=targets, action_label=labels.get(action, action), request=req

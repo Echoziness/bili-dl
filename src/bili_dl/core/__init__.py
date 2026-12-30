@@ -59,6 +59,13 @@ from .events import (
     emit_event,
     sleep_or_cancel,
 )
+from .formatters import (
+    compact_path,
+    format_bytes,
+    format_count,
+    format_duration,
+    format_speed,
+)
 from .fs import (
     ALLOWED_TEMPLATE_FIELDS,
     DEFAULT_MULTI_TEMPLATE,
@@ -245,6 +252,7 @@ __all__ = [
     "WbiSigner",
     "atomic_publish",
     "atomic_write_text",
+    "compact_path",
     "config_dir",
     "default_audio_dir",
     "default_config_file",
@@ -257,6 +265,10 @@ __all__ = [
     "ensure_dir",
     "expand_path",
     "extract_keys",
+    "format_bytes",
+    "format_count",
+    "format_duration",
+    "format_speed",
     "infer_task_action",
     "load_config",
     "mixin_key",

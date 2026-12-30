@@ -59,5 +59,5 @@ jobs:
         with:
           python-version: "3.13"
       - run: uv sync --locked
-      - run: uv run coverage run -m pytest -q
+      - run: uv run coverage run --branch -m pytest -q
       - run: uv run coverage report --include="src/bili_dl/*" --fail-under=80

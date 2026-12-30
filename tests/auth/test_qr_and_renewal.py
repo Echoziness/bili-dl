@@ -463,3 +463,171 @@ def test_renewal_clears_pending_confirm_on_business_rejection_but_keeps_on_netwo
     assert snap_biz.renewal.pending_confirm_token is None
     assert snap_biz.renewal.last_check_utc == "2026-01-02"
     assert any(w.code == "renewal_confirm_pending_cleared" for w in warnings_biz)
+
+
+def test_qr_login_url_validation_fallback_credential_and_multi_poll_window() -> None:
+    # 1) Reject untrusted/malformed confirmation URLs returned by upstream
+    bad_urls = [
+        "http://passport.bilibili.com/scan?qrcode_key=k1",  # plaintext HTTP
+        "https://evil.example/scan?qrcode_key=k1",  # non-Bilibili host
+        "https://passport.bilibili.com:8443/scan?qrcode_key=k1",  # non-443 port
+        "https://passport.bilibili.com/scan?qrcode_key=wrong_key",  # mismatched key
+        "https://passport.bilibili.com/scan?qrcode_key=k1\r\n",  # control chars
+    ]
+    for bad_url in bad_urls:
+        tr = httpx.MockTransport(
+            lambda _r, u=bad_url: httpx.Response(
+                200, json={"code": 0, "data": {"url": u, "qrcode_key": "k1"}}
+            )
+        )
+        with pytest.raises(AuthError):
+            start_qr_login(transport=tr)
+
+    # 2) Reject non-zero generate response or unknown poll status
+    bad_gen = httpx.MockTransport(
+        lambda _r: httpx.Response(200, json={"code": -400, "message": "bad req"})
+    )
+    with pytest.raises(AuthError):
+        start_qr_login(transport=bad_gen)
+
+    bad_poll = httpx.MockTransport(
+        lambda _r: httpx.Response(
+            200, json={"code": 0, "data": {"code": 99999, "message": "weird"}}
+        )
+    )
+    with pytest.raises(AuthError):
+        poll_qr_login("k1", transport=bad_poll, wait_seconds=0.0)
+
+    # 3) Fallback credential extraction from callback URL query when Set-Cookie is absent
+    url_fallback_tr = httpx.MockTransport(
+        lambda _r: httpx.Response(
+            200,
+            json={
+                "code": 0,
+                "data": {
+                    "code": 0,
+                    "url": "https://passport.biligame.com/x/passport-login/web/crossDomain?SESSDATA=fb_s&bili_jct=fb_j&DedeUserID=99",
+                    "refresh_token": "fb_rt",
+                },
+            },
+        )
+    )
+    payload = poll_qr_login("k1", transport=url_fallback_tr, wait_seconds=0.0)
+    assert payload.credential.sessdata == "fb_s"
+    assert payload.credential.bili_jct == "fb_j"
+    assert payload.credential.dedeuserid == "99"
+
+    # Missing both Set-Cookie and URL SESSDATA fails cleanly
+    no_cookie_tr = httpx.MockTransport(
+        lambda _r: httpx.Response(200, json={"code": 0, "data": {"code": 0, "url": ""}})
+    )
+    with pytest.raises(AuthError):
+        poll_qr_login("k1", transport=no_cookie_tr, wait_seconds=0.0)
+
+    # 4) Multi-poll bounded wait_seconds > 0 transitions 86101 -> 86090 and fires on_scanned once
+    calls = 0
+
+    def multi_poll(_req: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        code = 86101 if calls == 1 else 86090
+        return httpx.Response(200, json={"code": 0, "data": {"code": code}})
+
+    scanned_hits: list[int] = []
+    with pytest.raises(QrPendingError) as exc_info:
+        poll_qr_login(
+            "k1",
+            transport=httpx.MockTransport(multi_poll),
+            on_scanned=lambda: scanned_hits.append(1),
+            poll_interval=0.01,
+            wait_seconds=0.05,
+        )
+    assert calls >= 2
+    assert scanned_hits == [1]
+    assert exc_info.value.scanned is True
+
+
+def test_renewal_preserves_old_session_on_failed_verify_and_handles_edge_guards() -> None:
+    # 1) Refreshed session fails nav verification -> old session stays intact on disk
+    old_cred = Credential(sessdata="old_s", bili_jct="old_j")
+    store = MemorySessionStore(
+        SessionSnapshot(
+            credential=old_cred,
+            renewal=RenewalState(refresh_token="rt_1", session_fingerprint=old_cred.fingerprint),
+        )
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/x/web-interface/nav":
+            cookie_hdr = request.headers.get("cookie", "")
+            if "new_s" in cookie_hdr:
+                return httpx.Response(200, json={"code": -101, "data": {"isLogin": False}})
+            return httpx.Response(200, json={"code": 0, "data": {"isLogin": True, "uname": "old"}})
+        if path == "/x/passport-login/web/cookie/info":
+            return httpx.Response(
+                200, json={"code": 0, "data": {"refresh": True, "timestamp": 1700000000000}}
+            )
+        if path.startswith("/correspond/1/"):
+            return httpx.Response(200, text='<div id="1-name">c123</div>')
+        if path == "/x/passport-login/web/cookie/refresh":
+            return httpx.Response(
+                200,
+                headers=[
+                    ("set-cookie", "SESSDATA=new_s; Domain=.bilibili.com; Path=/"),
+                    ("set-cookie", "bili_jct=new_j; Domain=.bilibili.com; Path=/"),
+                ],
+                json={"code": 0, "data": {"refresh_token": "rt_2"}},
+            )
+        raise AssertionError(f"Unexpected path: {path}")
+
+    warnings: list[WarningInfo] = []
+    svc = AuthService(store, transport=httpx.MockTransport(handler), utc_today=lambda: "2026-12-30")
+    active = svc.ensure_session(on_warning=warnings.append)
+    assert active.sessdata == "old_s"
+    assert any(w.code == "renewal_verify_failed" for w in warnings)
+    loaded = store.load()
+    assert loaded is not None and loaded.credential.sessdata == "old_s"
+
+    # 2) Fingerprint mismatch emits warning and skips renewal without network calls
+    mismatch_store = MemorySessionStore(
+        SessionSnapshot(
+            credential=old_cred,
+            renewal=RenewalState(refresh_token="rt_1", session_fingerprint="wrong_fp"),
+        )
+    )
+    mismatch_warnings: list[WarningInfo] = []
+    svc_mm = AuthService(
+        mismatch_store,
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(
+                200, json={"code": 0, "data": {"isLogin": True, "uname": "ok"}}
+            )
+        ),
+        utc_today=lambda: "2026-12-30",
+    )
+    svc_mm.ensure_session(on_warning=mismatch_warnings.append)
+    assert any(w.code == "renewal_fingerprint_mismatch" for w in mismatch_warnings)
+
+    # 3) Missing bili_jct (can_renew=False) emits renewal_missing_csrf warning
+    no_csrf_cred = Credential(sessdata="only_s")
+    no_csrf_store = MemorySessionStore(
+        SessionSnapshot(
+            credential=no_csrf_cred,
+            renewal=RenewalState(
+                refresh_token="rt_1", session_fingerprint=no_csrf_cred.fingerprint
+            ),
+        )
+    )
+    csrf_warnings: list[WarningInfo] = []
+    svc_nc = AuthService(
+        no_csrf_store,
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(
+                200, json={"code": 0, "data": {"isLogin": True, "uname": "ok"}}
+            )
+        ),
+        utc_today=lambda: "2026-12-30",
+    )
+    svc_nc.ensure_session(on_warning=csrf_warnings.append)
+    assert any(w.code == "renewal_missing_csrf" for w in csrf_warnings)

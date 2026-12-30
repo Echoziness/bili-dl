@@ -610,6 +610,52 @@ def embed_media_metadata(
         raise PostProcessError(f"写入视频元数据失败：{exc}") from exc
 
 
+def _build_mux_command(
+    ffmpeg_bin: str,
+    video_path: Path,
+    audio_path: Optional[Path],
+    meta_path: Optional[Path],
+    cover_img: Optional[Path],
+    temp_path: Path,
+    *,
+    has_flac: bool,
+) -> list[str]:
+    cmd = [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error", "-i", str(video_path)]
+    next_idx = 1
+    audio_idx: Optional[int] = None
+    meta_idx: Optional[int] = None
+    cover_idx: Optional[int] = None
+
+    if audio_path is not None:
+        audio_idx, next_idx = next_idx, next_idx + 1
+        cmd.extend(["-i", str(audio_path)])
+    if meta_path is not None:
+        meta_idx, next_idx = next_idx, next_idx + 1
+        cmd.extend(["-f", "ffmetadata", "-i", str(meta_path)])
+    if cover_img is not None:
+        cover_idx, next_idx = next_idx, next_idx + 1
+        cmd.extend(["-i", str(cover_img)])
+
+    cmd.extend(["-map", "0:v:0"])
+    if audio_idx is not None:
+        cmd.extend(["-map", f"{audio_idx}:a:0"])
+    if cover_idx is not None:
+        cmd.extend(["-map", f"{cover_idx}:v:0"])
+
+    cmd.extend(["-c", "copy"])
+    if cover_idx is not None:
+        cmd.extend(["-disposition:v:1", "attached_pic"])
+    if meta_idx is not None:
+        cmd.extend(["-map_metadata", str(meta_idx)])
+
+    movflags = "+faststart+negative_cts_offsets" if has_flac else "+faststart"
+    cmd.extend(["-movflags", movflags, "-f", "mp4"])
+    if has_flac:
+        cmd.extend(["-use_editlist", "0"])
+    cmd.append(str(temp_path))
+    return cmd
+
+
 def mux_dash_streams(
     video_path: Path,
     audio_path: Optional[Path],
@@ -637,43 +683,15 @@ def mux_dash_streams(
             _ffmetadata_file(output_path.parent, metadata) as meta_path,
             _prepared_cover(output_path.parent, cover_path, ffmpeg_bin) as cover_img,
         ):
-            cmd = [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error", "-i", str(video_path)]
-            next_idx = 1
-            audio_idx: Optional[int] = None
-            meta_idx: Optional[int] = None
-            cover_idx: Optional[int] = None
-
-            if audio_path is not None:
-                audio_idx = next_idx
-                next_idx += 1
-                cmd.extend(["-i", str(audio_path)])
-            if meta_path is not None:
-                meta_idx = next_idx
-                next_idx += 1
-                cmd.extend(["-f", "ffmetadata", "-i", str(meta_path)])
-            if cover_img is not None:
-                cover_idx = next_idx
-                next_idx += 1
-                cmd.extend(["-i", str(cover_img)])
-
-            cmd.extend(["-map", "0:v:0"])
-            if audio_idx is not None:
-                cmd.extend(["-map", f"{audio_idx}:a:0"])
-            if cover_idx is not None:
-                cmd.extend(["-map", f"{cover_idx}:v:0"])
-
-            cmd.extend(["-c", "copy"])
-            if cover_idx is not None:
-                cmd.extend(["-disposition:v:1", "attached_pic"])
-            if meta_idx is not None:
-                cmd.extend(["-map_metadata", str(meta_idx)])
-
-            movflags = "+faststart+negative_cts_offsets" if has_flac else "+faststart"
-            cmd.extend(["-movflags", movflags, "-f", "mp4"])
-            if has_flac:
-                cmd.extend(["-use_editlist", "0"])
-            cmd.append(str(temp_path))
-
+            cmd = _build_mux_command(
+                ffmpeg_bin,
+                video_path,
+                audio_path,
+                meta_path,
+                cover_img,
+                temp_path,
+                has_flac=has_flac,
+            )
             rc, stderr = _run_ffmpeg(cmd)
         if rc != 0 or not temp_path.exists():
             raise PostProcessError(_format_failure("音视频流封装失败", stderr, output_path))

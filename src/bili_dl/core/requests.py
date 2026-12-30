@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Optional
 
 from .config import AppConfig
-from .errors import ConfigError, ErrorCode
 from .models import (
     DEFAULT_COMMENT_LIMIT,
     DEFAULT_REPLY_LIMIT,
@@ -28,7 +27,6 @@ from .models import (
     SearchSort,
     SearchType,
     SubtitleRequest,
-    TaskRequest,
     VideoCodecPreference,
 )
 
@@ -207,81 +205,3 @@ class RequestDefaults:
             output_file=output_file,
             conflict=self._conflict(conflict),
         )
-
-    def for_action(
-        self,
-        action: str,
-        *,
-        mode: Optional[MediaMode] = None,
-        output_dir: Optional[Path] = None,
-        audio_dir: Optional[Path] = None,
-        conflict: Optional[ConflictPolicy] = None,
-        quality: Optional[QualityPreference] = None,
-        parts: Optional[str] = None,
-        embed_metadata: bool = True,
-        all_tracks: bool = False,
-        digest_format: DigestFormat = DigestFormat.MD,
-        comment_depth: CommentDepth = CommentDepth.STANDARD,
-        comment_sort: CommentSort = CommentSort.HOT,
-        sort: Optional[CommentSort] = None,
-        limit: Optional[int] = DEFAULT_COMMENT_LIMIT,
-        fields: Optional[CommentFields] = None,
-        with_replies: bool = False,
-        reply_limit: Optional[int] = DEFAULT_REPLY_LIMIT,
-        subdir: Optional[str] = None,
-    ) -> TaskRequest:
-        """Build a typed request for a named frontend action (media/video/audio/all/subtitle/cover/digest/comments)."""
-        if action in {"video", "audio", "all"}:
-            return self.media(
-                mode=MediaMode(action),
-                output_dir=output_dir,
-                audio_dir=audio_dir,
-                conflict=conflict,
-                quality=quality,
-                parts=parts,
-                embed_metadata=embed_metadata,
-                subdir=subdir,
-            )
-        if action == "media":
-            return self.media(
-                mode=mode,
-                output_dir=output_dir,
-                audio_dir=audio_dir,
-                conflict=conflict,
-                quality=quality,
-                parts=parts,
-                embed_metadata=embed_metadata,
-                subdir=subdir,
-            )
-        if action == "subtitle":
-            return self.subtitle(
-                output_dir=output_dir,
-                all_tracks=all_tracks,
-                conflict=conflict,
-                parts=parts,
-                subdir=subdir,
-            )
-        if action == "cover":
-            return self.cover(output_dir=output_dir, conflict=conflict, subdir=subdir)
-        if action == "digest":
-            return self.digest(
-                output_dir=output_dir,
-                output_format=digest_format,
-                comment_depth=comment_depth,
-                comment_sort=comment_sort,
-                parts=parts,
-                conflict=conflict,
-                subdir=subdir,
-            )
-        if action == "comments":
-            return self.comments(
-                output_dir=output_dir,
-                sort=sort,
-                limit=limit,
-                fields=fields,
-                conflict=conflict,
-                with_replies=with_replies,
-                reply_limit=reply_limit,
-                subdir=subdir,
-            )
-        raise ConfigError(ErrorCode.CONFIG_INVALID, "不支持的任务类型。")

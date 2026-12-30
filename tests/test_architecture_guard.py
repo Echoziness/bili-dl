@@ -142,18 +142,7 @@ def test_cli_never_eagerly_imports_web() -> None:
 
 
 def test_frontends_consume_sdk_facade_not_low_level_services() -> None:
-    """CLI, TUI, and Web must orchestrate via BiliClient instead of instantiating domain Services."""
-    low_level_services = frozenset(
-        {
-            "AuthService",
-            "MediaService",
-            "SubtitleService",
-            "CoverService",
-            "CommentService",
-            "DigestService",
-            "SearchService",
-        }
-    )
+    """CLI, TUI, and Web must orchestrate via BiliClient instead of importing/accessing *Service."""
     for pkg in ("cli", "tui", "web"):
         for py_file in sorted((SRC_ROOT / pkg).rglob("*.py")):
             tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
@@ -161,10 +150,14 @@ def test_frontends_consume_sdk_facade_not_low_level_services() -> None:
             for node in ast.walk(tree):
                 if isinstance(node, ast.ImportFrom):
                     leaked.extend(
-                        alias.name for alias in node.names if alias.name in low_level_services
+                        f"import {alias.name}"
+                        for alias in node.names
+                        if alias.name.endswith("Service")
                     )
+                elif isinstance(node, ast.Attribute) and node.attr.endswith("Service"):
+                    leaked.append(f"attr .{node.attr}")
             assert not leaked, (
-                f"{py_file.relative_to(SRC_ROOT)} imports low-level Services directly: {leaked}"
+                f"{py_file.relative_to(SRC_ROOT)} references low-level Services directly: {leaked}"
             )
 
 
@@ -253,31 +246,52 @@ def test_media_never_hooks_private_ytdlp_extractors() -> None:
                 )
 
 
+def _is_str_of_name(node: ast.AST, name: str) -> bool:
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "str"
+        and len(node.args) == 1
+        and isinstance(node.args[0], ast.Name)
+        and node.args[0].id == name
+    )
+
+
 def test_src_never_branches_on_exception_message_substring() -> None:
-    """Branch on typed exceptions or ErrorCode, never ``'...' in str(exc)``."""
+    """Branch on typed exceptions or ErrorCode, never ``'...' in str(exc)`` (even via alias)."""
     offenders: list[str] = []
     for py_file in sorted(SRC_ROOT.rglob("*.py")):
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
         for handler in (n for n in ast.walk(tree) if isinstance(n, ast.ExceptHandler) and n.name):
             exc_name = handler.name
+            aliases: set[str] = set()
+            for node in ast.walk(handler):
+                if isinstance(node, ast.Assign) and any(
+                    _is_str_of_name(sub, exc_name) for sub in ast.walk(node.value)
+                ):
+                    for target in node.targets:
+                        if isinstance(target, ast.Name):
+                            aliases.add(target.id)
+                elif (
+                    isinstance(node, ast.AnnAssign)
+                    and node.value is not None
+                    and isinstance(node.target, ast.Name)
+                    and any(_is_str_of_name(sub, exc_name) for sub in ast.walk(node.value))
+                ):
+                    aliases.add(node.target.id)
             for node in ast.walk(handler):
                 if not isinstance(node, ast.Compare):
                     continue
                 if not any(isinstance(op, (ast.In, ast.NotIn)) for op in node.ops):
                     continue
-                for sub in ast.walk(node):
-                    if (
-                        isinstance(sub, ast.Call)
-                        and isinstance(sub.func, ast.Name)
-                        and sub.func.id == "str"
-                        and len(sub.args) == 1
-                        and isinstance(sub.args[0], ast.Name)
-                        and sub.args[0].id == exc_name
-                    ):
-                        offenders.append(
-                            f"{py_file.relative_to(SRC_ROOT)}:{node.lineno} "
-                            f"branches on str({exc_name})"
-                        )
+                if any(
+                    _is_str_of_name(sub, exc_name)
+                    or (isinstance(sub, ast.Name) and sub.id in aliases)
+                    for sub in ast.walk(node)
+                ):
+                    offenders.append(
+                        f"{py_file.relative_to(SRC_ROOT)}:{node.lineno} branches on str({exc_name})"
+                    )
     assert not offenders, "Use typed exceptions/ErrorCode instead of string matching:\n" + (
         "\n".join(offenders)
     )
@@ -296,11 +310,10 @@ def test_wbi_callers_use_get_signed_json_instead_of_manual_sign() -> None:
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "sign"
-                and isinstance(node.func.value, ast.Name)
-                and node.func.value.id in {"wbi", "signer", "_wbi", "_signer"}
             ):
                 offenders.append(
-                    f"{py_file.relative_to(SRC_ROOT)}:{node.lineno} calls {node.func.value.id}.sign()"
+                    f"{py_file.relative_to(SRC_ROOT)}:{node.lineno} calls "
+                    f"{ast.unparse(node.func)}()"
                 )
     assert not offenders, "Route WBI requests through WbiSigner.get_signed_json():\n" + (
         "\n".join(offenders)
@@ -350,30 +363,28 @@ def test_frontends_build_requests_via_core_defaults() -> None:
 
 
 def test_bili_client_public_methods_never_return_bare_dict() -> None:
-    """Public BiliClient methods must return typed domain objects, never bare dicts."""
+    """Public BiliClient methods must carry explicit return types and never expose bare dicts."""
     client_file = SRC_ROOT / "client.py"
     tree = ast.parse(client_file.read_text(encoding="utf-8"), filename=str(client_file))
+    forbidden_roots = frozenset({"dict", "Dict", "Mapping", "MutableMapping"})
     offenders: list[str] = []
     for node in tree.body:
         if not isinstance(node, ast.ClassDef) or node.name != "BiliClient":
             continue
         for item in node.body:
-            if not isinstance(item, ast.FunctionDef) or item.name.startswith("_"):
+            if not isinstance(
+                item, (ast.FunctionDef, ast.AsyncFunctionDef)
+            ) or item.name.startswith("_"):
                 continue
-            ret = item.returns
-            if ret is None:
+            if item.returns is None:
+                offenders.append(f"BiliClient.{item.name}() missing return type annotation")
                 continue
-            root_name = (
-                ret.id
-                if isinstance(ret, ast.Name)
-                else (
-                    ret.value.id
-                    if isinstance(ret, ast.Subscript) and isinstance(ret.value, ast.Name)
-                    else ""
-                )
-            )
-            if root_name in {"dict", "Dict", "Mapping"}:
-                offenders.append(f"BiliClient.{item.name}() returns bare {root_name}")
+            for sub in ast.walk(item.returns):
+                if isinstance(sub, ast.Name) and sub.id in forbidden_roots:
+                    offenders.append(
+                        f"BiliClient.{item.name}() exposes bare {sub.id} in return type"
+                    )
+                    break
     assert not offenders, "Return typed frozen dataclasses from BiliClient instead:\n" + (
         "\n".join(offenders)
     )
@@ -584,41 +595,409 @@ def test_public_sdk_contract_snapshot() -> None:
         "write_config",
     }
     assert set(bili_dl.__all__) == expected_exports, (
-        "Public bili_dl.__all__ changed; update SemVer, CHANGELOG, and this snapshot deliberately."
+        "Public bili_dl.__all__ changed; update EffVer, CHANGELOG, and this snapshot deliberately."
     )
 
     expected_methods = {
-        "auth_status": ["self"],
-        "build_digest": ["self", "target", "request", "on_event", "cancel"],
-        "close": ["self"],
-        "complete_qr_login": ["self", "qrcode_key", "wait_seconds", "on_scanned", "cancel"],
-        "create_queue": ["self", "max_workers", "max_history", "max_queued"],
-        "download_comments": ["self", "target", "request", "on_event", "cancel"],
-        "download_cover": ["self", "target", "request", "on_event", "cancel"],
-        "download_digest": ["self", "target", "request", "on_event", "cancel"],
-        "download_media": ["self", "target", "request", "on_event", "cancel"],
-        "download_subtitles": ["self", "target", "request", "on_event", "cancel"],
-        "export_search": ["self", "request", "on_event", "cancel"],
-        "from_default_config": ["config_path", "proxy", "session_dir", "ffmpeg_bin"],
-        "inspect_video": ["self", "target", "parts", "probe_subtitles", "cancel"],
-        "list_subtitles": ["self", "target", "parts"],
-        "login_qr": ["self", "on_session", "on_scanned", "cancel"],
-        "logout": ["self"],
-        "resolve_video": ["self", "target", "parts"],
-        "run": ["self", "target", "request", "on_event", "cancel"],
-        "run_batch": ["self", "targets", "request", "on_event", "cancel", "max_workers"],
-        "save_digest": ["self", "digest", "request", "target", "on_event"],
-        "save_search": ["self", "result", "request", "target", "on_event"],
-        "search": ["self", "request", "on_event", "cancel"],
-        "start_qr_login": ["self"],
+        "auth_status": ([("self", "POSITIONAL_OR_KEYWORD", False)], "AuthStatus"),
+        "build_digest": (
+            [
+                ("self", "POSITIONAL_OR_KEYWORD", False),
+                ("target", "POSITIONAL_OR_KEYWORD", False),
+                ("request", "POSITIONAL_OR_KEYWORD", True),
+                ("on_event", "KEYWORD_ONLY", True),
+                ("cancel", "KEYWORD_ONLY", True),
+            ],
+            "VideoDigest",
+        ),
+        "close": ([("self", "POSITIONAL_OR_KEYWORD", False)], "None"),
+        "complete_qr_login": (
+            [
+                ("self", "POSITIONAL_OR_KEYWORD", False),
+                ("qrcode_key", "POSITIONAL_OR_KEYWORD", False),
+                ("wait_seconds", "KEYWORD_ONLY", True),
+                ("on_scanned", "KEYWORD_ONLY", True),
+                ("cancel", "KEYWORD_ONLY", True),
+            ],
+            "LoginResult",
+        ),
+        "create_queue": (
+            [
+                ("self", "POSITIONAL_OR_KEYWORD", False),
+                ("max_workers", "KEYWORD_ONLY", True),
+                ("max_history", "KEYWORD_ONLY", True),
+                ("max_queued", "KEYWORD_ONLY", True),
+            ],
+            "TaskQueue",
+        ),
+        "download_comments": (
+            [
+                ("self", "POSITIONAL_OR_KEYWORD", False),
+                ("target", "POSITIONAL_OR_KEYWORD", False),
+                ("request", "POSITIONAL_OR_KEYWORD", True),
+                ("on_event", "KEYWORD_ONLY", True),
+                ("cancel", "KEYWORD_ONLY", True),
+            ],
+            "TaskResult",
+        ),
+        "download_cover": (
+            [
+                ("self", "POSITIONAL_OR_KEYWORD", False),
+                ("target", "POSITIONAL_OR_KEYWORD", False),
+                ("request", "POSITIONAL_OR_KEYWORD", True),
+                ("on_event", "KEYWORD_ONLY", True),
+                ("cancel", "KEYWORD_ONLY", True),
+            ],
+            "TaskResult",
+        ),
+        "download_digest": (
+            [
+                ("self", "POSITIONAL_OR_KEYWORD", False),
+                ("target", "POSITIONAL_OR_KEYWORD", False),
+                ("request", "POSITIONAL_OR_KEYWORD", True),
+                ("on_event", "KEYWORD_ONLY", True),
+                ("cancel", "KEYWORD_ONLY", True),
+            ],
+            "TaskResult",
+        ),
+        "download_media": (
+            [
+                ("self", "POSITIONAL_OR_KEYWORD", False),
+                ("target", "POSITIONAL_OR_KEYWORD", False),
+                ("request", "POSITIONAL_OR_KEYWORD", True),
+                ("on_event", "KEYWORD_ONLY", True),
+                ("cancel", "KEYWORD_ONLY", True),
+            ],
+            "TaskResult",
+        ),
+        "download_subtitles": (
+            [
+                ("self", "POSITIONAL_OR_KEYWORD", False),
+                ("target", "POSITIONAL_OR_KEYWORD", False),
+                ("request", "POSITIONAL_OR_KEYWORD", True),
+                ("on_event", "KEYWORD_ONLY", True),
+                ("cancel", "KEYWORD_ONLY", True),
+            ],
+            "TaskResult",
+        ),
+        "export_search": (
+            [
+                ("self", "POSITIONAL_OR_KEYWORD", False),
+                ("request", "POSITIONAL_OR_KEYWORD", False),
+                ("on_event", "KEYWORD_ONLY", True),
+                ("cancel", "KEYWORD_ONLY", True),
+            ],
+            "TaskResult",
+        ),
+        "from_default_config": (
+            [
+                ("config_path", "KEYWORD_ONLY", True),
+                ("proxy", "KEYWORD_ONLY", True),
+                ("session_dir", "KEYWORD_ONLY", True),
+                ("ffmpeg_bin", "KEYWORD_ONLY", True),
+            ],
+            "BiliClient",
+        ),
+        "inspect_video": (
+            [
+                ("self", "POSITIONAL_OR_KEYWORD", False),
+                ("target", "POSITIONAL_OR_KEYWORD", False),
+                ("parts", "KEYWORD_ONLY", True),
+                ("probe_subtitles", "KEYWORD_ONLY", True),
+                ("cancel", "KEYWORD_ONLY", True),
+            ],
+            "VideoInspection",
+        ),
+        "list_subtitles": (
+            [
+                ("self", "POSITIONAL_OR_KEYWORD", False),
+                ("target", "POSITIONAL_OR_KEYWORD", False),
+                ("parts", "KEYWORD_ONLY", True),
+            ],
+            "list[tuple[PageMeta, tuple[SubtitleTrack, ...]]]",
+        ),
+        "login_qr": (
+            [
+                ("self", "POSITIONAL_OR_KEYWORD", False),
+                ("on_session", "KEYWORD_ONLY", False),
+                ("on_scanned", "KEYWORD_ONLY", True),
+                ("cancel", "KEYWORD_ONLY", True),
+            ],
+            "LoginResult",
+        ),
+        "logout": ([("self", "POSITIONAL_OR_KEYWORD", False)], "LogoutResult"),
+        "resolve_video": (
+            [
+                ("self", "POSITIONAL_OR_KEYWORD", False),
+                ("target", "POSITIONAL_OR_KEYWORD", False),
+                ("parts", "KEYWORD_ONLY", True),
+            ],
+            "VideoMeta",
+        ),
+        "run": (
+            [
+                ("self", "POSITIONAL_OR_KEYWORD", False),
+                ("target", "POSITIONAL_OR_KEYWORD", False),
+                ("request", "POSITIONAL_OR_KEYWORD", False),
+                ("on_event", "KEYWORD_ONLY", True),
+                ("cancel", "KEYWORD_ONLY", True),
+            ],
+            "TaskResult",
+        ),
+        "run_batch": (
+            [
+                ("self", "POSITIONAL_OR_KEYWORD", False),
+                ("targets", "POSITIONAL_OR_KEYWORD", False),
+                ("request", "POSITIONAL_OR_KEYWORD", False),
+                ("on_event", "KEYWORD_ONLY", True),
+                ("cancel", "KEYWORD_ONLY", True),
+                ("max_workers", "KEYWORD_ONLY", True),
+            ],
+            "BatchResult",
+        ),
+        "save_digest": (
+            [
+                ("self", "POSITIONAL_OR_KEYWORD", False),
+                ("digest", "POSITIONAL_OR_KEYWORD", False),
+                ("request", "POSITIONAL_OR_KEYWORD", True),
+                ("target", "KEYWORD_ONLY", True),
+                ("on_event", "KEYWORD_ONLY", True),
+            ],
+            "TaskResult",
+        ),
+        "save_search": (
+            [
+                ("self", "POSITIONAL_OR_KEYWORD", False),
+                ("result", "POSITIONAL_OR_KEYWORD", False),
+                ("request", "POSITIONAL_OR_KEYWORD", True),
+                ("target", "KEYWORD_ONLY", True),
+                ("on_event", "KEYWORD_ONLY", True),
+            ],
+            "TaskResult",
+        ),
+        "search": (
+            [
+                ("self", "POSITIONAL_OR_KEYWORD", False),
+                ("request", "POSITIONAL_OR_KEYWORD", False),
+                ("on_event", "KEYWORD_ONLY", True),
+                ("cancel", "KEYWORD_ONLY", True),
+            ],
+            "SearchResult",
+        ),
+        "start_qr_login": ([("self", "POSITIONAL_OR_KEYWORD", False)], "QrSession"),
     }
-    actual_methods = {
-        name: list(inspect.signature(getattr(bili_dl.BiliClient, name)).parameters)
-        for name in dir(bili_dl.BiliClient)
-        if not name.startswith("_") and callable(getattr(bili_dl.BiliClient, name))
-    }
+    actual_methods: dict[str, tuple[list[tuple[str, str, bool]], object]] = {}
+    for name in dir(bili_dl.BiliClient):
+        if name.startswith("_") or not callable(getattr(bili_dl.BiliClient, name)):
+            continue
+        sig = inspect.signature(getattr(bili_dl.BiliClient, name))
+        actual_methods[name] = (
+            [
+                (p.name, p.kind.name, p.default is not inspect.Parameter.empty)
+                for p in sig.parameters.values()
+            ],
+            sig.return_annotation,
+        )
     assert actual_methods == expected_methods, (
-        "Public BiliClient method contract changed; update SemVer, CHANGELOG, and this snapshot."
+        "Public BiliClient method contract changed; update EffVer, CHANGELOG, and this snapshot."
+    )
+
+    import dataclasses
+
+    expected_dataclasses = {
+        "AppConfig": ["version", "paths", "network", "download", "subtitles", "comments"],
+        "Artifact": ["kind", "path", "skipped", "metadata"],
+        "ArtifactEvent": ["task_id", "artifact"],
+        "AuthStatus": [
+            "logged_in",
+            "online_verified",
+            "uname",
+            "renewal_required",
+            "renewal_check_error",
+            "auto_renewal_enabled",
+            "pending_confirmation",
+            "warnings",
+        ],
+        "BatchManifest": ["targets", "subdir"],
+        "BatchResult": ["items"],
+        "CollectionItem": [
+            "kind",
+            "list_id",
+            "mid",
+            "title",
+            "total_count",
+            "cover_url",
+            "description",
+            "canonical_url",
+        ],
+        "CommentDefaults": ["sort", "fields"],
+        "CommentDepthBudget": ["max_comments", "reply_top", "reply_limit"],
+        "CommentRequest": [
+            "output_dir",
+            "root_id",
+            "sort",
+            "limit",
+            "fields",
+            "conflict",
+            "filename_template",
+            "with_replies",
+            "reply_limit",
+            "subdir",
+        ],
+        "CookieRecord": ["name", "value", "domain", "path", "secure", "expires"],
+        "CoverRequest": ["output_dir", "conflict", "filename_template", "subdir"],
+        "Credential": ["sessdata", "bili_jct", "dedeuserid", "cookies"],
+        "DigestRequest": [
+            "output_dir",
+            "output_format",
+            "comment_depth",
+            "comment_sort",
+            "comment_limit",
+            "languages",
+            "all_subtitle_tracks",
+            "parts",
+            "conflict",
+            "filename_template",
+            "subdir",
+        ],
+        "DownloadDefaults": [
+            "mode",
+            "conflict",
+            "quality",
+            "vcodec",
+            "acodec",
+            "filename_template",
+        ],
+        "ErrorInfo": ["code", "message", "status", "details"],
+        "LoginResult": ["uname", "auto_renewal_enabled", "warnings"],
+        "LogoutResult": ["had_session", "remote_revoked", "warnings"],
+        "MediaRequest": [
+            "mode",
+            "output_dir",
+            "audio_dir",
+            "conflict",
+            "quality",
+            "vcodec",
+            "acodec",
+            "format_override",
+            "filename_template",
+            "parts",
+            "embed_metadata",
+            "subdir",
+        ],
+        "NetworkConfig": ["proxy", "timeout"],
+        "PageMeta": ["part", "cid", "title", "duration_seconds"],
+        "ParsedReference": ["kind", "canonical_url", "bvid", "aid", "default_part"],
+        "PartSelector": ["all_parts", "indices"],
+        "PathsConfig": ["output_dir", "audio_dir", "doc_dir", "session_dir"],
+        "ProgressEvent": ["task_id", "label", "completed", "total", "unit", "speed", "eta_seconds"],
+        "ProgressSnapshot": ["label", "completed", "total", "unit", "speed", "eta_seconds"],
+        "QrSession": ["url", "key", "warnings"],
+        "QueryScope": ["kind", "canonical_url", "mid", "list_id", "default_type"],
+        "QueueEvent": ["kind", "task", "sdk_event"],
+        "QueueSnapshot": ["max_workers", "running", "queued", "history"],
+        "RenewalState": [
+            "refresh_token",
+            "session_fingerprint",
+            "last_check_utc",
+            "pending_confirm_token",
+        ],
+        "RequestDefaults": ["config"],
+        "SearchRequest": [
+            "scope",
+            "keyword",
+            "search_type",
+            "sort",
+            "max_items",
+            "output_dir",
+            "output_file",
+            "conflict",
+        ],
+        "SearchResult": [
+            "scope",
+            "result_kind",
+            "keyword",
+            "sort",
+            "title",
+            "owner_name",
+            "owner_mid",
+            "complete",
+            "total_count",
+            "truncated",
+            "items",
+            "warnings",
+        ],
+        "SessionSnapshot": ["credential", "renewal"],
+        "StageEvent": ["task_id", "stage", "detail"],
+        "SubtitleDefaults": ["languages"],
+        "SubtitleRequest": [
+            "output_dir",
+            "languages",
+            "all_tracks",
+            "conflict",
+            "filename_template",
+            "parts",
+            "subdir",
+        ],
+        "SubtitleTrack": ["lan", "lan_doc", "url", "is_ai"],
+        "TaskResult": ["target", "status", "artifacts", "warnings", "error"],
+        "TaskSnapshot": [
+            "id",
+            "group_id",
+            "target",
+            "action",
+            "label",
+            "state",
+            "stage",
+            "detail",
+            "progress",
+            "artifacts",
+            "warnings",
+            "error",
+        ],
+        "TaskSpec": ["target", "request", "action", "label"],
+        "UserItem": ["mid", "uname", "fans", "videos", "sign", "avatar_url", "verified_desc"],
+        "VideoDigest": ["payload", "warnings"],
+        "VideoInspection": ["meta", "subtitles", "subtitle_probed", "subtitle_warning"],
+        "VideoItem": [
+            "bvid",
+            "title",
+            "owner_name",
+            "owner_mid",
+            "duration_seconds",
+            "pubdate",
+            "play_count",
+            "cover_url",
+            "invalid",
+            "invalid_reason",
+        ],
+        "VideoMeta": [
+            "aid",
+            "bvid",
+            "title",
+            "owner_name",
+            "pages",
+            "selected_parts",
+            "cover_url",
+            "owner_mid",
+            "description",
+            "pubdate",
+            "tname",
+            "duration_seconds",
+            "stats",
+        ],
+        "VideoStats": ["view", "like", "coin", "favorite", "share", "reply", "danmaku"],
+        "WarningEvent": ["task_id", "code", "message"],
+        "WarningInfo": ["code", "message"],
+    }
+    actual_dataclasses = {
+        name: [f.name for f in dataclasses.fields(getattr(bili_dl, name))]
+        for name in sorted(bili_dl.__all__)
+        if dataclasses.is_dataclass(getattr(bili_dl, name))
+        and isinstance(getattr(bili_dl, name), type)
+    }
+    assert actual_dataclasses == expected_dataclasses, (
+        "Public dataclass fields changed; update EffVer, CHANGELOG, and this snapshot deliberately."
     )
 
     expected_enums = {
@@ -654,7 +1033,7 @@ def test_public_sdk_contract_snapshot() -> None:
         enum_cls = getattr(bili_dl, enum_name)
         actual_values = [member.value for member in enum_cls]
         assert actual_values == expected_values, (
-            f"Public enum {enum_name} members changed; update SemVer, CHANGELOG, and this snapshot."
+            f"Public enum {enum_name} members changed; update EffVer, CHANGELOG, and this snapshot."
         )
 
 
@@ -730,3 +1109,52 @@ def test_all_stage_events_registered_in_stage_labels() -> None:
     assert not offenders, "Unregistered StageEvent stages (add to STAGE_LABELS):\n" + "\n".join(
         offenders
     )
+
+
+def test_web_static_assets_match_routes_dom_ids_and_avoid_dom_xss() -> None:
+    """Zero-build JS frontend guard: API routes, DOM ids, and zero unsafe DOM XSS sinks."""
+    import re
+
+    web_app_src = (SRC_ROOT / "web" / "app.py").read_text(encoding="utf-8")
+    registered_api_routes = set(re.findall(r'Route\("(/api/[^"]+)"', web_app_src))
+    assert registered_api_routes, "Expected registered /api/* routes in web/app.py"
+
+    static_dir = SRC_ROOT / "web" / "static"
+    index_html = (static_dir / "index.html").read_text(encoding="utf-8")
+    html_ids = set(re.findall(r'\bid="([^"]+)"', index_html))
+    assert html_ids, "Expected DOM ids in web/static/index.html"
+
+    missing_routes: list[str] = []
+    missing_ids: list[str] = []
+    xss_sinks: list[str] = []
+    forbidden_xss = (
+        "innerHTML",
+        "outerHTML",
+        "insertAdjacentHTML",
+        "document.write(",
+        "eval(",
+        "new Function(",
+    )
+
+    for js_file in sorted(static_dir.glob("*.js")):
+        source = js_file.read_text(encoding="utf-8")
+        # 1. Every /api/... endpoint referenced in JS must exist in web/app.py.
+        for route in re.findall(r'["\'](/api/[a-zA-Z0-9_/-]+)["\']', source):
+            if route not in registered_api_routes:
+                missing_routes.append(f"{js_file.name}: {route}")
+        # 2. Every static $("...") DOM lookup must exist in index.html.
+        for dom_id in re.findall(r'\$\(\s*["\']([a-zA-Z0-9_-]+)["\']\s*\)', source):
+            if dom_id not in html_ids:
+                missing_ids.append(f"{js_file.name}: #{dom_id}")
+        # 3. Forbid DOM XSS sinks across static ES modules.
+        for sink in forbidden_xss:
+            if sink in source:
+                xss_sinks.append(f"{js_file.name}: {sink}")
+
+    assert not missing_routes, "Web JS references unregistered API routes:\n" + "\n".join(
+        missing_routes
+    )
+    assert not missing_ids, "Web JS references missing index.html DOM ids:\n" + "\n".join(
+        missing_ids
+    )
+    assert not xss_sinks, "Unsafe DOM XSS sink in web/static/*.js:\n" + "\n".join(xss_sinks)

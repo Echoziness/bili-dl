@@ -697,3 +697,72 @@ def test_seam_cli_stateless_qr_init_complete_and_status(
     assert r3.exit_code == 0
     status_data = json.loads(r3.stdout)
     assert status_data["logged_in"] is True and status_data["uname"] == "seam_user"
+
+
+# ── Seam 9: CLI -> RequestDefaults -> Real BiliClient + MockTransport ──
+
+
+def test_seam_cli_real_client_search_save_batch_cover_and_digest_stdout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from click.testing import CliRunner
+
+    from bili_dl.cli.app import cli
+    from bili_dl.core.config import write_config
+
+    cfg_path = tmp_path / "config.toml"
+    out_dir = tmp_path / "bili_videos"
+    doc_dir = tmp_path / "bili_docs"
+    write_config(
+        cfg_path,
+        AppConfig(paths=PathsConfig(output_dir=out_dir, doc_dir=doc_dir)),
+    )
+
+    transport = _make_seam_transport()
+    store = MemorySessionStore(
+        SessionSnapshot(credential=Credential(sessdata="s", bili_jct="j", dedeuserid="1"))
+    )
+    real_client_cls = BiliClient
+
+    def _build_real_client(*args: object, **kwargs: object) -> BiliClient:
+        kwargs["transport"] = transport
+        kwargs["session_store"] = store
+        kwargs["page_delay"] = 0.0
+        return real_client_cls(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("bili_dl.cli.context.BiliClient", _build_real_client)
+    runner = CliRunner()
+
+    # 1) search --save persists manifest with # @dir: directly into default doc_dir
+    r_save = runner.invoke(cli, ["--config", str(cfg_path), "search", "ml123456", "--save"])
+    assert r_save.exit_code == 0, r_save.output
+    manifests = list(doc_dir.glob("*.txt"))
+    assert len(manifests) == 1
+    assert "# @dir: 接缝收藏夹" in manifests[0].read_text(encoding="utf-8")
+
+    # 2) cover --batch reads that exact manifest and archives covers into out_dir/接缝收藏夹/
+    r_batch = runner.invoke(cli, ["--config", str(cfg_path), "cover", "--batch", str(manifests[0])])
+    assert r_batch.exit_code == 0, r_batch.output
+    archived = list((out_dir / "接缝收藏夹").glob("*.jpg"))
+    assert len(archived) == 2
+
+    # 3) digest --stdout --format json runs through real BiliClient without leaking warnings
+    r_digest = runner.invoke(
+        cli,
+        [
+            "--config",
+            str(cfg_path),
+            "digest",
+            BV1,
+            "--comment-depth",
+            "brief",
+            "--format",
+            "json",
+            "--stdout",
+        ],
+    )
+    assert r_digest.exit_code == 0, r_digest.output
+    payload = json.loads(r_digest.stdout)
+    assert payload["video"]["bvid"] == BV1
+    assert "warnings" not in payload
+    assert payload["comments"]["status"] == "rate_limited"

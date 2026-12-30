@@ -9,17 +9,17 @@
 | 独立前端层 | `cli/`、`tui/`、`web/` | Click + Rich 命令行（含 `--json`）、全屏 Textual 交互工作台与 Starlette + Uvicorn 本地轻量 Web 界面；彼此平级解耦，只消费公开 SDK |
 | Public SDK 门面 | `__init__.py`、`client.py` | `BiliClient` 统一编排、任务派发（`run` / `run_batch` / `inspect_video`）、连接池生命周期与批量调度 |
 | 领域层 | `auth/`、`targets/`、`media/`、`content/` | 认证与续期事务、目标/查询范围与多 P 解析、原生 DASH 媒体引擎与兼容层、字幕/封面/评论/视频文稿/统一检索引擎 |
-| 核心基础设施 | `core/` | 类型化异常/事件/模型、`httpx[socks]` 传输、WBI 签名、安全命名与原子 staging、`platformdirs` 路径与分组配置 |
+| 核心基础设施 | `core/` | 类型化异常/事件/模型、`httpx[socks]` 传输、WBI 签名、纯展示格式化（`formatters.py`）、安全命名与原子 staging、`platformdirs` 路径与分组配置 |
 
 代码质量与架构边界由两套自动化门禁强制守卫：
 
-- `pyproject.toml` 启用 Ruff `C901`（`max-complexity = 18`），生产代码保持零 `# noqa: C901` 豁免。
-- `tests/test_architecture_guard.py` 通过 26 项 AST / 静态 / 契约守卫强制校验：
+- `pyproject.toml` 启用 Ruff `C901`（`max-complexity = 18`），生产代码保持零 `# noqa: C901` 豁免（且全仓实测均收敛至 `<= 15`）。
+- `tests/test_architecture_guard.py` 通过 27 项 AST / 静态 / 契约守卫强制校验：
   - `core/`、`auth/`、`targets/`、`media/`、`content/`、`client.py`、`__init__.py` 严禁导入 `click`、`rich`、`textual`、`prompt_toolkit`、`questionary`、`qrcode`、`starlette`、`uvicorn`、`webview`、`bili_dl.cli`、`bili_dl.tui`、`bili_dl.web`。
   - `yt_dlp` 与 `imageio_ffmpeg` 仅允许在 `media/` 中惰性导入，保证纯字幕/评论/认证/摘要 SDK 调用无媒体启动开销。
   - `tui/`、`web/` 严禁导入 `cli/` 或彼此内部模块；`cli/` 仅在入口惰性导入 `tui/` 与 `web/`；`core/` 严禁反向依赖上层领域包。
   - 前端严禁直连底层 `*Service`、直接构造 `*Request(`、自造 `TaskBusyError` 单槽调度或手写 `"b23.tv"` 字符串判断，跨前端共享校验、请求装配与调度统一收敛在 Core/SDK。
-  - 公开 SDK 契约快照（`bili_dl.__all__`、`BiliClient` 签名与公共 `StrEnum` 成员）、公开领域值对象 `frozen=True` 且暴露 `warnings`、生产代码禁运行时 `assert` 与异常文本分支、所有 `staging_dir()` / `atomic_publish()` 必须透传 `on_warning=` / `cancel=`、所有 `StageEvent` 字面量必须在 `STAGE_LABELS` 中注册、单函数嵌套定义上限 `<= 4`、`web/` 禁 `BaseHTTPMiddleware`、`tui/styles.tcss` 禁 `*` 覆写 `scrollbar-size`、`media/` 禁 Hook `yt_dlp` 内部提取器、以及 WBI 接口统一走 `get_signed_json()`。
+  - 完整公开 SDK 契约快照（`bili_dl.__all__`、`BiliClient` 参数种类/默认值/返回注解、全部公开 dataclass 字段与公共 `StrEnum` 成员）、公开领域值对象 `frozen=True` 且暴露 `warnings`、生产代码禁运行时 `assert` 与异常文本分支（含别名）、所有 `staging_dir()` / `atomic_publish()` 必须透传 `on_warning=` / `cancel=`、所有 `StageEvent` 字面量必须在 `STAGE_LABELS` 中注册、单函数嵌套定义上限 `<= 4`、`web/` 禁 `BaseHTTPMiddleware`、`web/static/*.js` API 路由与 DOM ID 接缝一致性及零 DOM XSS 汇点、`tui/styles.tcss` 禁 `*` 覆写 `scrollbar-size`、`media/` 禁 Hook `yt_dlp` 内部提取器、以及 WBI 接口统一走 `get_signed_json()`。
 
 ## 执行模型、任务队列与事件契约
 
@@ -69,4 +69,4 @@ Core 全部为同步阻塞接口且无全局可变状态，通过 `CancelToken`�
 - `tests/conftest.py` 全局隔离宿主 `APPDATA` / `LOCALAPPDATA` / `XDG_*`（含 `XDG_STATE_HOME`）/`platformdirs` 与代理环境变量，确保单测绝不触碰宿主真实会话与配置。
 - HTTP、原生 DASH 与协议单测通过 `httpx.MockTransport` 注入确定响应，避免 monkeypatch 内部实现。
 - `tests/media/test_integration.py`（`uv run pytest -m media`）用内置 FFmpeg 生成 H.264/AAC/FLAC/ALAC/E-AC-3 样本，经本机 loopback 验证真实进程内媒体链路、单遍提取、FLAC 尾包与 AAC 延迟 PCM SHA-256、`proxy=""` 屏蔽环境代理、冲突策略、取消清理与内存 Cookie 作用域隔离。
-- 本地全量门禁与三平台 CI（`.github/workflows/ci.yml`）全矩阵统一使用 `uv sync --locked`，覆盖 `uv lock --check`、`ruff check`、`ruff format --check`、`mypy`、`scripts/release.py check`、`pytest`（Windows / macOS / Linux × Python 3.11 / 3.13 / 3.14）与覆盖率下限（`--fail-under=80`）；发布流水线（`.github/workflows/publish.yml`）先并行完成 `build-dist` 与 `build-windows` 校验，全部通过后再顺序执行 PyPI 发布与 GitHub Release 创建。发版前可在本地宽带运行 `uv run python scripts/live_smoke.py` 对公开测试视频 `BV1ra411d7xU` 做只读真网协议冒烟。
+- 本地全量门禁与三平台 CI（`.github/workflows/ci.yml`）全矩阵统一使用 `uv sync --locked`，覆盖 `uv lock --check`、`ruff check`、`ruff format --check`、`mypy`、`scripts/release.py check`、`pytest`（Windows / macOS / Linux × Python 3.11 / 3.13 / 3.14）与分支覆盖率下限（`--branch --fail-under=80`）；发布流水线（`.github/workflows/publish.yml`）先并行完成 `build-dist` 与 `build-windows` 校验，全部通过后再顺序执行 PyPI 发布与 GitHub Release 创建。发版前可在本地宽带运行 `uv run python scripts/live_smoke.py` 对公开测试视频 `BV1ra411d7xU` 做只读真网协议冒烟。

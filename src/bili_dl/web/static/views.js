@@ -700,12 +700,12 @@ export function renderDigestDrawer() {
   $("digest-content").textContent = p.content || "";
 }
 
-export function renderListResult() {
-  const l = store.listCache;
-  $("list-result").classList.toggle("hidden", !l);
-  if (!l) return;
-  $("list-stats").textContent = `${l.title || "视频清单"} · 有效 ${l.valid_count} 条${l.invalid_count ? ` · 失效 ${l.invalid_count} 条` : ""}`;
-  $("list-content").textContent = l.manifest || "";
+export function renderScopePreview() {
+  const s = store.scopeCache;
+  $("scope-result").classList.toggle("hidden", !s);
+  if (!s) return;
+  $("scope-stats").textContent = `${s.title || "视频清单"} · 有效 ${s.valid_count} 条${s.invalid_count ? ` · 失效 ${s.invalid_count} 条` : ""}`;
+  $("scope-content").textContent = s.manifest || "";
 }
 
 export function showUnlockDialog(err) {

@@ -93,11 +93,11 @@ export function closeSearchStage() {
 }
 
 export function openCollectionInBatch(canonicalUrl) {
-  $("list-input").value = canonicalUrl;
-  if ($("list-keyword")) $("list-keyword").value = "";
-  if ($("list-sort")) $("list-sort").value = "default";
+  $("scope-input").value = canonicalUrl;
+  if ($("scope-keyword")) $("scope-keyword").value = "";
+  if ($("scope-sort")) $("scope-sort").value = "default";
   $("batch-dialog").showModal();
-  fetchList();
+  fetchScopeManifest();
 }
 
 export function openBatchWithText(text) {
@@ -287,12 +287,12 @@ export async function saveDigest() {
   }
 }
 
-export async function fetchList() {
-  const scope = $("list-input").value.trim();
+export async function fetchScopeManifest() {
+  const scope = $("scope-input").value.trim();
   if (!scope) return toast("请输入合集、收藏夹、稍后再看或 UP 主链接", true);
-  const keyword = $("list-keyword")?.value.trim() || "";
-  const sort = $("list-sort")?.value || "default";
-  const btn = $("list-fetch-btn");
+  const keyword = $("scope-keyword")?.value.trim() || "";
+  const sort = $("scope-sort")?.value || "default";
+  const btn = $("scope-fetch-btn");
   const prevLabel = btn.textContent;
   btn.disabled = true;
   btn.textContent = "提取中…";
@@ -302,10 +302,10 @@ export async function fetchList() {
       keyword,
       type: "video",
       sort,
-      max_items: Number($("list-max").value),
+      max_items: Number($("scope-max").value),
     });
     if (res.search) {
-      setState({ listCache: res.search });
+      setState({ scopeCache: res.search });
       toast(`清单提取完成（${res.search.valid_count} 条有效）`);
     }
   } catch (err) {
@@ -316,12 +316,12 @@ export async function fetchList() {
   }
 }
 
-export async function saveList() {
-  if (!store.listCache?.cache_id) return;
+export async function saveScopeManifest() {
+  if (!store.scopeCache?.cache_id) return;
   const { conflict, doc_dir } = getPrefs();
   try {
     const r = await postJson("/api/search/save", {
-      cache_id: store.listCache.cache_id,
+      cache_id: store.scopeCache.cache_id,
       conflict,
       doc_dir,
     });

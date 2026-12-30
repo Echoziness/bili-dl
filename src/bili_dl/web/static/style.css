@@ -426,7 +426,7 @@ dialog.sheet::backdrop { background: rgba(0, 0, 0, 0.42); backdrop-filter: blur(
 .sheet-foot-row { margin-top: 8px; }
 .sheet-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .check-row { display: flex; align-items: center; gap: 8px; font-size: 13.5px; cursor: pointer; }
-.list-preview { padding-top: 10px; border-top: 1px solid var(--line); }
+.scope-preview { padding-top: 10px; border-top: 1px solid var(--line); }
 
 .seg-group { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 4px; border-radius: var(--r-sm); background: var(--surface-2); }
 .seg-btn { padding: 6px 10px; border-radius: 7px; font-size: 13px; color: var(--muted); }

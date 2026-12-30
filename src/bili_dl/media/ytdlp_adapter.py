@@ -211,6 +211,47 @@ def _emit_progress(
         )
 
 
+def _build_ytdlp_params(
+    *,
+    staging_path: Path,
+    mode: MediaMode,
+    format_selector: str,
+    proxy: str,
+    timeout: float,
+    ffmpeg_bin: Optional[str],
+    logger: _SilentLogger,
+    on_progress: Any,
+    on_postprocess: Any,
+) -> dict[str, Any]:
+    params: dict[str, Any] = {
+        "quiet": True,
+        "no_warnings": False,
+        "noprogress": True,
+        "color": "no_color",
+        "noplaylist": True,
+        "ignoreerrors": False,
+        "retries": 10,
+        "fragment_retries": 10,
+        "buffersize": DEFAULT_BUFFERSIZE,
+        "format": format_selector,
+        "paths": {"home": str(staging_path), "temp": str(staging_path)},
+        "outtmpl": "download.%(ext)s",
+        "proxy": proxy,
+        "http_headers": {"Referer": REFERER},
+        "logger": logger,
+        "progress_hooks": [on_progress],
+        "postprocessor_hooks": [on_postprocess],
+    }
+    if timeout > 0:
+        params["socket_timeout"] = float(timeout)
+    if mode != MediaMode.AUDIO:
+        params["merge_output_format"] = "mp4"
+    ffmpeg_location = ffmpeg_bin or os.environ.get("IMAGEIO_FFMPEG_EXE")
+    if ffmpeg_location:
+        params["ffmpeg_location"] = ffmpeg_location
+    return params
+
+
 def download_to_staging(
     url: str,
     *,
@@ -245,33 +286,17 @@ def download_to_staging(
             emit_event(on_event, StageEvent(task_id=task_id, stage="merging", detail=pp))
 
     logger = _SilentLogger()
-    params: dict[str, Any] = {
-        "quiet": True,
-        "no_warnings": False,
-        "noprogress": True,
-        "color": "no_color",
-        "noplaylist": True,
-        "ignoreerrors": False,
-        "retries": 10,
-        "fragment_retries": 10,
-        "buffersize": DEFAULT_BUFFERSIZE,
-        "format": format_selector,
-        "paths": {"home": str(staging_path), "temp": str(staging_path)},
-        "outtmpl": "download.%(ext)s",
-        "proxy": proxy,
-        "http_headers": {"Referer": REFERER},
-        "logger": logger,
-        "progress_hooks": [on_progress],
-        "postprocessor_hooks": [on_postprocess],
-    }
-    if timeout > 0:
-        params["socket_timeout"] = float(timeout)
-    if mode != MediaMode.AUDIO:
-        params["merge_output_format"] = "mp4"
-
-    ffmpeg_location = ffmpeg_bin or os.environ.get("IMAGEIO_FFMPEG_EXE")
-    if ffmpeg_location:
-        params["ffmpeg_location"] = ffmpeg_location
+    params = _build_ytdlp_params(
+        staging_path=staging_path,
+        mode=mode,
+        format_selector=format_selector,
+        proxy=proxy,
+        timeout=timeout,
+        ffmpeg_bin=ffmpeg_bin,
+        logger=logger,
+        on_progress=on_progress,
+        on_postprocess=on_postprocess,
+    )
 
     emit_event(on_event, StageEvent(task_id=task_id, stage="downloading", detail=url))
     try:

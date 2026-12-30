@@ -40,6 +40,7 @@ from ..core.events import (
     StageEvent,
     WarningEvent,
 )
+from ..core.formatters import compact_path
 from ..core.models import BatchResult, TaskResult, TaskStatus
 from ..core.paths import expand_path
 
@@ -105,33 +106,6 @@ def should_disable_color(no_color_flag: bool) -> bool:
     if no_color_flag or os.environ.get("NO_COLOR"):
         return True
     return os.environ.get("TERM") == "dumb"
-
-
-def display_path(path: Path) -> str:
-    try:
-        return str(Path("~") / path.relative_to(Path.home()))
-    except ValueError:
-        return str(path)
-
-
-def format_duration(seconds: Optional[int]) -> str:
-    """Format a video duration in seconds as ``HH:MM:SS`` or ``MM:SS``."""
-    if seconds is None or seconds < 0:
-        return "--:--"
-    h, rem = divmod(seconds, 3600)
-    m, s = divmod(rem, 60)
-    return f"{h:02d}:{m:02d}:{s:02d}" if h > 0 else f"{m:02d}:{s:02d}"
-
-
-def format_count(value: Optional[int]) -> str:
-    """Format a public counter using compact Chinese units (万 / 亿)."""
-    if value is None:
-        return "-"
-    if value >= 100_000_000:
-        return f"{value / 100_000_000:.2f}亿"
-    if value >= 10_000:
-        return f"{value / 10_000:.1f}万"
-    return str(value)
 
 
 def render_qr_matrix(url: str) -> str:
@@ -326,7 +300,7 @@ class CliPresenter:
                 style = "dim" if event.artifact.skipped else "green"
                 self.console.print(
                     Text(
-                        f"{prefix} ({event.artifact.kind.value}) {display_path(event.artifact.path)}",
+                        f"{prefix} ({event.artifact.kind.value}) {compact_path(event.artifact.path)}",
                         style=style,
                     )
                 )

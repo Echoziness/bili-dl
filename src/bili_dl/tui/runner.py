@@ -3,16 +3,38 @@
 from __future__ import annotations
 
 import re
-from pathlib import Path
 from typing import Optional
 
 from textual.message import Message
 
 from ..core.errors import BiliError
 from ..core.events import Event
+from ..core.formatters import (
+    compact_path,
+    format_bytes,
+    format_count,
+    format_duration,
+    format_speed,
+)
 from ..core.queue import QueueEvent
 from ..targets.query import validate_scope_target as _validate_core_scope_target
 from ..targets.resolver import PartSelector
+
+__all__ = [
+    "QueueEventMessage",
+    "SdkEventMessage",
+    "compact_path",
+    "format_bytes",
+    "format_count",
+    "format_duration",
+    "format_speed",
+    "render_qr_matrix",
+    "sanitize_text",
+    "validate_non_negative_int",
+    "validate_parts",
+    "validate_positive_int",
+    "validate_scope_target",
+]
 
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]")
 _CTRL_CHARS_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
@@ -21,46 +43,6 @@ _CTRL_CHARS_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 def sanitize_text(value: object) -> str:
     """Strip ANSI escape sequences and unsafe control chars from untrusted text."""
     return _CTRL_CHARS_RE.sub("", _ANSI_ESCAPE_RE.sub("", str(value)))
-
-
-def compact_path(path: Path) -> str:
-    """Display *path* relative to the user's home directory when possible."""
-    try:
-        return str(Path("~") / path.relative_to(Path.home()))
-    except ValueError:
-        return str(path)
-
-
-def format_bytes(value: float | int) -> str:
-    size = max(0.0, float(value))
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if size < 1024.0 or unit == "TB":
-            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
-        size /= 1024.0
-    return f"{size:.1f} TB"
-
-
-def format_speed(bps: Optional[float]) -> str:
-    return "" if (bps is None or bps <= 0) else f"{format_bytes(bps)}/s"
-
-
-def format_duration(seconds: Optional[float | int]) -> str:
-    if seconds is None or seconds < 0:
-        return "--:--"
-    total = round(seconds)
-    hours, rem = divmod(total, 3600)
-    minutes, secs = divmod(rem, 60)
-    return f"{hours:02d}:{minutes:02d}:{secs:02d}" if hours > 0 else f"{minutes:02d}:{secs:02d}"
-
-
-def format_count(value: Optional[int]) -> str:
-    if value is None:
-        return "-"
-    if value >= 100_000_000:
-        return f"{value / 100_000_000:.2f}亿"
-    if value >= 10_000:
-        return f"{value / 10_000:.1f}万"
-    return str(value)
 
 
 def render_qr_matrix(url: str, *, border: int = 1) -> str:
