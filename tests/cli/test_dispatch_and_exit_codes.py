@@ -173,20 +173,49 @@ def test_default_download_group_routes_b23_short_link(monkeypatch: pytest.Monkey
     assert "No such command" in bad.output
 
 
-def test_cli_json_mode_emits_structured_error_on_usage_failure() -> None:
+def test_cli_json_mode_emits_structured_error_on_usage_failure(tmp_path: Path) -> None:
     runner = CliRunner()
     res = runner.invoke(cli, ["--json", "download"])
     assert res.exit_code == 2
     payload = json.loads(res.stdout.strip())
     assert payload["event"] == "error"
-    assert payload["code"] == "config_invalid"
+    assert payload["code"] == "usage_error"
     assert payload["message"]
 
     res2 = runner.invoke(cli, ["--json", "web", "--app", "--no-open"])
     assert res2.exit_code == 2
     payload2 = json.loads(res2.stdout.strip())
     assert payload2["event"] == "error"
-    assert payload2["code"] == "config_invalid"
+    assert payload2["code"] == "usage_error"
+
+    res_web_json = runner.invoke(cli, ["--json", "web"])
+    assert res_web_json.exit_code == 2
+    payload_web = json.loads(res_web_json.stdout.strip())
+    assert payload_web["event"] == "error"
+    assert payload_web["code"] == "usage_error"
+
+    res_tui_json = runner.invoke(cli, ["--json", "tui"])
+    assert res_tui_json.exit_code == 2
+    payload_tui = json.loads(res_tui_json.stdout.strip())
+    assert payload_tui["event"] == "error"
+    assert payload_tui["code"] == "usage_error"
+
+    # Domain-layer UsageError surfaces the exact same "usage_error" code as CLI checks.
+    res_domain = runner.invoke(cli, ["--json", "search", "--max", "9999", "test"])
+    assert res_domain.exit_code == 2
+    payload_domain = json.loads(res_domain.stdout.strip())
+    assert payload_domain["event"] == "error"
+    assert payload_domain["code"] == "usage_error"
+
+    # Empty --batch manifest emits a clean batch_result JSON event instead of empty stdout.
+    empty_batch = tmp_path / "empty.txt"
+    empty_batch.write_text("# comment only\n\n", encoding="utf-8")
+    res_empty = runner.invoke(cli, ["--json", "download", "--batch", str(empty_batch)])
+    assert res_empty.exit_code == 0
+    payload_empty = json.loads(res_empty.stdout.strip())
+    assert payload_empty["event"] == "batch_result"
+    assert payload_empty["ok"] is True
+    assert payload_empty["counts"]["total"] == 0
 
 
 def test_term_dumb_blocks_interactive_tui_and_auth_login(monkeypatch: pytest.MonkeyPatch) -> None:

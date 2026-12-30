@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Optional, Protocol
 
 from ..core.config import AppConfig, load_config
-from ..core.errors import ConfigError, ErrorCode
+from ..core.errors import DependencyMissingError, ErrorCode, NetworkError
 from ..core.paths import default_config_file, default_session_dir
 from .app import PreparedWebServer, prepare_web_server
 from .security import is_unc_path
@@ -335,8 +335,7 @@ def _import_webview() -> Any:
     try:
         import webview
     except ImportError as exc:
-        raise ConfigError(
-            ErrorCode.CONFIG_INVALID,
+        raise DependencyMissingError(
             '桌面窗口模式需要可选依赖 pywebview。请执行 uv tool install --force "bili-dl[desktop]"（或 pip install "bili-dl[desktop]"），或改用 bili-dl web。',
         ) from exc
     return webview
@@ -355,7 +354,7 @@ def _run_webview_loop(
     if not prepared.wait_until_ready(timeout=10.0):
         prepared.request_shutdown()
         server_thread.join(timeout=3.0)
-        raise ConfigError(ErrorCode.CONFIG_IO, "本地服务启动超时，请重试。")
+        raise NetworkError(ErrorCode.NETWORK_ERROR, "本地服务启动超时，请重试。")
 
     window = webview_mod.create_window(
         _WINDOW_TITLE,

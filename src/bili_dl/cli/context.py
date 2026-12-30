@@ -15,7 +15,7 @@ from ..client import BiliClient
 from ..core.config import AppConfig, load_config
 from ..core.errors import BiliError
 from ..core.events import CancelToken
-from ..core.models import ConflictPolicy, TaskRequest
+from ..core.models import BatchResult, ConflictPolicy, TaskRequest
 from ..core.paths import default_config_file
 from ..targets.resolver import read_batch_manifest
 from .presenter import (
@@ -162,7 +162,10 @@ def resolve_cli_targets(
 
     if not targets:
         if batch_file is not None:
-            presenter.warn("批量文件中没有有效链接。")
+            if presenter.json_mode:
+                presenter.present_batch_result(BatchResult(items=()))
+            else:
+                presenter.warn("批量文件中没有有效链接。")
             raise SystemExit(EXIT_OK)
         presenter.error("请提供至少一个视频链接、BV/AV 号或 --batch 文件。")
         raise SystemExit(EXIT_USAGE)

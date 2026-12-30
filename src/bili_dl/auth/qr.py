@@ -11,7 +11,7 @@ from typing import Any, Optional
 
 import httpx
 
-from ..core.errors import AuthError, ConfigError, ErrorCode, QrExpiredError, QrPendingError
+from ..core.errors import AuthError, ErrorCode, QrExpiredError, QrPendingError, UsageError
 from ..core.events import CancelToken, sleep_or_cancel
 from ..core.http import BiliHttpClient
 from ..core.models import WarningInfo
@@ -187,7 +187,7 @@ def poll_qr_login(
             or wait_seconds < 0.0
             or wait_seconds > float(QR_MAX_POLLS)
         ):
-            raise ConfigError(ErrorCode.CONFIG_INVALID, f"等待秒数必须在 0 到 {QR_MAX_POLLS} 之间")
+            raise UsageError(f"等待秒数必须在 0 到 {QR_MAX_POLLS} 之间")
 
     scanned_notified = False
     last_state = "pending"

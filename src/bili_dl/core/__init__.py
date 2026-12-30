@@ -44,6 +44,7 @@ from .errors import (
     SubtitleNotFoundError,
     TargetError,
     UnsupportedTargetError,
+    UsageError,
     WbiError,
 )
 from .events import (
@@ -244,6 +245,7 @@ __all__ = [
     "TaskSpec",
     "TaskStatus",
     "UnsupportedTargetError",
+    "UsageError",
     "VideoCodecPreference",
     "WarningCollector",
     "WarningEvent",

@@ -8,9 +8,9 @@ from typing import Optional
 
 import click
 
-from ...core.errors import BiliError
+from ...core.errors import BiliError, ErrorCode
 from ..context import CliContext, common_options
-from ..presenter import EXIT_USAGE, exit_code_for_error
+from ..presenter import EXIT_FAILED, EXIT_USAGE, exit_code_for_error
 
 
 @click.command(
@@ -90,6 +90,10 @@ def web_cmd(
         presenter.error("--port 必须是 0 到 65535 之间的整数。")
         raise SystemExit(EXIT_USAGE)
 
+    if ctx.json_mode:
+        presenter.error("Web 界面模式不支持 --json 输出。", code=ErrorCode.USAGE_ERROR)
+        raise SystemExit(EXIT_USAGE)
+
     try:
         cfg = ctx.load_config()
     except BiliError as exc:
@@ -134,7 +138,7 @@ def web_cmd(
         presenter.present_error(exc)
         raise SystemExit(exit_code_for_error(exc)) from None
     except OSError as exc:
-        presenter.error(f"无法启动 Web 服务：{exc}")
-        raise SystemExit(EXIT_USAGE) from None
+        presenter.error(f"无法启动 Web 服务：{exc}", code=ErrorCode.NETWORK_ERROR)
+        raise SystemExit(EXIT_FAILED) from None
 
     raise SystemExit(code)

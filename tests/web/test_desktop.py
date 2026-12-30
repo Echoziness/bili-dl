@@ -455,7 +455,7 @@ def test_import_webview_missing_suggests_end_user_install_command(
 ) -> None:
     import builtins
 
-    from bili_dl.core.errors import ConfigError
+    from bili_dl.core.errors import DependencyMissingError
     from bili_dl.web import desktop as desktop_mod
 
     real_import = builtins.__import__
@@ -466,7 +466,7 @@ def test_import_webview_missing_suggests_end_user_install_command(
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", fake_import)
-    with pytest.raises(ConfigError) as exc_info:
+    with pytest.raises(DependencyMissingError) as exc_info:
         desktop_mod._import_webview()
     msg = exc_info.value.message
     assert 'uv tool install --force "bili-dl[desktop]"' in msg

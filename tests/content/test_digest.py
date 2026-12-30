@@ -16,12 +16,12 @@ from bili_dl.core import (
     BiliHttpClient,
     CommentDepth,
     CommentSort,
-    ConfigError,
     ConflictPolicy,
     DigestFormat,
     DigestRequest,
     SessionExpiredError,
     TaskStatus,
+    UsageError,
     WbiSigner,
 )
 
@@ -377,7 +377,7 @@ def test_digest_conflict_skip_invalid_limit_and_session_expired(tmp_path: Path) 
     svc = DigestService(AppConfig(), page_delay=0.0)
     with BiliHttpClient(proxy="", transport=_build_transport()) as http:
         signer = WbiSigner(http)
-        with pytest.raises(ConfigError):
+        with pytest.raises(UsageError):
             svc.build(http, signer, BV, DigestRequest(comment_limit=-1))
 
         r1 = svc.download(http, signer, BV, DigestRequest(output_dir=tmp_path))
@@ -426,18 +426,17 @@ def test_digest_exact_reply_limit_not_marked_truncated() -> None:
 
 def test_digest_rejects_excessive_or_non_int_comment_limit() -> None:
     from bili_dl.content.digest import MAX_DIGEST_COMMENT_LIMIT
-    from bili_dl.core.errors import ConfigError
 
     svc = DigestService(AppConfig(), page_delay=0.0)
     with BiliHttpClient(proxy="", transport=_build_transport()) as http:
-        with pytest.raises(ConfigError):
+        with pytest.raises(UsageError):
             svc.build(
                 http,
                 WbiSigner(http),
                 BV,
                 DigestRequest(comment_limit=MAX_DIGEST_COMMENT_LIMIT + 1),
             )
-        with pytest.raises(ConfigError):
+        with pytest.raises(UsageError):
             svc.build(
                 http,
                 WbiSigner(http),

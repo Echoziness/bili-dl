@@ -39,7 +39,7 @@ from .content.search import (
 )
 from .content.subtitles import SubtitleService, SubtitleTrack
 from .core.config import AppConfig, load_config
-from .core.errors import AuthError, BiliError, CancelledError, ConfigError, ErrorCode
+from .core.errors import AuthError, BiliError, CancelledError, UsageError
 from .core.events import (
     ArtifactEvent,
     CancelToken,
@@ -603,7 +603,7 @@ class BiliClient:
                 request, task_id=task_id, on_event=on_event, cancel=cancel
             )
             if plan.result_kind != SearchType.VIDEO:
-                raise ConfigError(ErrorCode.CONFIG_INVALID, "仅视频检索结果支持导出批量清单")
+                raise UsageError("仅视频检索结果支持导出批量清单")
 
             explicit_file = (
                 expand_path(request.output_file) if request.output_file is not None else None

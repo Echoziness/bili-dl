@@ -13,7 +13,6 @@ from bili_dl import (
     BiliClient,
     CancelToken,
     CollectionItem,
-    ConfigError,
     ConflictPolicy,
     Credential,
     InvalidReferenceError,
@@ -29,6 +28,7 @@ from bili_dl import (
     SessionSnapshot,
     TaskStatus,
     UnsupportedTargetError,
+    UsageError,
     UserItem,
     VideoItem,
     classify_input,
@@ -283,7 +283,7 @@ def test_render_search_manifest_subdir_and_sanitization(tmp_path: Path) -> None:
         title="UP 主搜索：up",
         items=(UserItem(mid=1, uname="UP"),),
     )
-    with pytest.raises(ConfigError):
+    with pytest.raises(UsageError):
         user_res.to_manifest()
 
 
@@ -622,9 +622,9 @@ def test_search_service_all_scopes_local_filter_truncation_and_export(tmp_path: 
         assert skip_exp.status == TaskStatus.SKIPPED and skip_exp.artifacts[0].skipped
 
         # 7. Validation errors & cancellation
-        with pytest.raises(ConfigError):
+        with pytest.raises(UsageError):
             client.search(SearchRequest(keyword=""))
-        with pytest.raises(ConfigError):
+        with pytest.raises(UsageError):
             client.search(
                 SearchRequest(
                     scope="https://space.bilibili.com/202224425/lists?sid=8942017",
@@ -829,7 +829,7 @@ def test_batch_manifest_to_text_and_size_bound(tmp_path: Path) -> None:
 
     oversized = tmp_path / "huge.txt"
     oversized.write_bytes(b"a" * (4 * 1024 * 1024 + 16))
-    with pytest.raises(ConfigError):
+    with pytest.raises(UsageError):
         read_batch_manifest(oversized)
 
 

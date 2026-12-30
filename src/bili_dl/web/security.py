@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from ..core.errors import ConfigError, ErrorCode
+from ..core.errors import UsageError
 from ..core.paths import expand_path
 
 SESSION_COOKIE_NAME = "bili_dl_web_session"
@@ -97,10 +97,9 @@ class SecurityManager:
         loopback = is_loopback_host(host)
         clean_pwd = password.strip() if password is not None else None
         if not loopback and not clean_pwd:
-            raise ConfigError(
-                ErrorCode.CONFIG_INVALID,
+            raise UsageError(
                 "非本机监听（如 --host 0.0.0.0）必须通过 --password 或 "
-                "BILI_DL_WEB_PASSWORD 设置访问口令。",
+                "BILI_DL_WEB_PASSWORD 设置访问口令。"
             )
         token = secrets.token_urlsafe(32) if (loopback and not clean_pwd) else None
         return cls(
@@ -205,9 +204,7 @@ class SecurityManager:
         if raw_dir is None or not raw_dir.strip():
             return None
         if not self.policy.allow_custom_paths:
-            raise ConfigError(
-                ErrorCode.CONFIG_INVALID, "局域网模式已锁定默认输出目录，禁止自定义写入路径。"
-            )
+            raise UsageError("局域网模式已锁定默认输出目录，禁止自定义写入路径。")
         return expand_path(raw_dir.strip())
 
     def resolve_output_dir(self, raw_dir: Optional[str], default_dir: Path) -> Path:

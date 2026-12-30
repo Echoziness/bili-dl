@@ -595,9 +595,12 @@ def test_auth_cli_status_login_and_logout(monkeypatch: pytest.MonkeyPatch, tmp_p
     assert r_status_json.exit_code == 0 and json.loads(r_status_json.stdout)["uname"] == "bob"
     assert runner.invoke(cli, ["auth", "status", "--proxy", "http://127.0.0.1:7890"]).exit_code == 0
 
-    # Interactive auth login rejects non-TTY shells immediately to prevent agent deadlocks
+    # Interactive auth login rejects non-TTY shells immediately with interactive_required
     assert runner.invoke(cli, ["auth", "login"]).exit_code == 2
-    assert runner.invoke(cli, ["auth", "login", "--url-only", "--json"]).exit_code == 2
+    r_login_non_tty = runner.invoke(cli, ["auth", "login", "--url-only", "--json"])
+    assert r_login_non_tty.exit_code == 2
+    login_err = json.loads(r_login_non_tty.stdout.strip())
+    assert login_err["event"] == "error" and login_err["code"] == "interactive_required"
 
     # Interactive auth login succeeds when stdin is a TTY
     monkeypatch.setattr("bili_dl.cli.commands.auth.is_interactive_tty", lambda: True)
@@ -608,11 +611,13 @@ def test_auth_cli_status_login_and_logout(monkeypatch: pytest.MonkeyPatch, tmp_p
     assert events[-1]["uname"] == "bob"
     monkeypatch.setattr("bili_dl.cli.commands.auth.is_interactive_tty", lambda: False)
 
-    # Stateless two-phase login works in non-TTY shells (cloud AI / automation)
+    # Stateless two-phase login works in non-TTY shells (cloud AI / automation) with single-line JSON
     qr_png = tmp_path / "qr" / "login.png"
     r_init = runner.invoke(cli, ["--json", "auth", "qr-init", "--qr-image", str(qr_png)])
     assert r_init.exit_code == 0
-    init_obj = json.loads(r_init.stdout)
+    init_lines = r_init.stdout.strip().splitlines()
+    assert len(init_lines) == 1
+    init_obj = json.loads(init_lines[0])
     assert init_obj["qrcode_key"] == "init_key_1"
     assert Path(init_obj["qr_image"]) == qr_png.resolve()
     assert qr_png.is_file() and qr_png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
@@ -635,6 +640,16 @@ def test_auth_cli_status_login_and_logout(monkeypatch: pytest.MonkeyPatch, tmp_p
 
     r_logout = runner.invoke(cli, ["auth", "logout"])
     assert r_logout.exit_code == 0 and captured[-1] == {"op": "logout"}
+
+    # Leading and trailing --json on auth logout both emit identical single-line JSON events
+    for argv in (["--json", "auth", "logout"], ["auth", "logout", "--json"]):
+        r_logout_json = runner.invoke(cli, argv)
+        assert r_logout_json.exit_code == 0
+        logout_lines = r_logout_json.stdout.strip().splitlines()
+        assert len(logout_lines) == 1
+        logout_obj = json.loads(logout_lines[0])
+        assert logout_obj["event"] == "logout" and logout_obj["ok"] is True
+        assert logout_obj["had_session"] is True and logout_obj["remote_revoked"] is True
 
 
 def test_presenter_human_and_qr_rendering(tmp_path: Path) -> None:

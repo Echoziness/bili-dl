@@ -30,7 +30,7 @@ from rich.progress import (
 from rich.text import Text
 
 from ..auth.qr import QrSession
-from ..auth.service import AuthStatus, LoginResult
+from ..auth.service import AuthStatus, LoginResult, LogoutResult
 from ..core.errors import BiliError, ConfigError, ErrorCode
 from ..core.events import (
     ArtifactEvent,
@@ -63,6 +63,8 @@ _USAGE_EXIT_CODES = frozenset(
         ErrorCode.CONFIG_PARSE,
         ErrorCode.CONFIG_INVALID,
         ErrorCode.CONFIG_IO,
+        ErrorCode.USAGE_ERROR,
+        ErrorCode.INTERACTIVE_REQUIRED,
         ErrorCode.INVALID_REFERENCE,
     }
 )
@@ -249,9 +251,9 @@ class CliPresenter:
         if not self.json_mode:
             self.console.print(Text(message, style="yellow"))
 
-    def error(self, message: str, *, code: str = "config_invalid") -> None:
+    def error(self, message: str, *, code: ErrorCode = ErrorCode.USAGE_ERROR) -> None:
         if self.json_mode:
-            self.emit_json({"event": "error", "code": code, "message": message})
+            self.emit_json({"event": "error", "code": str(code), "message": message})
             return
         self.console.print(Text(message, style="red"))
 
@@ -403,8 +405,7 @@ class CliPresenter:
             payload = session.to_dict()
             if saved_image is not None:
                 payload["qr_image"] = str(saved_image)
-            sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
-            sys.stdout.flush()
+            self.emit_json(payload)
             return
         for warn in session.warnings:
             self.warn(f"[警告] {warn.message}")
@@ -429,6 +430,17 @@ class CliPresenter:
             self.warn(f"[警告] {warn.message}")
         renewal = "已启用每日自动续期" if result.auto_renewal_enabled else "未启用自动续期"
         self.ok(f"[登录成功] 已登录: {result.uname}（{renewal}）")
+
+    def present_logout_result(self, result: LogoutResult) -> None:
+        if self.json_mode:
+            self.emit_json({"event": "logout", "ok": True, **result.to_dict()})
+            return
+        for warn in result.warnings:
+            self.warn(warn.message)
+        if result.remote_revoked:
+            self.ok("已吊销远端会话并清除本地登录文件。")
+        else:
+            self.ok("已清除本地登录会话。")
 
     def present_auth_status(self, status: AuthStatus) -> None:
         if self.json_mode:

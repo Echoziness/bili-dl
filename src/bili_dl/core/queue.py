@@ -22,7 +22,7 @@ from enum import StrEnum
 from types import TracebackType
 from typing import Any, Literal, Optional, Protocol
 
-from .errors import BiliError, CancelledError, ConfigError, ErrorCode, ErrorInfo
+from .errors import BiliError, CancelledError, ErrorCode, ErrorInfo, UsageError
 from .events import (
     ArtifactEvent,
     CancelToken,
@@ -417,9 +417,8 @@ class TaskQueue:
             if self._shutdown:
                 raise RuntimeError("TaskQueue has been shut down")
             if len(self._pending) + len(specs) > self._max_queued:
-                raise ConfigError(
-                    ErrorCode.CONFIG_INVALID,
-                    f"待执行队列已达上限（最多 {self._max_queued} 项），请等待完成或取消部分任务",
+                raise UsageError(
+                    f"待执行队列已达上限（最多 {self._max_queued} 项），请等待完成或取消部分任务"
                 )
             for spec in specs:
                 job = _Job(

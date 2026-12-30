@@ -572,6 +572,7 @@ def test_public_sdk_contract_snapshot() -> None:
         "TaskSpec",
         "TaskStatus",
         "UnsupportedTargetError",
+        "UsageError",
         "UserItem",
         "VideoCodecPreference",
         "VideoDigest",
@@ -1158,3 +1159,41 @@ def test_web_static_assets_match_routes_dom_ids_and_avoid_dom_xss() -> None:
         missing_ids
     )
     assert not xss_sinks, "Unsafe DOM XSS sink in web/static/*.js:\n" + "\n".join(xss_sinks)
+
+
+def test_cli_commands_do_not_read_raw_global_options_after_merge_overrides() -> None:
+    """After merging parent CliContext, commands must read ctx.*/presenter.*, never raw flags."""
+    offenders: list[str] = []
+    cli_dir = SRC_ROOT / "cli"
+    for py_file in sorted(cli_dir.rglob("*.py")):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for fn in ast.walk(tree):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            merged_raw_names: set[str] = set()
+            for stmt in fn.body:
+                if merged_raw_names:
+                    for node in ast.walk(stmt):
+                        if (
+                            isinstance(node, ast.Name)
+                            and isinstance(node.ctx, ast.Load)
+                            and node.id in merged_raw_names
+                        ):
+                            offenders.append(
+                                f"{py_file.relative_to(SRC_ROOT)}:{node.lineno} "
+                                f"{fn.name}() reads raw '{node.id}' after merge_overrides()"
+                            )
+                    continue
+                for sub in ast.walk(stmt):
+                    if (
+                        isinstance(sub, ast.Call)
+                        and isinstance(sub.func, ast.Attribute)
+                        and sub.func.attr == "merge_overrides"
+                    ):
+                        for kw in sub.keywords:
+                            if isinstance(kw.value, ast.Name):
+                                merged_raw_names.add(kw.value.id)
+    assert not offenders, (
+        "Read merged ctx.*/presenter.* instead of shadowed raw option parameters:\n"
+        + "\n".join(offenders)
+    )

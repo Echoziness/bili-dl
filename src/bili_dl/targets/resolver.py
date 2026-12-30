@@ -17,6 +17,7 @@ from ..core.errors import (
     PartNotFoundError,
     TargetError,
     UnsupportedTargetError,
+    UsageError,
 )
 from ..core.http import DEFAULT_TIMEOUT, BiliHttpClient, host_matches_domain, unwrap_api_data
 
@@ -513,9 +514,8 @@ def read_batch_manifest(path: Path) -> BatchManifest:
     except OSError as exc:
         raise ConfigError(ErrorCode.CONFIG_IO, f"无法读取批量文件 {path}: {exc}") from exc
     if len(raw_bytes) > _MAX_BATCH_FILE_BYTES:
-        raise ConfigError(
-            ErrorCode.CONFIG_INVALID,
-            f"批量文件 {path} 超过安全体积上限（4 MiB），请确认传入的是 UTF-8 文本清单",
+        raise UsageError(
+            f"批量文件 {path} 超过安全体积上限（4 MiB），请确认传入的是 UTF-8 文本清单"
         )
     return parse_batch_manifest(raw_bytes.decode("utf-8", errors="replace"))
 

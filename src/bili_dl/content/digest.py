@@ -14,11 +14,10 @@ from ..core.config import AppConfig
 from ..core.errors import (
     BiliError,
     CancelledError,
-    ConfigError,
-    ErrorCode,
     RateLimitedError,
     SessionExpiredError,
     SubtitleNotFoundError,
+    UsageError,
 )
 from ..core.events import (
     ArtifactEvent,
@@ -351,10 +350,7 @@ class DigestService:
             or request.comment_limit < 0
             or request.comment_limit > MAX_DIGEST_COMMENT_LIMIT
         ):
-            raise ConfigError(
-                ErrorCode.CONFIG_INVALID,
-                f"摘要评论上限必须是 0 到 {MAX_DIGEST_COMMENT_LIMIT} 之间的整数",
-            )
+            raise UsageError(f"摘要评论上限必须是 0 到 {MAX_DIGEST_COMMENT_LIMIT} 之间的整数")
 
     def _collect_subtitles(
         self,

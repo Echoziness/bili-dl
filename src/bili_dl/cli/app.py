@@ -10,7 +10,7 @@ from typing import Optional
 import click
 
 from .. import __version__
-from ..core.errors import InvalidReferenceError, UnsupportedTargetError
+from ..core.errors import ErrorCode, InvalidReferenceError, UnsupportedTargetError
 from ..targets import validate_video_target
 from .commands.auth import auth_group
 from .commands.comments import comments_cmd
@@ -73,10 +73,18 @@ class DefaultDownloadGroup(click.Group):
             return False
 
 
-def _launch_tui(ctx: CliContext, *, err_message: str) -> None:
+def _launch_tui(
+    ctx: CliContext,
+    *,
+    err_message: str,
+    json_message: Optional[str] = None,
+) -> None:
     presenter = ctx.presenter()
-    if ctx.json_mode or not is_interactive_tty():
-        presenter.error(err_message)
+    if ctx.json_mode:
+        presenter.error(json_message or err_message, code=ErrorCode.USAGE_ERROR)
+        raise SystemExit(EXIT_USAGE)
+    if not is_interactive_tty():
+        presenter.error(err_message, code=ErrorCode.INTERACTIVE_REQUIRED)
         raise SystemExit(EXIT_USAGE)
 
     # Lazy import keeps the independent TUI frontend out of CLI startup.
@@ -169,7 +177,11 @@ def tui_cmd(
         quiet=quiet,
         json_mode=json_mode,
     )
-    _launch_tui(ctx, err_message="交互菜单需要 TTY 终端。")
+    _launch_tui(
+        ctx,
+        err_message="交互菜单需要 TTY 终端。",
+        json_message="全屏交互工作台 (TUI) 不支持 --json 输出。",
+    )
 
 
 cli.add_command(download_cmd)

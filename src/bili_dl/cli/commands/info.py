@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Optional
@@ -93,7 +92,7 @@ def info_cmd(
         raise SystemExit(exit_code_for_error(exc)) from None
 
     if ctx.json_mode:
-        click.echo(json.dumps(meta.to_dict(), ensure_ascii=False))
+        presenter.emit_json(meta.to_dict())
     else:
         click.echo(_render_human(meta))
     raise SystemExit(EXIT_OK)

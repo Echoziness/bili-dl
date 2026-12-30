@@ -26,7 +26,7 @@
 | 媒体工具与 LGPL / GPL 许可证边界 | [docs/third-party.md](docs/third-party.md) |
 | 本地凭证安全模型（DPAPI / `0o600`）与漏洞披露 | [SECURITY.md](SECURITY.md) |
 | 面向外部 AI Agent 的精简 `--help` 驱动技能契约 | [skills/bili-dl/SKILL.md](skills/bili-dl/SKILL.md) |
-| 27 项 AST/静态门禁、SDK 契约快照与跨层接缝测试 | [tests/test_architecture_guard.py](tests/test_architecture_guard.py) · [tests/test_seams.py](tests/test_seams.py) |
+| 28 项 AST/静态门禁、SDK 契约快照与跨层接缝测试 | [tests/test_architecture_guard.py](tests/test_architecture_guard.py) · [tests/test_seams.py](tests/test_seams.py) |
 | CI、原子发布、版本脚本、真网探针与便携包构建 | [.github/workflows/ci.yml](.github/workflows/ci.yml) · [.github/workflows/publish.yml](.github/workflows/publish.yml) · [scripts/release.py](scripts/release.py) · [scripts/live_smoke.py](scripts/live_smoke.py) · [packaging/build_windows.py](packaging/build_windows.py) |
 
 ## 架构边界与不变量
@@ -43,7 +43,7 @@
   - **安全与生命周期对称**：全栈强制系统 TLS 校验（无跳过开关），凭证/token/签名 URL 严禁进 `__repr__`、日志、报错或普通产物，仅 `bilibili.com` 及其子域带 Cookie（CDN/封面/字幕/短链走无 Cookie `http.public()`）；一切外部流与内存集合默认有界，开启的线程/订阅/句柄/锁须有对称幂等关闭路径；
   - **顺应框架原生机制**：Starlette 用原生 `exception_handlers` + 纯 ASGI 中间件（禁 `BaseHTTPMiddleware`）；Textual 配色走 `Theme.variables`（禁 `*` 覆写 `scrollbar-size`）；Windows 便携包 MOTW 问题走原生 `bili-dl.exe.config`。
 - **CLI / 退出码契约**：人类消息发 stderr，结构化/管道输出发 stdout（只读查询发单 JSON 对象，任务/登录发 NDJSON 事件流）；无参数或 `tui` / `auth login` 统一经 `cli/context.py::is_interactive_tty()` 拒绝非 TTY 与 `TERM=dumb`（退出码 `2`），云端/无交互登录走无状态两段式 `auth qr-init` + `auth qr-complete`；退出码：`0` 成功/跳过、`1` 失败或 `PARTIAL`、`2` 用法/配置错、`3` 未登录/待确认/过期、`130` 取消。
-- **27 项自动化门禁**：`pyproject.toml` 启用 Ruff `C901 <= 18`（零豁免），[tests/test_architecture_guard.py](tests/test_architecture_guard.py) 强制校验分层导入、通用 `*Service` / `.sign()` / 嵌套 `dict` 返回 / 异常文本别名分支拦截、全量 SDK 签名与 50 个公开 dataclass 字段快照、以及 `web/static/*.js` API 路由/DOM ID 接缝一致性与零 DOM XSS 汇点。
+- **28 项自动化门禁**：`pyproject.toml` 启用 Ruff `C901 <= 18`（零豁免），[tests/test_architecture_guard.py](tests/test_architecture_guard.py) 强制校验分层导入、通用 `*Service` / `.sign()` / 嵌套 `dict` 返回 / 异常文本别名分支 / `merge_overrides` 后禁读原始全局参数拦截、全量 SDK 签名与 50 个公开 dataclass 字段快照、以及 `web/static/*.js` API 路由/DOM ID 接缝一致性与零 DOM XSS 汇点。
 
 ## 刻意不做与防倒退边界（勿“好心优化”破坏）
 
@@ -68,11 +68,11 @@ uv run coverage run --branch -m pytest --strict-markers -q
 uv run coverage report --include="src/bili_dl/*" --fail-under=80
 ```
 
-- **版本纪律（[EffVer](https://effver.org/) 预期升级成本三段式，替代教条 SemVer 2.0.0）**：
-  - **Patch（`2.Y.Z`）— 零成本升级**：仅限 Bugfix、B 站协议/风控适配、文案、文档与无感内部重构；**严守 SDK 契约快照，零破坏性变更**；
-  - **Minor（`2.Y.0`）— 低成本演进**：新功能与架构/交互演进，**允许克制、低迁移成本的 Breaking Change**，须同步更新契约快照并在 `CHANGELOG.md` 标明 `### Breaking`；
-  - **Major（`3.0.0`）— 高成本换代**：仅保留给真正的大架构重塑或高迁移成本换代。
-- **提交与发版解耦**：日常改动先攒在 `main` 与 `CHANGELOG.md` `[Unreleased]`。便携包 FFmpeg 长期源托管在本仓库非 Latest Release `deps-ffmpeg-8.1`（tag 禁 `v` 开头且 `--latest=false`）。
+- **版本纪律（标准 [EffVer](https://effver.org/) 预期升级成本三段式：`Macro.Meso.Micro`）**：
+  - **Micro（`2.Y.Z`）— 零升级成本**：Bugfix、B 站协议/风控适配、文档文案、内部重构，以及**完全正交不破坏已有用法的新增选项/小功能**（现有用户与脚本零改造即可直接升级）；
+  - **Meso（`2.Y.0`）— 低升级成本汇总窗口**：成组功能演进或克制的低迁移成本 Breaking Change（如变更异常类型/错误码/默认行为/删除旧项），须同步更新契约快照并在 `CHANGELOG.md` 标明 `### Breaking`；**攒车发版，不为单个小改动急着切版本**；
+  - **Macro（`3.0.0`）— 高升级成本换代**：仅保留给真正的大架构重塑或高迁移成本换代。
+- **提交、预演与发版解耦**：日常改动先攒在 `main` 与 `CHANGELOG.md` `[Unreleased]`；未发版实测推 `main` 后直接走 `uv tool install --force "git+https://github.com/Echoziness/bili-dl.git@main"`（零 PyPI 噪音）。便携包 FFmpeg 长期源托管在本仓库非 Latest Release `deps-ffmpeg-8.1`（tag 禁 `v` 开头且 `--latest=false`）。
 - **发版顺序**（前一步未过不进下一步）：
   1. 仅改 `src/bili_dl/__init__.py` 版本号 → `uv run python scripts/release.py prepare` & `check` → `uv lock --check`；
   2. 跑通上方全量静态检查、双平台 mypy、分支覆盖率（>= 80%），并在本机宽带跑 `uv run python scripts/live_smoke.py`；

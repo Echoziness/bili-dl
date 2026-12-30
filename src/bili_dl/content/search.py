@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from typing import Any, Optional
 
 from ..core.config import AppConfig
-from ..core.errors import BiliError, CancelledError, ConfigError, ErrorCode, RateLimitedError
+from ..core.errors import BiliError, CancelledError, RateLimitedError, UsageError
 from ..core.events import (
     ArtifactEvent,
     CancelToken,
@@ -259,7 +259,7 @@ def _render_manifest_entry(idx: int, width: int, item: VideoItem, *, show_owner:
 def render_search_manifest(result: SearchResult, *, note: Optional[str] = None) -> str:
     """Render a video :class:`SearchResult` as a comment-annotated UTF-8 ``--batch`` manifest."""
     if result.result_kind != SearchType.VIDEO:
-        raise ConfigError(ErrorCode.CONFIG_INVALID, "仅视频检索结果支持导出批量清单")
+        raise UsageError("仅视频检索结果支持导出批量清单")
 
     lines = _render_manifest_header(result, note)
     if not result.items:
@@ -293,28 +293,19 @@ def resolve_search_plan(request: SearchRequest, scope: QueryScope) -> SearchPlan
     keyword = request.keyword.strip()
     result_kind = request.search_type or scope.default_type
     if (scope.kind, result_kind) not in _ADAPTERS:
-        raise ConfigError(
-            ErrorCode.CONFIG_INVALID,
-            f"范围 {_SCOPE_LABELS[scope.kind]} 不支持检索类型 {result_kind.value}",
-        )
+        raise UsageError(f"范围 {_SCOPE_LABELS[scope.kind]} 不支持检索类型 {result_kind.value}")
     if scope.kind == ScopeKind.GLOBAL and not keyword:
-        raise ConfigError(
-            ErrorCode.CONFIG_INVALID, "全站搜索必须提供非空关键词，或通过 --in 指定范围链接"
-        )
+        raise UsageError("全站搜索必须提供非空关键词，或通过 --in 指定范围链接")
 
     if request.sort != SearchSort.DEFAULT:
         if scope.kind == ScopeKind.GLOBAL and result_kind == SearchType.USER:
             if request.sort not in _GLOBAL_USER_SORT:
-                raise ConfigError(
-                    ErrorCode.CONFIG_INVALID,
-                    "UP 主搜索仅支持 default（默认）或 views（粉丝数）排序",
-                )
+                raise UsageError("UP 主搜索仅支持 default（默认）或 views（粉丝数）排序")
         elif scope.kind in {ScopeKind.COLLECTION, ScopeKind.SERIES, ScopeKind.WATCHLATER} or (
             scope.kind == ScopeKind.SPACE and result_kind == SearchType.COLLECTION
         ):
-            raise ConfigError(
-                ErrorCode.CONFIG_INVALID,
-                f"{_SCOPE_LABELS[scope.kind]}（{result_kind.value}）仅支持默认顺序，不支持 --sort {request.sort.value}",
+            raise UsageError(
+                f"{_SCOPE_LABELS[scope.kind]}（{result_kind.value}）仅支持默认顺序，不支持 --sort {request.sort.value}"
             )
 
     if scope.kind == ScopeKind.GLOBAL:
@@ -324,10 +315,7 @@ def resolve_search_plan(request: SearchRequest, scope: QueryScope) -> SearchPlan
 
     max_items = default_limit if request.max_items is None else request.max_items
     if type(max_items) is not int or not (1 <= max_items <= upper_limit):
-        raise ConfigError(
-            ErrorCode.CONFIG_INVALID,
-            f"结果上限必须是 1 到 {upper_limit} 之间的整数",
-        )
+        raise UsageError(f"结果上限必须是 1 到 {upper_limit} 之间的整数")
     return SearchPlan(
         result_kind=result_kind, sort=request.sort, max_items=max_items, keyword=keyword
     )

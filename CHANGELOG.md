@@ -3,12 +3,31 @@
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project follows [EffVer](https://effver.org/) (Intended Effort Versioning):
-`PATCH` releases are zero-effort, strictly backwards-compatible fixes; `MINOR` releases
-introduce new features and may include small, clearly documented breaking adjustments;
-`MAJOR` releases are reserved for substantial architectural or high-effort transitions.
+and this project follows [EffVer](https://effver.org/) (Intended Effort Versioning, `Macro.Meso.Micro`):
+`MICRO` (`X.Y.Z`) releases require zero upgrade effort (bug fixes, protocol adaptations, and orthogonal
+non-breaking additions); `MESO` (`X.Y.0`) releases batch feature milestones and small, clearly documented
+breaking adjustments; `MACRO` (`X.0.0`) releases are reserved for substantial high-effort transitions.
 
 ## [Unreleased]
+
+### Breaking (CLI / SDK)
+
+- **Unified argument/usage error taxonomy (`core/errors.py`)**:
+  - Added `ErrorCode.USAGE_ERROR` (`"usage_error"`), `ErrorCode.INTERACTIVE_REQUIRED` (`"interactive_required"`), and `UsageError(BiliError)` (exported from `bili_dl`), separating caller argument/mode validation from TOML configuration errors (`ConfigError` / `ErrorCode.CONFIG_INVALID`).
+  - Migrated non-config parameter/request/mode validations in `auth/qr.py`, `client.py`, `content/{search,digest}.py`, `core/queue.py`, `targets/resolver.py`, `web/{app,security}.py`, and `cli/` from `ConfigError(CONFIG_INVALID)` to `UsageError(USAGE_ERROR)` / `ErrorCode.INTERACTIVE_REQUIRED`.
+  - Migrated missing `pywebview` in `web/desktop.py` to `DependencyMissingError` (`ErrorCode.DEPENDENCY_MISSING`) and local server startup timeout to `NetworkError` (`ErrorCode.NETWORK_ERROR`).
+
+### Changed
+
+- **Consistent single-line CLI `--json` output channel (`cli/`)**:
+  - Tightened `CliPresenter.error()` to accept typed `ErrorCode` only (default `ErrorCode.USAGE_ERROR`), added `CliPresenter.present_logout_result()`, routed `auth qr-init --json` and `info --json` through `CliPresenter.emit_json()` (single-line JSON everywhere), and rejected `--json` on `bili-dl web` symmetrically with `bili-dl tui`.
+  - Added AST architecture guard #28 (`test_cli_commands_do_not_read_raw_global_options_after_merge_overrides`) to prevent CLI commands from reading shadowed raw global flag parameters after `merge_overrides()`.
+
+### Fixed
+
+- Fixed `bili-dl --json auth logout` (leading global `--json`) producing empty stdout because `auth_logout` checked the shadowed local `json_mode` parameter instead of `ctx.json_mode` / `presenter.json_mode`.
+- Fixed `bili-dl --json <cmd> --batch <empty.txt>` exiting 0 with empty stdout by emitting an empty `batch_result` JSON event.
+- Fixed `bili-dl web` startup `OSError` reporting `"config_invalid"` with exit code `2` instead of `"network_error"` with exit code `1`.
 
 ## [2.1.0] - 2026-12-30
 

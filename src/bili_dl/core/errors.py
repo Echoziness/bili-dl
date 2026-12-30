@@ -14,10 +14,12 @@ from typing import Any, Optional
 class ErrorCode(StrEnum):
     """Machine-readable error codes shared across SDK, CLI (--json), and frontends."""
 
-    # Configuration & filesystem
+    # Configuration, usage & filesystem
     CONFIG_PARSE = "config_parse"
     CONFIG_INVALID = "config_invalid"
     CONFIG_IO = "config_io"
+    USAGE_ERROR = "usage_error"
+    INTERACTIVE_REQUIRED = "interactive_required"
     FILESYSTEM_ERROR = "filesystem_error"
     FILE_CONFLICT = "file_conflict"
 
@@ -107,6 +109,19 @@ class BiliError(Exception):
 
 class ConfigError(BiliError):
     """Invalid, unreadable, or unparseable configuration."""
+
+
+class UsageError(BiliError):
+    """Invalid caller arguments, conflicting options, or unsupported execution mode."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: ErrorCode = ErrorCode.USAGE_ERROR,
+        details: Optional[dict[str, Any]] = None,
+    ) -> None:
+        super().__init__(code, message, details=details)
 
 
 class AuthError(BiliError):

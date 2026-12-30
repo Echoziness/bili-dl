@@ -14,12 +14,12 @@
 代码质量与架构边界由两套自动化门禁强制守卫：
 
 - `pyproject.toml` 启用 Ruff `C901`（`max-complexity = 18`），生产代码保持零 `# noqa: C901` 豁免（且全仓实测均收敛至 `<= 15`）。
-- `tests/test_architecture_guard.py` 通过 27 项 AST / 静态 / 契约守卫强制校验：
+- `tests/test_architecture_guard.py` 通过 28 项 AST / 静态 / 契约守卫强制校验：
   - `core/`、`auth/`、`targets/`、`media/`、`content/`、`client.py`、`__init__.py` 严禁导入 `click`、`rich`、`textual`、`prompt_toolkit`、`questionary`、`qrcode`、`starlette`、`uvicorn`、`webview`、`bili_dl.cli`、`bili_dl.tui`、`bili_dl.web`。
   - `yt_dlp` 与 `imageio_ffmpeg` 仅允许在 `media/` 中惰性导入，保证纯字幕/评论/认证/摘要 SDK 调用无媒体启动开销。
   - `tui/`、`web/` 严禁导入 `cli/` 或彼此内部模块；`cli/` 仅在入口惰性导入 `tui/` 与 `web/`；`core/` 严禁反向依赖上层领域包。
   - 前端严禁直连底层 `*Service`、直接构造 `*Request(`、自造 `TaskBusyError` 单槽调度或手写 `"b23.tv"` 字符串判断，跨前端共享校验、请求装配与调度统一收敛在 Core/SDK。
-  - 完整公开 SDK 契约快照（`bili_dl.__all__`、`BiliClient` 参数种类/默认值/返回注解、全部公开 dataclass 字段与公共 `StrEnum` 成员）、公开领域值对象 `frozen=True` 且暴露 `warnings`、生产代码禁运行时 `assert` 与异常文本分支（含别名）、所有 `staging_dir()` / `atomic_publish()` 必须透传 `on_warning=` / `cancel=`、所有 `StageEvent` 字面量必须在 `STAGE_LABELS` 中注册、单函数嵌套定义上限 `<= 4`、`web/` 禁 `BaseHTTPMiddleware`、`web/static/*.js` API 路由与 DOM ID 接缝一致性及零 DOM XSS 汇点、`tui/styles.tcss` 禁 `*` 覆写 `scrollbar-size`、`media/` 禁 Hook `yt_dlp` 内部提取器、以及 WBI 接口统一走 `get_signed_json()`。
+  - 完整公开 SDK 契约快照（`bili_dl.__all__`、`BiliClient` 参数种类/默认值/返回注解、全部公开 dataclass 字段与公共 `StrEnum` 成员）、公开领域值对象 `frozen=True` 且暴露 `warnings`、生产代码禁运行时 `assert` 与异常文本分支（含别名）、CLI 命令调用 `merge_overrides()` 后禁读原始全局参数名、所有 `staging_dir()` / `atomic_publish()` 必须透传 `on_warning=` / `cancel=`、所有 `StageEvent` 字面量必须在 `STAGE_LABELS` 中注册、单函数嵌套定义上限 `<= 4`、`web/` 禁 `BaseHTTPMiddleware`、`web/static/*.js` API 路由与 DOM ID 接缝一致性及零 DOM XSS 汇点、`tui/styles.tcss` 禁 `*` 覆写 `scrollbar-size`、`media/` 禁 Hook `yt_dlp` 内部提取器、以及 WBI 接口统一走 `get_signed_json()`。
 
 ## 执行模型、任务队列与事件契约
 

@@ -8,7 +8,7 @@ from typing import Optional
 import click
 
 from ...auth.qr import DEFAULT_QR_COMPLETE_WAIT, QR_MAX_POLLS
-from ...core.errors import BiliError
+from ...core.errors import BiliError, ErrorCode
 from ...core.events import CancelToken
 from ..context import CliContext, common_options, is_interactive_tty
 from ..presenter import (
@@ -62,7 +62,8 @@ def auth_login(
         presenter.error(
             "交互式扫码登录需要终端；无交互或云端环境请改用无阻塞两段式登录：\n"
             "  1) bili-dl --json auth qr-init --qr-image ./qr.png\n"
-            "  2) bili-dl --json auth qr-complete <qrcode_key>"
+            "  2) bili-dl --json auth qr-complete <qrcode_key>",
+            code=ErrorCode.INTERACTIVE_REQUIRED,
         )
         raise SystemExit(EXIT_USAGE)
 
@@ -238,13 +239,5 @@ def auth_logout(
     except BiliError as exc:
         presenter.present_error(exc)
         raise SystemExit(exit_code_for_error(exc)) from None
-    if json_mode:
-        presenter.emit_json({"event": "logout", "ok": True, **result.to_dict()})
-    else:
-        for warn in result.warnings:
-            presenter.warn(warn.message)
-        if result.remote_revoked:
-            presenter.ok("已吊销远端会话并清除本地登录文件。")
-        else:
-            presenter.ok("已清除本地登录会话。")
+    presenter.present_logout_result(result)
     raise SystemExit(EXIT_OK)

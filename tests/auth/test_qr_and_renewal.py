@@ -26,11 +26,11 @@ from bili_dl.core import (
     BiliHttpClient,
     CancelledError,
     CancelToken,
-    ConfigError,
     NotLoggedInError,
     QrExpiredError,
     QrPendingError,
     SessionExpiredError,
+    UsageError,
     WarningInfo,
 )
 
@@ -126,9 +126,9 @@ def test_qr_login_handles_expired_pending_validation_and_cancel() -> None:
     # Invalid qrcode_key and out-of-range wait_seconds fail fast before network
     with pytest.raises(AuthError):
         poll_qr_login("bad key!\n", transport=pending_transport, wait_seconds=0.0)
-    with pytest.raises(ConfigError):
+    with pytest.raises(UsageError):
         poll_qr_login("k123", transport=pending_transport, wait_seconds=-1.0)
-    with pytest.raises(ConfigError):
+    with pytest.raises(UsageError):
         poll_qr_login("k123", transport=pending_transport, wait_seconds=999.0)
 
 

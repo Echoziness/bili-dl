@@ -17,7 +17,6 @@ from bili_dl import (
     ArtifactKind,
     BiliClient,
     CancelToken,
-    ConfigError,
     CoverRequest,
     Credential,
     ErrorCode,
@@ -33,6 +32,7 @@ from bili_dl import (
     TaskResult,
     TaskSpec,
     TaskStatus,
+    UsageError,
     WarningEvent,
 )
 
@@ -331,14 +331,14 @@ def test_bili_client_run_batch_concurrent_preserves_order_and_create_queue(tmp_p
         # create_queue() inherits config/session_store/transport cleanly and works as context manager.
         barrier.reset()
         with client.create_queue(max_workers=3, max_queued=3) as q:
-            with pytest.raises(ConfigError) as exc_info:
+            with pytest.raises(UsageError) as exc_info:
                 q.submit_many(
                     [
                         TaskSpec(bvid, client.defaults.cover(output_dir=tmp_path / "q"))
                         for bvid in (*bvids, bvids[0])
                     ]
                 )
-            assert exc_info.value.code == ErrorCode.CONFIG_INVALID
+            assert exc_info.value.code == ErrorCode.USAGE_ERROR
 
             q.submit_many(
                 [TaskSpec(bvid, client.defaults.cover(output_dir=tmp_path / "q")) for bvid in bvids]

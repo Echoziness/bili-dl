@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from bili_dl.core.errors import ConfigError
+from bili_dl.core.errors import UsageError
 from bili_dl.web.security import SecurityManager, is_loopback_host
 
 
@@ -29,10 +29,10 @@ def test_is_loopback_host(host: str, expected: bool) -> None:
 
 
 def test_lan_bind_requires_password() -> None:
-    with pytest.raises(ConfigError, match="访问口令"):
+    with pytest.raises(UsageError, match="访问口令"):
         SecurityManager.for_bind("0.0.0.0")
 
-    with pytest.raises(ConfigError, match="访问口令"):
+    with pytest.raises(UsageError, match="访问口令"):
         SecurityManager.for_bind("192.168.1.5", password="   ")
 
 
@@ -119,7 +119,7 @@ def test_output_dir_sandbox_in_lan_mode(tmp_path: Path) -> None:
     default_dir = tmp_path / "default"
     assert lan_sec.resolve_output_dir(None, default_dir) == default_dir
     assert lan_sec.resolve_output_dir("   ", default_dir) == default_dir
-    with pytest.raises(ConfigError, match="局域网模式已锁定"):
+    with pytest.raises(UsageError, match="局域网模式已锁定"):
         lan_sec.resolve_output_dir(str(tmp_path / "escape"), default_dir)
 
     local_sec = SecurityManager.for_bind("127.0.0.1")

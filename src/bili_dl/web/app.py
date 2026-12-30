@@ -37,7 +37,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from .. import __version__
 from ..client import BiliClient
 from ..core.config import AppConfig, proxy_display_label, write_config
-from ..core.errors import BiliError, ConfigError, ErrorCode
+from ..core.errors import BiliError, ErrorCode, UsageError
 from ..core.events import STAGE_LABELS
 from ..core.models import (
     DEFAULT_COMMENT_LIMIT,
@@ -127,7 +127,7 @@ def _opt_str(body: dict[str, Any], key: str) -> Optional[str]:
     if val is None:
         return None
     if not isinstance(val, str):
-        raise ConfigError(ErrorCode.CONFIG_INVALID, f"参数 {key} 必须是字符串。")
+        raise UsageError(f"参数 {key} 必须是字符串。")
     return val.strip() or None
 
 
@@ -138,7 +138,7 @@ def _opt_enum(body: dict[str, Any], key: str, cls: type[_EnumT], default: _EnumT
     try:
         return cls(raw)
     except ValueError as exc:
-        raise ConfigError(ErrorCode.CONFIG_INVALID, f"参数 {key} 无效。") from exc
+        raise UsageError(f"参数 {key} 无效。") from exc
 
 
 def _opt_int(
@@ -154,10 +154,10 @@ def _opt_int(
         return default
     if isinstance(raw, bool) or not isinstance(raw, int):
         bound = f"{lo}-{hi}" if hi is not None else f">= {lo}"
-        raise ConfigError(ErrorCode.CONFIG_INVALID, f"参数 {key} 必须是 {bound} 的整数。")
+        raise UsageError(f"参数 {key} 必须是 {bound} 的整数。")
     if raw < lo or (hi is not None and raw > hi):
         bound = f"{lo}-{hi}" if hi is not None else f">= {lo}"
-        raise ConfigError(ErrorCode.CONFIG_INVALID, f"参数 {key} 必须是 {bound} 的整数。")
+        raise UsageError(f"参数 {key} 必须是 {bound} 的整数。")
     return raw
 
 
@@ -166,22 +166,22 @@ async def _read_json(request: Request) -> dict[str, Any]:
     if raw_len:
         try:
             if int(raw_len) > MAX_JSON_BODY_BYTES:
-                raise ConfigError(ErrorCode.CONFIG_INVALID, "请求体过大（上限 256 KB）。")
+                raise UsageError("请求体过大（上限 256 KB）。")
         except ValueError as exc:
-            raise ConfigError(ErrorCode.CONFIG_INVALID, "无效的 Content-Length。") from exc
+            raise UsageError("无效的 Content-Length。") from exc
     raw = await request.body()
     if len(raw) > MAX_JSON_BODY_BYTES:
-        raise ConfigError(ErrorCode.CONFIG_INVALID, "请求体过大（上限 256 KB）。")
+        raise UsageError("请求体过大（上限 256 KB）。")
     if not raw:
         return {}
     if not (request.headers.get("content-type") or "").lower().startswith("application/json"):
-        raise ConfigError(ErrorCode.CONFIG_INVALID, "仅接受 application/json 请求体。")
+        raise UsageError("仅接受 application/json 请求体。")
     try:
         parsed = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ConfigError(ErrorCode.CONFIG_INVALID, "JSON 格式无效。") from exc
+        raise UsageError("JSON 格式无效。") from exc
     if not isinstance(parsed, dict):
-        raise ConfigError(ErrorCode.CONFIG_INVALID, "请求体必须是 JSON 对象。")
+        raise UsageError("请求体必须是 JSON 对象。")
     return parsed
 
 
@@ -269,7 +269,7 @@ def _build_request(
             with_replies=bool(body.get("with_replies", False)),
             subdir=subdir,
         )
-    raise ConfigError(ErrorCode.CONFIG_INVALID, "不支持的任务类型。")
+    raise UsageError("不支持的任务类型。")
 
 
 # ── Pure ASGI Security Middleware & Native Exception Handlers ────────
@@ -338,8 +338,6 @@ class _SecurityMiddleware:
 
 
 def _handle_bili_error(_request: Request, exc: Exception) -> Response:
-    if isinstance(exc, ConfigError):
-        return _err(400, str(exc.code), exc.message)
     if isinstance(exc, BiliError):
         status = 401 if exc.code in {ErrorCode.AUTH_NOT_LOGGED_IN, ErrorCode.AUTH_EXPIRED} else 400
         return _err(status, str(exc.code), exc.message)
@@ -494,7 +492,7 @@ async def _post_classify(request: Request) -> Response:
     if raw is None:
         raw = ""
     elif not isinstance(raw, str):
-        raise ConfigError(ErrorCode.CONFIG_INVALID, "参数 text 必须是字符串。")
+        raise UsageError("参数 text 必须是字符串。")
     parsed = parse_user_input(raw)
     if parsed.kind == "batch":
         text_out = BatchManifest(targets=parsed.items, subdir=parsed.subdir).to_text()
@@ -517,7 +515,7 @@ async def _post_resolve(request: Request) -> Response:
     body = await _read_json(request)
     target = _opt_str(body, "target")
     if not target:
-        raise ConfigError(ErrorCode.CONFIG_INVALID, "视频链接不能为空。")
+        raise UsageError("视频链接不能为空。")
     validate_video_target(target)
 
     def _do() -> dict[str, Any]:
@@ -543,11 +541,9 @@ def _enqueue_task(
         targets = [single] if single else []
         subdir = _opt_str(body, "subdir")
     if not targets:
-        raise ConfigError(ErrorCode.CONFIG_INVALID, "请输入至少一个视频链接或 BV 号。")
+        raise UsageError("请输入至少一个视频链接或 BV 号。")
     if len(targets) > MAX_SCOPE_SEARCH_LIMIT:
-        raise ConfigError(
-            ErrorCode.CONFIG_INVALID, f"单次最多处理 {MAX_SCOPE_SEARCH_LIMIT} 条目标。"
-        )
+        raise UsageError(f"单次最多处理 {MAX_SCOPE_SEARCH_LIMIT} 条目标。")
     if len(targets) == 1:
         validate_video_target(targets[0])
 
@@ -570,7 +566,7 @@ async def _post_digest_preview(request: Request) -> Response:
     body = await _read_json(request)
     target = _opt_str(body, "target")
     if not target:
-        raise ConfigError(ErrorCode.CONFIG_INVALID, "视频链接不能为空。")
+        raise UsageError("视频链接不能为空。")
     validate_video_target(target)
     req = _build_digest_request(ctx.config, ctx.security, body)
 
@@ -614,9 +610,7 @@ async def _post_search(request: Request) -> Response:
     scope = _opt_str(body, "scope")
     keyword = _opt_str(body, "keyword") or ""
     if not scope and not keyword:
-        raise ConfigError(
-            ErrorCode.CONFIG_INVALID, "请输入搜索关键词或合集/收藏夹/UP 空间范围链接。"
-        )
+        raise UsageError("请输入搜索关键词或合集/收藏夹/UP 空间范围链接。")
     if scope:
         validate_scope_target(scope, allow_bare_uid=True)
 
@@ -768,7 +762,7 @@ async def _post_desktop_reveal(request: Request) -> Response:
     body = await _read_json(request)
     raw_path = _opt_str(body, "path")
     if not raw_path:
-        raise ConfigError(ErrorCode.CONFIG_INVALID, "路径不能为空。")
+        raise UsageError("路径不能为空。")
     allowed = _is_reveal_path_allowed(ctx, raw_path)
     if allowed is None:
         return _err(403, "FORBIDDEN_PATH", "仅允许打开当前输出目录或本次下载产物所在路径。")
