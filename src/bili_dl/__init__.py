@@ -136,7 +136,7 @@ from .targets import (
     read_batch_manifest,
 )
 
-__version__ = "1.5.6"
+__version__ = "2.0.0"
 
 __all__ = [
     "COMMENT_DEPTH_PRESETS",

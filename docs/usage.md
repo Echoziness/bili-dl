@@ -2,7 +2,7 @@
 
 [返回项目首页](../README.md)
 
-[安装与升级](#安装与升级) · [登录与会话](#登录与会话) · [下载与命名](#下载与命名) · [字幕与评论](#字幕与评论) · [本地网页界面](#本地网页界面) · [全屏交互界面](#全屏交互界面) · [配置与目录](#配置与目录) · [Python SDK](#python-sdk) · [从 0.5.x 升级到 1.0](#从-05x-升级到-10) · [常见问题](#常见问题)
+[安装与升级](#安装与升级) · [登录与会话](#登录与会话) · [下载与命名](#下载与命名) · [字幕与评论](#字幕与评论) · [本地网页界面](#本地网页界面) · [全屏交互界面](#全屏交互界面) · [配置与目录](#配置与目录) · [Python SDK](#python-sdk) · [升级指南](#从-1x-升级到-20) · [常见问题](#常见问题)
 
 ## 安装与升级
 
@@ -96,7 +96,7 @@ bili-dl digest BV1ra411d7xU --stdout                         # 直接输出到�
 bili-dl digest --batch urls.txt
 ```
 
-- `digest` 默认输出单后缀 `{title} [{bvid}].md` 极简结构化文本（零冗余装饰、比缩进 JSON 省约一半 Token、在编辑器和 AI 平台中均易读），汇总视频元信息、`[00:00]` 字幕正文（无官方字幕时诚实标注 `unavailable`）与高信噪比有界评论（标注 `[置顶]` / `[UP]` / `[UP赞]` 与截断状态）；需要机器解析字段时可加 `--format json` 或调用 Python SDK `build_digest()`。不做无上限全量拉取，需要全量评论请使用 `comments` 子命令。
+- `digest` 默认输出单后缀 `{title} [{bvid}].md` 极简结构化视频文稿（零冗余装饰、比缩进 JSON 省约一半 Token、在编辑器和 AI 平台中均易读），汇总视频元信息、`[00:00]` 字幕正文（无官方字幕时诚实标注 `unavailable`）与高信噪比有界评论（标注 `[置顶]` / `[UP]` / `[UP赞]` 与截断状态）；需要机器解析字段时可加 `--format json` 或调用 Python SDK `build_digest()`。不做无上限全量拉取，需要全量评论请使用 `comments` 子命令。
 - 字幕接口 `/x/player/wbi/v2` 自动使用 WBI 签名；字幕 CDN、封面原图与 `b23.tv` 短链解析绝不携带登录 Cookie。默认取首条可用轨道，支持按语言优先级匹配或 `--all-subs`。
 - 评论默认导出阅读友好的精简字段（`--full` 保留原始字段，两种模式均去掉嵌套回复预览），主评论默认上限 `--limit 200`（显式 `--limit 0` 表示不限，避免热门视频深度翻页触发风控）；开启 `--with-replies` 时跳过 `rcount == 0` 的主评并按 `--reply-limit`（默认 20，`0` 不限）受控节流拉取楼中楼，结果写入 `.comments.tree.json`（`kind: "comment_tree"`）。失败或 Ctrl+C 保留已有旧文件。
 
@@ -176,6 +176,17 @@ with BiliClient(credential=Credential(sessdata="...", bili_jct="...")) as client
 ```
 
 `BiliClient` 零 UI 依赖、无全局状态，支持 `FileSessionStore`、`MemorySessionStore` 或自定义 `SessionStore`，可在异步 TUI / GUI / 服务的工作线程中安全运行并通过 `CancelToken` 与 `EventSink` 与调用方通信。
+
+## 从 1.x 升级到 2.0
+
+`2.0.0` 将列表提取统一为检索体系并完成三桶落盘架构，以下变更需升级用户留意：
+
+| 变更项 | 1.x | 2.0.0 |
+| --- | --- | --- |
+| 列表与检索命令 | `bili-dl list SCOPE_URL` | 统一 `bili-dl search`（支持全站视频/UP、UP 合集总览、范围筛选、`--save` / `--manifest`） |
+| 默认三桶目录 | `bilibili_videos` / `bilibili_audio` | `bili_videos` / `bili_audio` / `bili_docs`（视频文稿、评论 JSON、批量清单 `.txt` 独立归档；`config.toml` 新增 `[paths] doc_dir`） |
+| 合集批量归档 | 平铺输出到根目录 | 范围清单自动附带 `# @dir: <标题>`，批量执行自动在三桶建同名子目录（加 `--flat` 忽略） |
+| Python SDK | `fetch_list()` / `save_list()` / `export_list()` / `VideoList` | `search()` / `save_search()` / `export_search()` / `SearchResult` |
 
 ## 从 0.5.x 升级到 1.0
 

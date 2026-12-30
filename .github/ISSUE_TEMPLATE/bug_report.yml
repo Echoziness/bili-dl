@@ -14,7 +14,7 @@ body:
     attributes:
       label: bili-dl 版本（`bili-dl -V`）
       description: 便携包用户可在应用内设置页或压缩包文件名中查看版本号。
-      placeholder: "bili-dl 1.5.6"
+      placeholder: "bili-dl 2.0.0"
     validations:
       required: true
 

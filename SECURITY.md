@@ -2,12 +2,12 @@
 
 ## Supported Versions
 
-安全修复仅针对当前最新的 `1.5.x` 稳定版本发布：
+安全修复仅针对当前最新的 `2.0.x` 稳定版本发布：
 
 | Version | Supported |
 | ------- | --------- |
-| 1.5.x   | Yes       |
-| < 1.5   | No        |
+| 2.0.x   | Yes       |
+| < 2.0   | No        |
 
 ## Local Session & Transport Security Model
 

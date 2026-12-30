@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Breaking (CLI / SDK / Default Paths — target `v2.0.0`)
+## [2.0.0] - 2026-12-30
+
+### Breaking (CLI / SDK / Default Paths)
 
 - **Unified search engine replaces `list`**:
   - Removed CLI `bili-dl list`, `targets/lists.py`, `content/lists.py`, `BiliClient.fetch_list()` / `save_list()` / `export_list()`, `ListKind`, `ListRequest`, `ListItem`, `VideoList`, `ArtifactKind.LIST`, and Web `/api/tasks/list*`.
@@ -32,9 +34,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Renamed Chinese UI/docs copy for `digest`**: Updated Chinese UI labels and documentation from 「AI 摘要」 to **「视频文稿」** (CLI/SDK `digest` symbols unchanged).
-- **CI determinism & atomic release pipeline** (`.github/workflows/ci.yml`, `.github/workflows/publish.yml`):
-  - Unified all CI jobs (`lint`, `test` matrix, `coverage`) onto `uv sync --locked` so pull-request checks match the locked release environment.
+- **Refreshed README visuals & lean `--help`-driven AI Agent Skill**: Re-rendered light/dark Web, Unified Search, and TUI showcase screenshots (`docs/assets/`), streamlined `skills/bili-dl/SKILL.md` to guide agents to `--help` on demand, and aligned CLI `--json` help text with the single-JSON query vs. NDJSON task contract.
+- **CI determinism, atomic release pipeline & license metadata** (`.github/workflows/ci.yml`, `.github/workflows/publish.yml`, `LICENSE`):
+  - Unified all CI jobs (`lint`, `test` matrix, `coverage`) onto `uv sync --locked` and upgraded GitHub Actions to Node 24 (`actions/checkout`, `setup-python`, `setup-uv`, `upload/download-artifact`), removing Dependabot PR noise.
   - Split `publish.yml` into pre-publish `build-dist` + `build-windows` verification gates so PyPI publication only runs after both Python distributions and the Windows portable bundle succeed.
+  - Restored canonical MIT `LICENSE` text for GitHub SPDX detection.
 
 ### Fixed
 
@@ -1213,7 +1217,8 @@ the system *larger* without making it *simpler*.
 - `--version` is now exposed as `-V` (capital), since `-v` is taken by
   `--video`. Matches yt-dlp / curl / pip convention.
 
-[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v1.5.6...HEAD
+[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/Echoziness/bili-dl/compare/v1.5.6...v2.0.0
 [1.5.6]: https://github.com/Echoziness/bili-dl/compare/v1.5.5...v1.5.6
 [1.5.5]: https://github.com/Echoziness/bili-dl/compare/v1.5.4...v1.5.5
 [1.5.4]: https://github.com/Echoziness/bili-dl/compare/v1.5.3...v1.5.4

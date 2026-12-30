@@ -41,7 +41,7 @@
 - **本地 Web 会话边界**：`launch_token` 保持**进程生命周期内可复用**且不设短 Session TTL（桌面与 CLI 用户会从终端反复点击 `/?token=...` 或长时间后台挂起 `bili-dl.exe`，改为一次性消费或短 TTL 会直接破坏正常体验；进程退出即自动销毁全部随机令牌与内存会话）。
 - **媒体流重定向不设私有 IP 黑名单**：`core/http.py::stream_get()` 消费经 TLS 校验的官方 `playurl` 并走无 Cookie `http.public()`，不做 DNS 私有/保留 IP 拦截，避免误杀透明代理、Clash Fake-IP（`198.18.0.0/15`）或校园网边缘缓存用户。
 - **不在免费云 CI 跑 B 站定时真网探针**：GitHub Actions（Azure 机房 IP）实测访问 `/x/web-interface/view` 即被 B 站 WAF 返回 `HTTP 412`，真网只读探针统一在本机宽带运行 `uv run python scripts/live_smoke.py`。
-- **克制架构与打包边界**：不引入 Node/React/Vitest 前端构建链；不做激进多线程分片下载；公开前端任务队列默认 `max_workers=1`（FIFO 防风控，Core/SDK 保留并发能力）；`1.5.x` 保持单包开箱全功能（不拆 `[tui]`/`[web]` 可选依赖）；不为了压文件行数硬拆已满足 `C901 <= 18` 的 `web/app.py`、`content/digest.py`、`tui/app.py`。
+- **克制架构与打包边界**：不引入 Node/React/Vitest 前端构建链；不做激进多线程分片下载；公开前端任务队列默认 `max_workers=1`（FIFO 防风控，Core/SDK 保留并发能力）；`2.x` 保持单包开箱全功能（不拆 `[tui]`/`[web]` 可选依赖）；不为了压文件行数硬拆已满足 `C901 <= 18` 的 `web/app.py`、`content/digest.py`、`tui/app.py`。
 
 ## 架构与关键行为摘要
 
@@ -89,10 +89,10 @@ uv run coverage report --include="src/bili_dl/*" --fail-under=80
 
 涉及提交、推送、标签和外部发布的步骤须有对应授权。前一步检查未通过，不进入后一步。
 
-- **版本纪律（自 `v1.5.6` `Production/Stable` 起）**：
-  - `1.5.x`（Patch）：仅限 Bugfix、B 站协议适配、内部重构与工程/文档优化，**严守 `tests/test_architecture_guard.py` 公开 SDK 契约快照，零破坏性变更**；
-  - `1.6.0+`（Minor）：向后兼容的新功能与新选项（契约只增不减）；
-  - `2.0.0`（Major）：仅当确需破坏性变更公开 SDK/CLI 契约时升级。
+- **版本纪律（自 `v2.0.0` `Production/Stable` 起）**：
+  - `2.0.x`（Patch）：仅限 Bugfix、B 站协议适配、内部重构与工程/文档优化，**严守 `tests/test_architecture_guard.py` 公开 SDK 契约快照，零破坏性变更**；
+  - `2.1.0+`（Minor）：向后兼容的新功能与新选项（契约只增不减）；
+  - `3.0.0`（Major）：仅当确需破坏性变更公开 SDK/CLI 契约时升级。
 - **提交与发版解耦**：日常改动先攒在 `main` 与 `CHANGELOG.md` 的 `[Unreleased]`，不因小修频繁打 tag。
 - **便携包 FFmpeg 长期源**：`packaging/build_windows.py` 优先从本仓库非 Latest 长期归档 Release（`deps-ffmpeg-8.1`，tag 严禁以 `v` 开头且必须 `--latest=false`）拉取固定 SHA-256 的纯 LGPL FFmpeg 并回退 BtbN 上游。
 - **发版步骤**：
