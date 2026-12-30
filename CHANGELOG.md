@@ -10,16 +10,25 @@ introduce new features and may include small, clearly documented breaking adjust
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-30
+
+### Breaking (CLI / SDK)
+
+- **Stateless two-phase QR login (`auth/qr.py`, `cli/commands/auth.py`)**:
+  - Moved headless `--qr-image` out of blocking `bili-dl auth login` into dedicated non-blocking `bili-dl auth qr-init [--qr-image PNG]` + `bili-dl auth qr-complete KEY [--wait SEC]`; interactive `bili-dl auth login` now strictly requires a TTY (preventing turn-based AI agent deadlocks).
+  - Simplified `QrSession` into a pure immutable stateless value object (`url`, `key`, `warnings`; removed live `http` handle and context-manager methods).
+- **Removed unused `RequestDefaults.for_action()` monolith** (`core/requests.py`): callers construct typed requests directly via orthogonal `RequestDefaults.{media,subtitle,cover,comments,digest,search}()` methods.
+
+### Added
+
+- Added `BiliClient.start_qr_login()` / `complete_qr_login()`, `QrPendingError` (`ErrorCode.AUTH_QR_PENDING`, distinguishing unscanned vs. scanned-awaiting-confirmation without falsely reporting expiration), and pure dependency-free display formatters in `core/formatters.py`.
+
 ### Changed
 
 - **Versioning policy switched to [EffVer](https://effver.org/)**: `PATCH` releases stay strictly zero-effort and backwards-compatible; `MINOR` releases allow small, clearly documented breaking improvements; `MAJOR` releases are reserved for high-effort architectural transitions.
-- **Stateless two-phase QR login architecture (`auth/qr.py`, `auth/service.py`, `client.py`, `cli/commands/auth.py`)**:
-  - Simplified `QrSession` into a pure immutable stateless value object (`url`, `key`, `warnings`; removed live `http` socket handle) and unified QR login around `start_qr_login()` + `poll_qr_login()` (`AuthService.login_qr()` now directly composes `start_qr_login()` and `complete_qr_login()`).
-  - Added `BiliClient.start_qr_login()` / `complete_qr_login()` and `QrPendingError` (`ErrorCode.AUTH_QR_PENDING`, distinguishing unscanned vs. scanned-awaiting-confirmation without falsely reporting expiration).
-  - Split CLI non-interactive cloud QR login out of blocking `auth login` into dedicated stateless subcommands: `bili-dl auth qr-init [--qr-image PNG]` (immediate non-blocking return) and `bili-dl auth qr-complete KEY [--wait SEC]` (default 15s grace window; `--wait 0` single-shot check). Interactive `bili-dl auth login` now strictly requires a TTY so cloud AI agents can never deadlock on a 180s poll.
 - **Cross-layer architecture cleanup & hardened test/guard suite**:
-  - Consolidated duplicated display formatters (`compact_path`, `format_bytes`, `format_speed`, `format_duration`, `format_count`) into `core/formatters.py`, unified CLI batch task execution (`execute_cli_tasks`, `resolve_cli_targets`, `resolve_conflict`) across `download`/`cover`/`comments`/`digest`/`search`, removed the 19-arg `RequestDefaults.for_action()` monolith, decomposed top-complexity functions (`render_search_manifest`, `SubtitleService.download`, `resolve_video_meta`, `download_to_staging`, `mux_dash_streams`) so all production code stays within `C901 <= 15`, simplified `prepare_web_server()` config-box wiring, sanitized unexpected TUI QR modal errors, and aligned legacy `list*` Web static identifiers to `scope*`.
-  - Hardened `tests/test_architecture_guard.py` (27 guards, including full `BiliClient` signature/return & public dataclass field snapshots, alias-aware exception string checks, generic `*Service`/`.sign()` interception, and a zero-build Web static API-route / DOM-ID / DOM-XSS guard), expanded protocol/fs/renewal/CLI seam tests, and upgraded CI coverage to `--branch --fail-under=80`.
+  - Unified QR login around `start_qr_login()` + `poll_qr_login()` (`AuthService.login_qr()` composes `start_qr_login()` and `complete_qr_login()`), consolidated display formatters (`compact_path`, `format_bytes`, `format_speed`, `format_duration`, `format_count`) into `core/formatters.py`, unified CLI batch execution (`execute_cli_tasks`, `resolve_cli_targets`, `resolve_conflict`), decomposed top-complexity functions so all production code stays within `C901 <= 15`, simplified `prepare_web_server()` config-box wiring, sanitized unexpected TUI QR modal errors, and aligned legacy `list*` Web static identifiers to `scope*`.
+  - Hardened `tests/test_architecture_guard.py` (27 guards, including full `BiliClient` signature/return & 50-dataclass field snapshots, alias-aware exception checks, generic `*Service`/`.sign()` interception, and a zero-build Web static API-route / DOM-ID / DOM-XSS guard), expanded protocol/fs/renewal/CLI seam tests, and upgraded CI coverage to `--branch --fail-under=80`.
 
 ### Fixed
 
@@ -1236,7 +1245,8 @@ the system *larger* without making it *simpler*.
 - `--version` is now exposed as `-V` (capital), since `-v` is taken by
   `--video`. Matches yt-dlp / curl / pip convention.
 
-[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/Echoziness/bili-dl/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/Echoziness/bili-dl/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/Echoziness/bili-dl/compare/v1.5.6...v2.0.0
 [1.5.6]: https://github.com/Echoziness/bili-dl/compare/v1.5.5...v1.5.6
 [1.5.5]: https://github.com/Echoziness/bili-dl/compare/v1.5.4...v1.5.5
