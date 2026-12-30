@@ -17,7 +17,6 @@ from bili_dl.core import (
     ArtifactEvent,
     ArtifactKind,
     BatchResult,
-    BiliHttpClient,
     ConflictPolicy,
     ErrorCode,
     ErrorInfo,
@@ -551,15 +550,37 @@ def test_auth_cli_status_login_and_logout(monkeypatch: pytest.MonkeyPatch, tmp_p
                 auto_renewal_enabled=True,
             )
 
+        def start_qr_login(self) -> QrSession:
+            captured.append({"op": "qr_init"})
+            return QrSession(
+                url="https://passport.bilibili.com/scan?qrcode_key=init_key_1",
+                key="init_key_1",
+            )
+
+        def complete_qr_login(
+            self,
+            qrcode_key: str,
+            *,
+            wait_seconds: float = 15.0,
+            on_scanned: Any = None,
+            **_kw: Any,
+        ) -> LoginResult:
+            captured.append({"op": "qr_complete", "key": qrcode_key, "wait": wait_seconds})
+            if qrcode_key == "pending_key":
+                from bili_dl.core import QrPendingError
+
+                raise QrPendingError(scanned=True)
+            if on_scanned is not None:
+                on_scanned()
+            return LoginResult(uname="bob", auto_renewal_enabled=True)
+
         def login_qr(self, *, on_session: Any, on_scanned: Any, **_kw: Any) -> LoginResult:
-            with BiliHttpClient() as http:
-                on_session(
-                    QrSession(
-                        url="https://passport.bilibili.com/scan?qrcode_key=abc",
-                        key="abc",
-                        http=http,
-                    )
+            on_session(
+                QrSession(
+                    url="https://passport.bilibili.com/scan?qrcode_key=abc",
+                    key="abc",
                 )
+            )
             on_scanned()
             return LoginResult(uname="bob", auto_renewal_enabled=True)
 
@@ -574,27 +595,43 @@ def test_auth_cli_status_login_and_logout(monkeypatch: pytest.MonkeyPatch, tmp_p
     assert r_status_json.exit_code == 0 and json.loads(r_status_json.stdout)["uname"] == "bob"
     assert runner.invoke(cli, ["auth", "status", "--proxy", "http://127.0.0.1:7890"]).exit_code == 0
 
+    # Interactive auth login rejects non-TTY shells immediately to prevent agent deadlocks
+    assert runner.invoke(cli, ["auth", "login"]).exit_code == 2
+    assert runner.invoke(cli, ["auth", "login", "--url-only", "--json"]).exit_code == 2
+
+    # Interactive auth login succeeds when stdin is a TTY
+    monkeypatch.setattr("bili_dl.cli.commands.auth._is_interactive_tty", lambda: True)
     r_login = runner.invoke(cli, ["auth", "login", "--url-only", "--json"])
     assert r_login.exit_code == 0
     events = [json.loads(line) for line in r_login.stdout.strip().splitlines()]
     assert [e["event"] for e in events] == ["qr_session", "qr_scanned", "login_result"]
     assert events[-1]["uname"] == "bob"
+    monkeypatch.setattr("bili_dl.cli.commands.auth._is_interactive_tty", lambda: False)
 
-    # Non-interactive PNG + URL login (cloud AI / headless shell)
+    # Stateless two-phase login works in non-TTY shells (cloud AI / automation)
     qr_png = tmp_path / "qr" / "login.png"
-    r_png = runner.invoke(cli, ["auth", "login", "--qr-image", str(qr_png), "--json"])
-    assert r_png.exit_code == 0
-    png_events = [json.loads(line) for line in r_png.stdout.strip().splitlines()]
-    assert png_events[0]["event"] == "qr_session"
-    assert Path(png_events[0]["qr_image"]) == qr_png.resolve()
+    r_init = runner.invoke(cli, ["--json", "auth", "qr-init", "--qr-image", str(qr_png)])
+    assert r_init.exit_code == 0
+    init_obj = json.loads(r_init.stdout)
+    assert init_obj["qrcode_key"] == "init_key_1"
+    assert Path(init_obj["qr_image"]) == qr_png.resolve()
     assert qr_png.is_file() and qr_png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
 
-    # Non-interactive human mode with --qr-image is permitted; bare non-TTY login still exits 2
     qr_png2 = tmp_path / "login2.png"
-    r_human_png = runner.invoke(cli, ["auth", "login", "--qr-image", str(qr_png2)])
-    assert r_human_png.exit_code == 0 and qr_png2.is_file()
-    r_bare_non_tty = runner.invoke(cli, ["auth", "login"])
-    assert r_bare_non_tty.exit_code == 2
+    r_init_human = runner.invoke(cli, ["auth", "qr-init", "--qr-image", str(qr_png2)])
+    assert r_init_human.exit_code == 0 and qr_png2.is_file()
+
+    r_complete = runner.invoke(cli, ["--json", "auth", "qr-complete", "init_key_1", "--wait", "0"])
+    assert r_complete.exit_code == 0
+    comp_events = [json.loads(line) for line in r_complete.stdout.strip().splitlines()]
+    assert [e["event"] for e in comp_events] == ["qr_scanned", "login_result"]
+    assert captured[-1] == {"op": "qr_complete", "key": "init_key_1", "wait": 0.0}
+
+    r_pending = runner.invoke(cli, ["--json", "auth", "qr-complete", "pending_key", "--wait", "0"])
+    assert r_pending.exit_code == 3
+    err_obj = json.loads(r_pending.stdout)
+    assert err_obj["event"] == "error" and err_obj["code"] == "auth_qr_pending"
+    assert err_obj["details"] == {"scanned": True}
 
     r_logout = runner.invoke(cli, ["auth", "logout"])
     assert r_logout.exit_code == 0 and captured[-1] == {"op": "logout"}

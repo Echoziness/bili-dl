@@ -26,8 +26,10 @@ from bili_dl.core import (
     BiliHttpClient,
     CancelledError,
     CancelToken,
+    ConfigError,
     NotLoggedInError,
     QrExpiredError,
+    QrPendingError,
     SessionExpiredError,
     WarningInfo,
 )
@@ -64,19 +66,22 @@ def test_qr_login_polls_through_scanned_to_success() -> None:
         )
 
     scanned_events: list[int] = []
-    with start_qr_login(transport=httpx.MockTransport(handler)) as session:
-        payload = poll_qr_login(
-            session,
-            on_scanned=lambda: scanned_events.append(1),
-            poll_interval=0.0,
-        )
+    transport = httpx.MockTransport(handler)
+    session = start_qr_login(transport=transport)
+    assert "<redacted>" in repr(session) and "k123" not in repr(session)
+    payload = poll_qr_login(
+        session,
+        transport=transport,
+        on_scanned=lambda: scanned_events.append(1),
+        poll_interval=0.0,
+    )
     assert scanned_events == [1]
     assert payload.credential.sessdata == "qr_sess"
     assert payload.credential.bili_jct == "qr_csrf"
     assert payload.refresh_token == "qr_rt"
 
 
-def test_qr_login_handles_expired_and_cancel() -> None:
+def test_qr_login_handles_expired_pending_validation_and_cancel() -> None:
     def expired_handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/qrcode/generate"):
             return httpx.Response(
@@ -91,19 +96,76 @@ def test_qr_login_handles_expired_and_cancel() -> None:
             )
         return httpx.Response(200, json={"code": 0, "data": {"code": 86038}})
 
-    with (
-        start_qr_login(transport=httpx.MockTransport(expired_handler)) as exp_session,
-        pytest.raises(QrExpiredError),
-    ):
-        poll_qr_login(exp_session, poll_interval=0.0)
+    exp_transport = httpx.MockTransport(expired_handler)
+    exp_session = start_qr_login(transport=exp_transport)
+    with pytest.raises(QrExpiredError):
+        poll_qr_login(exp_session, transport=exp_transport, poll_interval=0.0)
 
     token = CancelToken()
     token.cancel()
-    with (
-        start_qr_login(transport=httpx.MockTransport(expired_handler)) as cancel_session,
-        pytest.raises(CancelledError),
-    ):
-        poll_qr_login(cancel_session, cancel=token, poll_interval=1.0)
+    with pytest.raises(CancelledError):
+        poll_qr_login(exp_session, transport=exp_transport, cancel=token, poll_interval=1.0)
+
+    # Stateless two-phase: bounded wait_seconds distinguishes unscanned vs scanned pending
+    pending_transport = httpx.MockTransport(
+        lambda _req: httpx.Response(200, json={"code": 0, "data": {"code": 86101}})
+    )
+    with pytest.raises(QrPendingError) as exc_unscanned:
+        poll_qr_login("k123", transport=pending_transport, wait_seconds=0.0)
+    assert exc_unscanned.value.scanned is False
+    assert exc_unscanned.value.details == {"scanned": False}
+
+    scanned_transport = httpx.MockTransport(
+        lambda _req: httpx.Response(200, json={"code": 0, "data": {"code": 86090}})
+    )
+    with pytest.raises(QrPendingError) as exc_scanned:
+        poll_qr_login("k123", transport=scanned_transport, wait_seconds=0.0)
+    assert exc_scanned.value.scanned is True
+    assert exc_scanned.value.details == {"scanned": True}
+
+    # Invalid qrcode_key and out-of-range wait_seconds fail fast before network
+    with pytest.raises(AuthError):
+        poll_qr_login("bad key!\n", transport=pending_transport, wait_seconds=0.0)
+    with pytest.raises(ConfigError):
+        poll_qr_login("k123", transport=pending_transport, wait_seconds=-1.0)
+    with pytest.raises(ConfigError):
+        poll_qr_login("k123", transport=pending_transport, wait_seconds=999.0)
+
+
+def test_auth_service_stateless_two_phase_qr_login() -> None:
+    store = MemorySessionStore()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/qrcode/generate"):
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "url": "https://passport.bilibili.com/scan?qrcode_key=two_phase_key",
+                        "qrcode_key": "two_phase_key",
+                    },
+                },
+            )
+        if request.url.path.endswith("/qrcode/poll"):
+            assert request.url.params.get("qrcode_key") == "two_phase_key"
+            return httpx.Response(
+                200,
+                headers=[
+                    ("set-cookie", "SESSDATA=s2; Domain=.bilibili.com; Path=/; Secure"),
+                    ("set-cookie", "bili_jct=j2; Domain=.bilibili.com; Path=/; Secure"),
+                ],
+                json={"code": 0, "data": {"code": 0, "refresh_token": "rt2"}},
+            )
+        return httpx.Response(200, json={"code": 0, "data": {"isLogin": True, "uname": "cloud_u"}})
+
+    svc = AuthService(store, transport=httpx.MockTransport(handler))
+    session = svc.start_qr_login()
+    assert session.key == "two_phase_key"
+    result = svc.complete_qr_login(session.key, wait_seconds=0.0)
+    assert result.uname == "cloud_u" and result.auto_renewal_enabled is True
+    saved = store.load()
+    assert saved is not None and saved.credential.sessdata == "s2"
 
 
 def test_correspond_path_produces_rsa_oaep_hex() -> None:

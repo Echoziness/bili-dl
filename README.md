@@ -91,7 +91,7 @@ bili-dl comments BV1ra411d7xU --with-replies      # 导出主评论与完整楼�
 - **安全省心、防误操作**：扫码后自动按需续期，不需要导出浏览器 Cookie；登录会话按系统级安全策略本机加密/隔离保存，退出登录同步吊销远端会话；默认跳过已存在文件，避免意外覆盖。
 
 ### 给 AI 与自动化用：脚本化 CLI、结构干净
-- **专为脚本与 AI Agent 设计的 CLI**：全部功能均可通过清晰的命令行子命令无交互调用，支持 `--stdout` / `--manifest` 管道直出、`--json` 结构化输出（只读查询输出单个 JSON 对象，落盘/登录任务输出 NDJSON 事件流）、无交互云端登录（`auth login --qr-image qr.png`）与明确退出码（`0` 成功 / `1` 失败 / `2` 参数错误 / `3` 未登录 / `130` 取消），天然适配 Shell 脚本、定时任务与各类 AI Coding Agent。
+- **专为脚本与 AI Agent 设计的 CLI**：全部功能均可通过清晰的命令行子命令无交互调用，支持 `--stdout` / `--manifest` 管道直出、`--json` 结构化输出（只读/无状态查询输出单个 JSON 对象，落盘/登录任务输出 NDJSON 事件流）、无阻塞两段式云端登录（`auth qr-init --qr-image qr.png` → `auth qr-complete <key>`）与明确退出码（`0` 成功 / `1` 失败 / `2` 参数错误 / `3` 未登录 / `130` 取消），天然适配 Shell 脚本、定时任务与各类 AI Coding Agent。
 - **端到端统一检索（`search`）**：一个命令覆盖全站视频/UP 主搜索、UP 合集总览、合集/系列/收藏夹/稍后再看与空间投稿筛选（`--in`、`--type`、`--sort`、`--save`、`--manifest`、`--json`），支持 `space.bilibili.com/<uid>/lists?sid=<id>` 等全形态链接，让 AI Agent 先精准找源再按需抓取。
 - **一条命令拿到完整视频文稿（`digest`）**：把视频简介、带 `[00:00]` 时间戳的字幕与精选热评/楼中楼去噪后合并为单份极简结构化 `.md` 文稿（比缩进 JSON 省一半 Token，人眼直读与喂给 AI 俱佳；脚本需要时可加 `--format json`），按档位控制评论深度，避免全量拉取撑爆上下文或触发风控。
 - **开箱可用的 Agent Skill 与 Python SDK**：仓库内置标准 [Agent Skill (`skills/bili-dl/SKILL.md`)](https://github.com/Echoziness/bili-dl/blob/main/skills/bili-dl/SKILL.md)，可直接交给 Claude Code、Cursor、Codex 等 AI Agent 使用；Python 开发者也能通过 `BiliClient` 直接在代码或工作流中集成全部能力。
@@ -219,7 +219,7 @@ with BiliClient(credential=cred, proxy="socks5://127.0.0.1:1080") as client:
 | 查看视频元信息 / 下载高清封面 | `bili-dl info URL` / `bili-dl cover URL` |
 | 导出评论 / 回复树 / 指定楼中楼（默认上限 200，`--limit 0` 不限） | `bili-dl comments URL` / `--with-replies` / `--root ROOT_ID` |
 | 批量下载 / 批量导文稿 / 批量导评论（自动按 `# @dir:` 分文件夹，加 `--flat` 关闭） | `bili-dl download --batch urls.txt` / `digest --batch` / `comments --batch` |
-| 扫码登录 / 查看状态 / 退出登录 | `bili-dl auth login`（无交互/云端可加 `--qr-image qr.png`）/ `bili-dl auth status` / `bili-dl auth logout` |
+| 扫码登录 / 无阻塞两段式登录 / 状态 / 退出 | `bili-dl auth login` / `auth qr-init --qr-image qr.png` → `auth qr-complete KEY` / `auth status` / `auth logout` |
 | 初始化 / 查看配置 | `bili-dl config init` / `bili-dl config show` / `bili-dl config path` |
 | 脚本与 Agent 结构化 JSON 输出 | `bili-dl --json search "关键词"` / `bili-dl --json download URL` |
 

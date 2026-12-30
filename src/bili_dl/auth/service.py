@@ -156,26 +156,31 @@ class AuthService:
             return ValidationInfo(valid=True, online_verified=True, uname=uname, mid=mid)
         return ValidationInfo(valid=False, online_verified=True)
 
-    def login_qr(
+    def start_qr_login(self) -> qr.QrSession:
+        """Phase 1 of stateless QR login: issue a QR session and close its socket immediately."""
+        return qr.start_qr_login(proxy=self.proxy, transport=self._transport)
+
+    def complete_qr_login(
         self,
+        qrcode_key: str,
         *,
-        on_session: Callable[[qr.QrSession], None],
+        wait_seconds: Optional[float] = qr.DEFAULT_QR_COMPLETE_WAIT,
         on_scanned: Optional[Callable[[], None]] = None,
         cancel: Optional[CancelToken] = None,
         poll_interval: float = qr.QR_POLL_INTERVAL,
-        max_polls: int = qr.QR_MAX_POLLS,
+        max_polls: Optional[int] = None,
     ) -> LoginResult:
-        """Execute isolated Web QR login, validate online, then atomically persist."""
-        with qr.start_qr_login(proxy=self.proxy, transport=self._transport) as session:
-            on_session(session)
-            polled = qr.poll_qr_login(
-                session,
-                cancel=cancel,
-                on_scanned=on_scanned,
-                poll_interval=poll_interval,
-                max_polls=max_polls,
-            )
-
+        """Phase 2 of stateless QR login: exchange a confirmed ``qrcode_key``, validate, and persist."""
+        polled = qr.poll_qr_login(
+            qrcode_key,
+            proxy=self.proxy,
+            transport=self._transport,
+            cancel=cancel,
+            on_scanned=on_scanned,
+            poll_interval=poll_interval,
+            wait_seconds=wait_seconds,
+            max_polls=max_polls,
+        )
         validation = self.validate_credential(polled.credential, allow_degrade=False)
         if not validation.valid:
             raise AuthError(ErrorCode.AUTH_QR_FAILED, "新会话未通过登录验证，未改动现有会话")
@@ -210,6 +215,27 @@ class AuthService:
             uname=validation.uname or "?",
             auto_renewal_enabled=renewal is not None,
             warnings=tuple(warnings),
+        )
+
+    def login_qr(
+        self,
+        *,
+        on_session: Callable[[qr.QrSession], None],
+        on_scanned: Optional[Callable[[], None]] = None,
+        cancel: Optional[CancelToken] = None,
+        poll_interval: float = qr.QR_POLL_INTERVAL,
+        max_polls: int = qr.QR_MAX_POLLS,
+    ) -> LoginResult:
+        """Interactive single-call QR login composed directly from ``start_qr_login`` + ``complete_qr_login``."""
+        session = self.start_qr_login()
+        on_session(session)
+        return self.complete_qr_login(
+            session.key,
+            wait_seconds=None,
+            on_scanned=on_scanned,
+            cancel=cancel,
+            poll_interval=poll_interval,
+            max_polls=max_polls,
         )
 
     def ensure_session(

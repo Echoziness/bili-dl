@@ -19,7 +19,6 @@ from bili_dl.content.search import SearchResult, VideoItem
 from bili_dl.content.subtitles import SubtitleTrack
 from bili_dl.core.config import AppConfig, PathsConfig
 from bili_dl.core.events import CancelToken, EventSink, ProgressEvent, StageEvent
-from bili_dl.core.http import BiliHttpClient
 from bili_dl.core.models import (
     Artifact,
     ArtifactKind,
@@ -77,19 +76,15 @@ class _FakeClient:
         sess = QrSession(
             url="https://passport.bilibili.com/h5-app/passport/login/scan?qrcode_key=abc",
             key="abc",
-            http=BiliHttpClient(),
         )
-        try:
-            on_session(sess)
-            if self.qr_gate is not None:
-                self.qr_gate.wait(timeout=2.0)
-            if cancel is not None:
-                cancel.raise_if_cancelled("登录已取消")
-            if on_scanned is not None:
-                on_scanned()
-            return LoginResult(uname="qr_user", auto_renewal_enabled=True)
-        finally:
-            sess.close()
+        on_session(sess)
+        if self.qr_gate is not None:
+            self.qr_gate.wait(timeout=2.0)
+        if cancel is not None:
+            cancel.raise_if_cancelled("登录已取消")
+        if on_scanned is not None:
+            on_scanned()
+        return LoginResult(uname="qr_user", auto_renewal_enabled=True)
 
     def resolve_video(self, target: str, *, parts: Optional[str] = None) -> VideoMeta:
         p1 = PageMeta(part=1, cid=101, title="P1", duration_seconds=241)

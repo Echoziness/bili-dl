@@ -91,7 +91,7 @@ bili-dl comments BV1ra411d7xU --with-replies      # Export main comments and nes
 - **Safe by Default**: QR sessions renew automatically without reading browser cookies, are stored securely per OS user (encrypted at rest on Windows, `0600` on POSIX), and revoke remotely on logout; existing files are skipped by default so nothing is overwritten by accident.
 
 ### For AI Agents & Automation: Scriptable CLI, Clean Structure
-- **Scriptable CLI Made for Automation & AI Agents**: Every feature works non-interactively from the command line with `--stdout` / `--manifest` piping, `--json` structured output (single clean JSON object for read-only queries; NDJSON event stream for persistence/login tasks), headless/cloud QR PNG login (`bili-dl auth login --qr-image qr.png`), and predictable exit codes (`0` ok, `1` failed, `2` invalid arguments, `3` auth required, `130` cancelled).
+- **Scriptable CLI Made for Automation & AI Agents**: Every feature works non-interactively from the command line with `--stdout` / `--manifest` piping, `--json` structured output (single clean JSON object for read-only/stateless queries; NDJSON event stream for persistence/login tasks), stateless non-blocking cloud QR login (`auth qr-init --qr-image qr.png` → `auth qr-complete <key>`), and predictable exit codes (`0` ok, `1` failed, `2` invalid arguments, `3` auth required, `130` cancelled).
 - **Unified Discovery (`search`)**: One command searches global videos/creators, lists a creator's collections/series, or extracts bounded manifests from collections (`lists?sid=...`), series, favorites, watch later, and UP spaces (`--in`, `--type`, `--sort`, `--save`, `--manifest`, `--json`).
 - **Single-File Video Digest (`digest`)**: Combines video metadata, `[MM:SS]` subtitles, and bounded top comments/replies into one minimal structured `.md` document (~50% fewer tokens than indented JSON, readable in VS Code / Obsidian / NotebookLM, with optional `--format json`).
 - **Ready-to-Use Agent Skill & Python SDK**: Ships with a standard [Agent Skill (`skills/bili-dl/SKILL.md`)](https://github.com/Echoziness/bili-dl/blob/main/skills/bili-dl/SKILL.md) for Claude Code, Cursor, Codex, and similar coding agents; Python developers can embed `BiliClient` directly in workflows or custom agent tools with optional in-memory credentials.
@@ -219,7 +219,7 @@ with BiliClient(credential=cred, proxy="socks5://127.0.0.1:1080") as client:
 | Inspect video metadata / save HD cover | `bili-dl info URL` / `bili-dl cover URL` |
 | Comments / full reply tree / single thread (default cap 200; `--limit 0` unlimited) | `bili-dl comments URL` / `--with-replies` / `--root ROOT_ID` |
 | Batch download / digest / comments (auto `# @dir:` subfolder, `--flat` to disable) | `bili-dl download --batch urls.txt` / `digest --batch` / `comments --batch` |
-| QR login / status / logout | `bili-dl auth login` (`--qr-image qr.png` for headless/cloud) / `bili-dl auth status` / `bili-dl auth logout` |
+| QR login / stateless headless login / status / logout | `bili-dl auth login` / `auth qr-init --qr-image qr.png` → `auth qr-complete KEY` / `auth status` / `auth logout` |
 | Initialize / inspect config | `bili-dl config init` / `bili-dl config show` / `bili-dl config path` |
 | Structured JSON output for scripts & agents | `bili-dl --json search "query"` / `bili-dl --json download URL` |
 

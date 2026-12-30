@@ -28,9 +28,10 @@ Windows 非技术用户也可直接前往 GitHub Releases 下载免安装便携�
 ## 登录与会话
 
 ```bash
-bili-dl auth login                         # 终端扫码登录（空间不足时自动仅展示确认网址）
-bili-dl auth login --qr-image ./qr.png     # 导出二维码 PNG + 确认网址（适合云端 AI / 无交互终端）
-bili-dl auth login --url-only              # 仅输出确认网址
+bili-dl auth login                         # 交互终端扫码登录（空间不足时自动仅展示确认网址）
+bili-dl auth login --url-only              # 交互终端仅输出确认网址
+bili-dl auth qr-init --qr-image ./qr.png   # 两段式①：生成二维码 PNG + 确认网址 + qrcode_key 后立即退出（云端 AI / 无交互）
+bili-dl auth qr-complete <qrcode_key>      # 两段式②：手机确认后换取会话落盘（默认 --wait 15，--wait 0 瞬检）
 bili-dl auth status                        # 只读查看账号与续期状态
 bili-dl auth logout                        # 吊销远端会话并清除本地 session.json
 ```
@@ -70,7 +71,7 @@ bili-dl download --batch list.txt --overwrite       # 批量下载（自动按 #
 - **统一安全命名**：默认单 P 为 `{title} [{bvid}].ext`，多 P 自动带 `p{part}`（如 `标题 [BVxxx] p2.mp4`），避免同标题或多分 P 互相覆盖。
 - **自定义相对模板**：支持 `--template` 或在 `config.toml` 中配置 `download.filename_template`，可用占位符包括 `{title}`、`{bvid}`、`{aid}`、`{part}`、`{part_title}`、`{owner}`、`{lan}`、`{root_id}`、`{sort}`，支持整数补零（如 `{part:02d}`）与正斜杠子目录（如 `{title} [{bvid}]/{title}`），自动清洗非法字符、转义 Windows 保留名并拒绝越界路径。
 - **冲突保护与原子发布**：所有下载与后处理均在同卷隐藏临时目录中完成，校验通过后原子移动至目标目录；默认冲突策略为 `skip`（跳过已有非空文件），在 `all` 模式下若本地视频已存在但缺独立音频，会直接复用本地视频单遍提取音频而免重下。可通过 `--overwrite` 或 `--conflict rename` 调整策略。
-- **机器输出与退出码**：附加 `--json` 时，只读查询命令（`info`、`search` 查询模式、`config path/show`）向 stdout 输出单个完整 JSON 对象，落盘与登录任务命令（`download`、`digest`、`comments`、`cover`、`search --save/-o`、`auth login`）向 stdout 输出结构化 NDJSON 事件流与最终结果对象（人类提示统一发到 stderr）。退出码：`0` 成功/跳过、`1` 失败或部分完成（`PARTIAL`）、`2` 参数/配置错误、`3` 未登录或会话失效、`130` 用户取消。
+- **机器输出与退出码**：附加 `--json` 时，只读/无状态查询命令（`info`、`search` 查询模式、`config path/show`、`auth qr-init`）向 stdout 输出单个完整 JSON 对象，落盘与登录任务命令（`download`、`digest`、`comments`、`cover`、`search --save/-o`、`auth qr-complete`、`auth login`）向 stdout 输出结构化 NDJSON 事件流与最终结果对象（人类提示统一发到 stderr）。退出码：`0` 成功/跳过、`1` 失败或部分完成（`PARTIAL`）、`2` 参数/配置错误、`3` 未登录或会话失效、`130` 用户取消。
 
 ## 字幕与评论
 

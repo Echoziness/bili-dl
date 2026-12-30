@@ -18,7 +18,6 @@ from bili_dl.core import (
     Artifact,
     ArtifactEvent,
     ArtifactKind,
-    BiliHttpClient,
     CancelToken,
     CommentRequest,
     ConflictPolicy,
@@ -77,14 +76,12 @@ def test_stage_resolve_auto_qr_and_video_audio_text_shortcuts(tmp_path: Path) ->
             )
 
         def login_qr(self, *, on_session: Any, on_scanned: Any, **_kw: Any) -> LoginResult:
-            with BiliHttpClient() as http:
-                on_session(
-                    QrSession(
-                        url="https://passport.bilibili.com/scan?qrcode_key=k1",
-                        key="k1",
-                        http=http,
-                    )
+            on_session(
+                QrSession(
+                    url="https://passport.bilibili.com/scan?qrcode_key=k1",
+                    key="k1",
                 )
+            )
             on_scanned()
             state["logged_in"] = True
             calls.append("login_qr")

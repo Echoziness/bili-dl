@@ -24,7 +24,7 @@ from typing import Any, Optional
 import httpx
 
 from .auth.credential import Credential
-from .auth.qr import QrSession
+from .auth.qr import DEFAULT_QR_COMPLETE_WAIT, QrSession
 from .auth.service import AuthService, AuthStatus, LoginResult, LogoutResult
 from .auth.store import FileSessionStore, MemorySessionStore, SessionSnapshot, SessionStore
 from .content.comments import CommentService
@@ -287,6 +287,29 @@ class BiliClient:
 
     def auth_status(self) -> AuthStatus:
         return self.auth.status()
+
+    def start_qr_login(self) -> QrSession:
+        """Phase 1 of stateless QR login: issue a QR session and return immediately."""
+        return self.auth.start_qr_login()
+
+    def complete_qr_login(
+        self,
+        qrcode_key: str,
+        *,
+        wait_seconds: float = DEFAULT_QR_COMPLETE_WAIT,
+        on_scanned: Optional[Callable[[], None]] = None,
+        cancel: Optional[CancelToken] = None,
+    ) -> LoginResult:
+        """Phase 2 of stateless QR login: exchange a confirmed ``qrcode_key`` and persist."""
+        result = self.auth.complete_qr_login(
+            qrcode_key,
+            wait_seconds=wait_seconds,
+            on_scanned=on_scanned,
+            cancel=cancel,
+        )
+        # Drop cached HTTP session so subsequent calls pick up the newly logged-in credential.
+        self.close()
+        return result
 
     def login_qr(
         self,

@@ -29,6 +29,7 @@ Core 全部为同步阻塞接口且无全局可变状态，通过 `CancelToken`�
 
 ## 认证与会话事务（`auth/`）
 
+- **纯无状态两段式扫码协议（`auth/qr.py`）**：`QrSession(url, key, warnings=())` 为不持有网络句柄的不可变值对象（`__repr__` 脱敏）；`start_qr_login()` 请求二维码后立即关闭连接，`poll_qr_login(session_or_key, ...)` 在独立短连接中按时间窗或全量轮询并区分 `QrPendingError`（未确认仍有效）与 `QrExpiredError`（已过期）；`AuthService.login_qr()` 直接组合 `start_qr_login()` 与 `complete_qr_login()`，零重复逻辑。
 - 行业标准 `Credential` + `SessionStore` Protocol：磁盘默认使用 `FileSessionStore`，存放于与 `config.toml` 分离的本机非漫游状态目录（`core/paths.py::default_session_dir()`），把凭证与续期元数据原子保存在单一 `session.json`（schema v2：Windows 经零依赖 `auth/_dpapi.py` 调用系统原生当前用户 DPAPI `CryptProtectData` / `CryptUnprotectData` 加密封装、POSIX 强制目录 `0o700` 与会话/锁文件 `0o600`，由同目录 `.session.lock` 串行化）；SDK 调用方可直接传入内存 `Credential`（`MemorySessionStore`）或自定义 Store。
 - 退出登录（`AuthService.logout()`）在锁内先尽力调用 B 站 `POST https://passport.bilibili.com/login/exit/v2`（`auth/refresh.py::revoke_session()`）吊销远端会话，再清除本地文件（断网或文件损坏均不阻塞本地清理），返回结构化 `LogoutResult`。
 - `is_bili_domain()` 是全项目唯一 B 站域名判定函数，严格匹配 `bilibili.com` 及其子域；`Credential.__repr__` 与 `RenewalState.__repr__` 绝不打印凭证值。

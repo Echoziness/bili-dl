@@ -387,6 +387,7 @@ def test_sdk_domain_value_objects_are_frozen_and_carry_uniform_warnings() -> Non
         BatchManifest,
         CollectionItem,
         ProgressSnapshot,
+        QrSession,
         QueryScope,
         QueueEvent,
         QueueSnapshot,
@@ -405,6 +406,7 @@ def test_sdk_domain_value_objects_are_frozen_and_carry_uniform_warnings() -> Non
     for cls in (
         BatchManifest,
         CollectionItem,
+        QrSession,
         QueryScope,
         SearchResult,
         UserItem,
@@ -424,7 +426,7 @@ def test_sdk_domain_value_objects_are_frozen_and_carry_uniform_warnings() -> Non
         params = getattr(cls, "__dataclass_params__", None)
         assert params is not None and params.frozen, f"{cls.__name__} must be frozen=True"
 
-    for cls in (VideoDigest, SearchResult, TaskResult):
+    for cls in (QrSession, VideoDigest, SearchResult, TaskResult):
         field_names = {f.name for f in dataclasses.fields(cls)}
         assert "warnings" in field_names, (
             f"{cls.__name__} must expose a uniform `warnings` field for non-fatal diagnostics"
@@ -525,6 +527,7 @@ def test_public_sdk_contract_snapshot() -> None:
         "ProgressEvent",
         "ProgressSnapshot",
         "QrExpiredError",
+        "QrPendingError",
         "QrSession",
         "QualityPreference",
         "QueryScope",
@@ -588,6 +591,7 @@ def test_public_sdk_contract_snapshot() -> None:
         "auth_status": ["self"],
         "build_digest": ["self", "target", "request", "on_event", "cancel"],
         "close": ["self"],
+        "complete_qr_login": ["self", "qrcode_key", "wait_seconds", "on_scanned", "cancel"],
         "create_queue": ["self", "max_workers", "max_history", "max_queued"],
         "download_comments": ["self", "target", "request", "on_event", "cancel"],
         "download_cover": ["self", "target", "request", "on_event", "cancel"],
@@ -606,6 +610,7 @@ def test_public_sdk_contract_snapshot() -> None:
         "save_digest": ["self", "digest", "request", "target", "on_event"],
         "save_search": ["self", "result", "request", "target", "on_event"],
         "search": ["self", "request", "on_event", "cancel"],
+        "start_qr_login": ["self"],
     }
     actual_methods = {
         name: list(inspect.signature(getattr(bili_dl.BiliClient, name)).parameters)

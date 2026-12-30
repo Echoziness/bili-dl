@@ -49,7 +49,7 @@
 
 - Core 全同步、线程安全（`BiliClient`/`BiliHttpClient`/`WbiSigner` 内置轻量 `RLock`）、无全局可变状态：查询/内存构建型方法（`resolve_video`/`list_subtitles`/`inspect_video`/`build_digest`→`VideoDigest`/`search`→`SearchResult`）抛 `BiliError`；执行/落盘型方法返回类型化 `TaskResult`/`BatchResult`，配合 `CancelToken` 与 `EventSink` 运行在异步 TUI/GUI 工作线程。
 - **Core 统一任务调度（`core/queue.py::TaskQueue`）**：通过 `TaskExecutor` Protocol（`BiliClient` 结构匹配，零循环依赖）统一 Web、TUI 与 SDK 的单条/批量排队与取消；公开端默认 `max_workers=1`，Core 与 `BiliClient.run_batch(..., max_workers=...)` / `create_queue(max_workers=...)` 保留并发扩展能力与 `task_id` 事件隔离；Web 预览与搜索端点和下载队列分离互不阻塞。
-- CLI 人类消息发 stderr，帮助、版本、`config show/path`、`--stdout`、`--manifest`、`info`、`search` 列表与 `--json`（只读查询发单 JSON 对象，落盘任务发 NDJSON 事件流）发 stdout；规范子命令树：`download` / `comments` / `info` / `cover` / `digest` / `search`（支持 `--save` 落默认 `bili_docs`）/ `web` / `auth (login [--qr-image PATH]|status|logout)` / `config (init|show|path)` / `tui`（另经 `DefaultDownloadGroup` 支持 `bili-dl <URL>` / `-a/-v/-s`）。无参数且 TTY 启动 TUI（零启动网络/工具探测）；非 TTY 或 `TERM=dumb` 报用法错误（退出码 `2`）。
+- CLI 人类消息发 stderr，帮助、版本、`config show/path`、`--stdout`、`--manifest`、`info`、`search` 列表与 `--json`（只读/无状态查询发单 JSON 对象，落盘/登录任务发 NDJSON 事件流）发 stdout；规范子命令树：`download` / `comments` / `info` / `cover` / `digest` / `search`（支持 `--save` 落默认 `bili_docs`）/ `web` / `auth (login|qr-init [--qr-image PATH]|qr-complete KEY [--wait SEC]|status|logout)` / `config (init|show|path)` / `tui`（另经 `DefaultDownloadGroup` 支持 `bili-dl <URL>` / `-a/-v/-s`）。无参数且 TTY 启动 TUI（零启动网络/工具探测）；非 TTY 或 `TERM=dumb` 报用法错误（退出码 `2`）。
 - 退出码契约：`0` 成功/跳过、`1` 失败或 `PARTIAL`、`2` 参数/配置错误、`3` 未登录或会话失效、`130` 取消。
 
 ### 媒体、内容与文件
@@ -62,7 +62,7 @@
 
 ### 认证、传输与配置
 
-- 扫码登录 + 每日四步原子续期状态机（补完 `pending_confirm_token` → UTC 日限频 → RSA-OAEP `correspond` + `refresh` → `nav` 强校验 → 落盘新会话+待确认旧凭证 → `confirm` → 清除待确认）；`auth status` 严格只读；`logout` 先尽力调用 `passport.bilibili.com/login/exit/v2` 吊销远端会话再清本地。
+- 无状态两段式扫码登录（纯不可变 `QrSession` + `start_qr_login()` / `complete_qr_login()`，交互式 `login_qr()` 直接由二者组合）+ 每日四步原子续期状态机（补完 `pending_confirm_token` → UTC 日限频 → RSA-OAEP `correspond` + `refresh` → `nav` 强校验 → 落盘新会话+待确认旧凭证 → `confirm` → 清除待确认）；`auth status` 严格只读；`logout` 先尽力调用 `passport.bilibili.com/login/exit/v2` 吊销远端会话再清本地。
 - `Credential` + `SessionStore` Protocol：默认 `FileSessionStore` 存于与 `config.toml` 分离的状态目录 `default_session_dir()`，单一 `session.json`（schema v2：Windows 原生 DPAPI 加密，POSIX 目录 `0o700` + 文件/锁 `0o600`）+ `.session.lock`；凭证/token/签名 URL 永不泄露到 `__repr__` 与报错。
 - 全栈强制系统 TLS 校验（无跳过开关），HTTP 统一走 `core/http.py::BiliHttpClient`（`httpx[socks]`），`proxy=""` 显式 `trust_env=False` 直连；`is_bili_domain()` 严格匹配 `bilibili.com` 及其子域；配置采用 `version = 1` 分组 `config.toml` + `platformdirs`，导出不覆盖已有文件并剥离代理认证信息。
 

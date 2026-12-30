@@ -26,6 +26,7 @@ class ErrorCode(StrEnum):
     AUTH_EXPIRED = "auth_expired"
     AUTH_LOCKED = "auth_locked"
     AUTH_QR_EXPIRED = "auth_qr_expired"
+    AUTH_QR_PENDING = "auth_qr_pending"
     AUTH_QR_FAILED = "auth_qr_failed"
     AUTH_RENEWAL_FAILED = "auth_renewal_failed"
     AUTH_STORE_IO = "auth_store_io"
@@ -138,6 +139,28 @@ class QrExpiredError(AuthError):
 
     def __init__(self, message: str = "二维码已过期，请重新发起登录") -> None:
         super().__init__(ErrorCode.AUTH_QR_EXPIRED, message)
+
+
+class QrPendingError(AuthError):
+    """Web QR login challenge is still valid but not yet confirmed by the user."""
+
+    def __init__(
+        self,
+        *,
+        scanned: bool = False,
+        message: Optional[str] = None,
+    ) -> None:
+        default_message = (
+            "等待确认超时（已扫码，请在 B 站 App 中点击确认登录），确认后可直接重新执行 bili-dl auth qr-complete"
+            if scanned
+            else "等待扫码超时（尚未扫码），请扫码并在 B 站 App 中确认后重新执行 bili-dl auth qr-complete"
+        )
+        super().__init__(
+            ErrorCode.AUTH_QR_PENDING,
+            message or default_message,
+            details={"scanned": scanned},
+        )
+        self.scanned = scanned
 
 
 class NetworkError(BiliError):

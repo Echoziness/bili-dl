@@ -40,6 +40,8 @@ BV = "BV1Got26ZE5K"
         ["web", "--help"],
         ["auth", "--help"],
         ["auth", "login", "--help"],
+        ["auth", "qr-init", "--help"],
+        ["auth", "qr-complete", "--help"],
         ["auth", "status", "--help"],
         ["auth", "logout", "--help"],
         ["config", "--help"],

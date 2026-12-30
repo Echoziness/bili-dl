@@ -29,6 +29,7 @@ from rich.progress import (
 )
 from rich.text import Text
 
+from ..auth.qr import QrSession
 from ..auth.service import AuthStatus, LoginResult
 from ..core.errors import BiliError, ConfigError, ErrorCode
 from ..core.events import (
@@ -48,7 +49,14 @@ EXIT_USAGE = 2
 EXIT_AUTH = 3
 EXIT_CANCELLED = 130
 
-_AUTH_EXIT_CODES = frozenset({ErrorCode.AUTH_NOT_LOGGED_IN, ErrorCode.AUTH_EXPIRED})
+_AUTH_EXIT_CODES = frozenset(
+    {
+        ErrorCode.AUTH_NOT_LOGGED_IN,
+        ErrorCode.AUTH_EXPIRED,
+        ErrorCode.AUTH_QR_PENDING,
+        ErrorCode.AUTH_QR_EXPIRED,
+    }
+)
 _USAGE_EXIT_CODES = frozenset(
     {
         ErrorCode.CONFIG_PARSE,
@@ -388,25 +396,13 @@ class CliPresenter:
         else:
             self.warn(summary)
 
-    def present_qr(
-        self,
-        url: str,
-        *,
-        url_only: bool = False,
-        qr_image: Optional[Path] = None,
-    ) -> None:
-        saved_image = write_qr_png(qr_image, url) if qr_image is not None else None
+    def present_qr(self, url: str, *, url_only: bool = False) -> None:
         if self.json_mode:
-            payload: dict[str, Any] = {"event": "qr_session", "url": url}
-            if saved_image is not None:
-                payload["qr_image"] = str(saved_image)
-            self.emit_json(payload)
+            self.emit_json({"event": "qr_session", "url": url})
             return
         self.info("B 站扫码确认网址（约 180 秒内有效；手机打开后在 B 站 App 确认）：")
         self.console.print(Text(url))
-        if saved_image is not None:
-            self.ok(f"[二维码已保存] {saved_image}")
-        if url_only or saved_image is not None:
+        if url_only:
             return
         try:
             image = render_qr_matrix(url)
@@ -421,6 +417,29 @@ class CliPresenter:
             self.console.print(Text(image, style=style))
         else:
             self.info("终端空间不足以完整显示二维码，已仅展示确认网址。")
+
+    def present_qr_init(
+        self,
+        session: QrSession,
+        *,
+        qr_image: Optional[Path] = None,
+    ) -> None:
+        saved_image = write_qr_png(qr_image, session.url) if qr_image is not None else None
+        if self.json_mode:
+            payload = session.to_dict()
+            if saved_image is not None:
+                payload["qr_image"] = str(saved_image)
+            sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+            sys.stdout.flush()
+            return
+        for warn in session.warnings:
+            self.warn(f"[警告] {warn.message}")
+        self.info("B 站扫码确认网址（约 180 秒内有效；手机打开后在 B 站 App 确认）：")
+        self.console.print(Text(session.url))
+        if saved_image is not None:
+            self.ok(f"[二维码已保存] {saved_image}")
+        self.info(f"qrcode_key: {session.key}")
+        self.ok(f"[下一步] 手机确认登录后执行：bili-dl auth qr-complete {session.key}")
 
     def present_qr_scanned(self) -> None:
         if self.json_mode:

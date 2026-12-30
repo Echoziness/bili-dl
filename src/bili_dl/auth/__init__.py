@@ -3,7 +3,14 @@
 from __future__ import annotations
 
 from .credential import CookieRecord, Credential, is_bili_domain
-from .qr import QrLoginPayload, QrSession, poll_qr_login, start_qr_login
+from .qr import (
+    DEFAULT_QR_COMPLETE_WAIT,
+    QrLoginPayload,
+    QrSession,
+    poll_qr_login,
+    start_qr_login,
+    validate_qrcode_key,
+)
 from .refresh import (
     RefreshCandidate,
     RenewalRequirement,
@@ -27,6 +34,7 @@ from .store import (
 
 __all__ = [
     "DEFAULT_LOCK_TIMEOUT",
+    "DEFAULT_QR_COMPLETE_WAIT",
     "SESSION_SCHEMA_VERSION",
     "AuthService",
     "AuthStatus",
@@ -53,4 +61,5 @@ __all__ = [
     "refresh_session",
     "revoke_session",
     "start_qr_login",
+    "validate_qrcode_key",
 ]

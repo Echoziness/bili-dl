@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Stateless two-phase QR login architecture (`auth/qr.py`, `auth/service.py`, `client.py`, `cli/commands/auth.py`)**:
+  - Simplified `QrSession` into a pure immutable stateless value object (`url`, `key`, `warnings`; removed live `http` socket handle) and unified QR login around `start_qr_login()` + `poll_qr_login()` (`AuthService.login_qr()` now directly composes `start_qr_login()` and `complete_qr_login()`).
+  - Added `BiliClient.start_qr_login()` / `complete_qr_login()` and `QrPendingError` (`ErrorCode.AUTH_QR_PENDING`, distinguishing unscanned vs. scanned-awaiting-confirmation without falsely reporting expiration).
+  - Split CLI non-interactive cloud QR login out of blocking `auth login` into dedicated stateless subcommands: `bili-dl auth qr-init [--qr-image PNG]` (immediate non-blocking return) and `bili-dl auth qr-complete KEY [--wait SEC]` (default 15s grace window; `--wait 0` single-shot check). Interactive `bili-dl auth login` now strictly requires a TTY so cloud AI agents can never deadlock on a 180s poll.
+
 ### Fixed
 
 - Updated the missing-`pywebview` error message in `bili-dl web --app` (`web/desktop.py`) to suggest end-user installation commands (`uv tool install --force "bili-dl[desktop]"` / `pip install "bili-dl[desktop]"`) instead of repo-only `uv sync --extra desktop`.

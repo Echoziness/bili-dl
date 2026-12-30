@@ -580,3 +580,120 @@ def test_seam_three_buckets_and_manifest_subdir_projection(tmp_path: Path) -> No
             Path(__file__).resolve().parents[1] / "src" / "bili_dl" / "web" / "static" / "views.js"
         ).read_text(encoding="utf-8")
         assert 'item.kind === "collection" || item.kind === "series"' in views_js
+
+
+# ── Seam 8: CLI auth qr-init -> qr-complete -> FileSessionStore -> auth status ──
+
+
+def test_seam_cli_stateless_qr_init_complete_and_status(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    from click.testing import CliRunner
+
+    from bili_dl.cli.app import cli
+
+    confirmed = {"done": False}
+
+    def qr_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/qrcode/generate"):
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "url": "https://passport.bilibili.com/h5-app/passport/login/scan?qrcode_key=seamkey42",
+                        "qrcode_key": "seamkey42",
+                    },
+                },
+            )
+        if request.url.path.endswith("/qrcode/poll"):
+            assert request.url.params.get("qrcode_key") == "seamkey42"
+            if not confirmed["done"]:
+                return httpx.Response(200, json={"code": 0, "data": {"code": 86090}})
+            return httpx.Response(
+                200,
+                headers=[
+                    ("set-cookie", "SESSDATA=seam_sess; Domain=.bilibili.com; Path=/; Secure"),
+                    ("set-cookie", "bili_jct=seam_csrf; Domain=.bilibili.com; Path=/; Secure"),
+                ],
+                json={"code": 0, "data": {"code": 0, "refresh_token": "seam_rt"}},
+            )
+        if request.url.path.endswith("/x/web-interface/nav"):
+            return httpx.Response(
+                200,
+                json={"code": 0, "data": {"isLogin": True, "uname": "seam_user", "mid": 42}},
+            )
+        if request.url.path.endswith("/cookie/info"):
+            return httpx.Response(200, json={"code": 0, "data": {"refresh": False}})
+        raise AssertionError(f"Unexpected URL in QR seam: {request.url}")
+
+    transport = httpx.MockTransport(qr_handler)
+    real_client_cls = BiliClient
+
+    def _build_client_with_mock(*args: object, **kwargs: object) -> BiliClient:
+        kwargs["transport"] = transport
+        return real_client_cls(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("bili_dl.cli.context.BiliClient", _build_client_with_mock)
+    runner = CliRunner()
+    session_dir = tmp_path / "state"
+    qr_png = tmp_path / "qr.png"
+
+    # Phase 1: qr-init exits immediately with PNG + single JSON object containing qrcode_key
+    r1 = runner.invoke(
+        cli,
+        ["--session-dir", str(session_dir), "--json", "auth", "qr-init", "--qr-image", str(qr_png)],
+    )
+    assert r1.exit_code == 0
+    init_data = json.loads(r1.stdout)
+    assert init_data["qrcode_key"] == "seamkey42"
+    assert qr_png.is_file() and qr_png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+
+    # Phase 2a: before user taps Confirm on phone -> exit 3 with auth_qr_pending + scanned=True
+    r2_pending = runner.invoke(
+        cli,
+        [
+            "--session-dir",
+            str(session_dir),
+            "--json",
+            "auth",
+            "qr-complete",
+            init_data["qrcode_key"],
+            "--wait",
+            "0",
+        ],
+    )
+    assert r2_pending.exit_code == 3
+    pending_lines = [json.loads(line) for line in r2_pending.stdout.strip().splitlines()]
+    assert pending_lines[-1]["event"] == "error"
+    assert pending_lines[-1]["code"] == "auth_qr_pending"
+    assert pending_lines[-1]["details"] == {"scanned": True}
+
+    # Phase 2b: after user taps Confirm -> same qrcode_key exchanges cleanly & persists session.json
+    confirmed["done"] = True
+    r2_ok = runner.invoke(
+        cli,
+        [
+            "--session-dir",
+            str(session_dir),
+            "--json",
+            "auth",
+            "qr-complete",
+            init_data["qrcode_key"],
+            "--wait",
+            "0",
+        ],
+    )
+    assert r2_ok.exit_code == 0
+    ok_lines = [json.loads(line) for line in r2_ok.stdout.strip().splitlines()]
+    assert ok_lines[-1]["event"] == "login_result"
+    assert ok_lines[-1]["uname"] == "seam_user"
+    assert ok_lines[-1]["auto_renewal_enabled"] is True
+
+    # Phase 3: fresh invocation of auth status reads persisted encrypted session.json cleanly
+    r3 = runner.invoke(cli, ["--session-dir", str(session_dir), "--json", "auth", "status"])
+    assert r3.exit_code == 0
+    status_data = json.loads(r3.stdout)
+    assert status_data["logged_in"] is True and status_data["uname"] == "seam_user"
