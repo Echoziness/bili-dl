@@ -26,6 +26,7 @@
   &nbsp;&nbsp;|&nbsp;&nbsp;
   <a href="#快速上手">快速上手</a> ·
   <a href="#给人用也给-ai-用">核心能力</a> ·
+  <a href="#统一检索与合集归档">统一检索</a> ·
   <a href="#为-ai-与阅读准备的视频文稿模式">视频文稿</a> ·
   <a href="#python-sdk">SDK</a> ·
   <a href="#常用命令">命令</a> ·
@@ -35,9 +36,9 @@
 <br>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/web-dark.png?v=2">
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/web-light.png?v=2">
-  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/web-light.png?v=2" alt="bili-dl 本地网页界面：贴链接自动识别封面、字幕与视/音/文一键操作" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/web-dark.png?v=3">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/web-light.png?v=3">
+  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/web-light.png?v=3" alt="bili-dl 本地网页界面：贴链接自动识别封面、字幕与视/音/文稿一键操作" width="100%">
 </picture>
 
 </div>
@@ -95,6 +96,25 @@ bili-dl comments BV1ra411d7xU --with-replies      # 导出主评论与完整楼�
 - **一条命令拿到完整视频文稿（`digest`）**：把视频简介、带 `[00:00]` 时间戳的字幕与精选热评/楼中楼去噪后合并为单份极简结构化 `.md` 文稿（比缩进 JSON 省一半 Token，人眼直读与喂给 AI 俱佳；脚本需要时可加 `--format json`），按档位控制评论深度，避免全量拉取撑爆上下文或触发风控。
 - **开箱可用的 Agent Skill 与 Python SDK**：仓库内置标准 [Agent Skill (`skills/bili-dl/SKILL.md`)](https://github.com/Echoziness/bili-dl/blob/main/skills/bili-dl/SKILL.md)，可直接交给 Claude Code、Cursor、Codex 等 AI Agent 使用；Python 开发者也能通过 `BiliClient` 直接在代码或工作流中集成全部能力。
 
+## 统一检索与合集归档
+
+在本地网页端或 TUI 输入关键词按回车，即可直接检索全站视频与 UP 主、点进 UP 主浏览合集/系列，或把整个合集/收藏夹带上 `# @dir:` 送入批量队列自动按文件夹归档：
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/web-search-dark.png?v=1">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/web-search-light.png?v=1">
+  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/web-search-light.png?v=1" alt="bili-dl 统一检索界面：支持全站视频与 UP 主搜索、排序切换及合集清单提取" width="100%">
+</picture>
+
+CLI 与 AI Agent 同样可通过同一套 `search` 命令完成「找源 → 存清单 → 批量归档」端到端闭环：
+
+```bash
+bili-dl search "生成式软件工程"                                                 # 全站搜索视频（--sort views/newest/favorites）
+bili-dl search "蒋炎岩" --type user                                             # 搜索 UP 主并获取 UID
+bili-dl search --in 202224425 --type collection                                 # 查看指定 UP 主的全部合集与系列
+bili-dl search "https://space.bilibili.com/202224425/lists?sid=8942017" --save  # 导出带 # @dir: 的清单到默认 bili_docs，供 --batch 自动建子目录
+```
+
 ## 为 AI 与阅读准备的视频文稿模式
 
 想快速阅读一个 B 站视频的完整文字信息，或直接交给 Claude、ChatGPT、NotebookLM 与 AI Agent 分析，用 `digest`：
@@ -123,9 +143,9 @@ bili-dl digest BV1ra411d7xU --comment-depth deep      # 前 50 条热评 + 前 1
 习惯纯键盘操作或在 SSH / 终端里工作时，直接运行 `bili-dl` 即可进入无框全屏交互界面，与网页端共用同一套「视 · 音 · 文」单列直达流程：
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-dark.png?v=2">
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-light.png?v=2">
-  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-dark.png?v=2" alt="bili-dl 全屏终端交互界面：单列聚焦舞台与视/音/文单键直达" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-dark.png?v=3">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-light.png?v=3">
+  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-dark.png?v=3" alt="bili-dl 全屏终端交互界面：单列聚焦舞台与视/音/文稿单键直达" width="100%">
 </picture>
 
 <details>

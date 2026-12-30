@@ -107,7 +107,7 @@ def common_options(func: F) -> F:
             "json_mode",
             is_flag=True,
             default=False,
-            help="以结构化 NDJSON 格式向 stdout 输出事件与最终结果",
+            help="向 stdout 输出结构化 JSON（只读查询为单对象，任务/登录为 NDJSON 事件流）",
         ),
     ]
     for opt in reversed(options):

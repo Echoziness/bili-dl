@@ -98,7 +98,7 @@ from ..presenter import (
     "to_stdout",
     is_flag=True,
     default=False,
-    help="直接输出摘要内容到 stdout（不写文件，方便管道传给 AI / Agent）",
+    help="直接输出视频文稿内容到 stdout（不写文件，方便管道传给 AI / Agent）",
 )
 @click.option(
     "-o",

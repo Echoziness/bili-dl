@@ -26,6 +26,7 @@
   &nbsp;&nbsp;|&nbsp;&nbsp;
   <a href="#quick-start">Quick Start</a> ·
   <a href="#built-for-humans-and-ai-agents">Why bili-dl</a> ·
+  <a href="#unified-search--collection-archiving">Search</a> ·
   <a href="#ai--agent-digest-mode">AI Digest</a> ·
   <a href="#python-sdk">SDK</a> ·
   <a href="#command-reference">Commands</a> ·
@@ -35,9 +36,9 @@
 <br>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/web-dark.png?v=2">
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/web-light.png?v=2">
-  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/web-light.png?v=2" alt="bili-dl local Web UI showing auto-detected cover art, subtitles, and one-click Video / Audio / Text actions" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/web-dark.png?v=3">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/web-light.png?v=3">
+  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/web-light.png?v=3" alt="bili-dl local Web UI showing auto-detected cover art, subtitles, and one-click Video / Audio / Docs actions" width="100%">
 </picture>
 
 </div>
@@ -95,6 +96,25 @@ bili-dl comments BV1ra411d7xU --with-replies      # Export main comments and nes
 - **Single-File Video Digest (`digest`)**: Combines video metadata, `[MM:SS]` subtitles, and bounded top comments/replies into one minimal structured `.md` document (~50% fewer tokens than indented JSON, readable in VS Code / Obsidian / NotebookLM, with optional `--format json`).
 - **Ready-to-Use Agent Skill & Python SDK**: Ships with a standard [Agent Skill (`skills/bili-dl/SKILL.md`)](https://github.com/Echoziness/bili-dl/blob/main/skills/bili-dl/SKILL.md) for Claude Code, Cursor, Codex, and similar coding agents; Python developers can embed `BiliClient` directly in workflows or custom agent tools with optional in-memory credentials.
 
+## Unified Search & Collection Archiving
+
+Type keywords into the Web UI or TUI Omni bar and press Enter to search Bilibili videos and creators, drill into a creator's collections/series, or send a whole collection with `# @dir:` directly into the batch queue for automatic subfolder archiving:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/web-search-dark.png?v=1">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/web-search-light.png?v=1">
+  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/web-search-light.png?v=1" alt="bili-dl unified search UI showing global video/creator search, sorting, and collection discovery" width="100%">
+</picture>
+
+CLI users and AI agents share the exact same `search` workflow from discovery to batch archiving:
+
+```bash
+bili-dl search "generative software engineering"                                # Global video search (--sort views/newest/favorites)
+bili-dl search "蒋炎岩" --type user                                             # Find a creator (UP) and get their UID
+bili-dl search --in 202224425 --type collection                                 # List all collections and series of a creator
+bili-dl search "https://space.bilibili.com/202224425/lists?sid=8942017" --save  # Save a # @dir: batch manifest into default bili_docs
+```
+
 ## AI & Agent Digest Mode
 
 Hand a Bilibili video directly to Claude, ChatGPT, NotebookLM, or your own AI agent with `digest`:
@@ -123,9 +143,9 @@ The single file organizes everything into three clean sections (ready to drop in
 Prefer keyboard-first control or working over SSH? Run `bili-dl` to open the borderless full-screen TUI built around the same Video · Audio · Text workflow:
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-dark.png?v=2">
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-light.png?v=2">
-  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-dark.png?v=2" alt="bili-dl full-screen terminal UI with single-column stage and one-key Video / Audio / Text actions" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-dark.png?v=3">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-light.png?v=3">
+  <img src="https://raw.githubusercontent.com/Echoziness/bili-dl/main/docs/assets/tui-dark.png?v=3" alt="bili-dl full-screen terminal UI with single-column stage and one-key Video / Audio / Docs actions" width="100%">
 </picture>
 
 <details>
