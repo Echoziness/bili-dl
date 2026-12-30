@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Updated the missing-`pywebview` error message in `bili-dl web --app` (`web/desktop.py`) to suggest end-user installation commands (`uv tool install --force "bili-dl[desktop]"` / `pip install "bili-dl[desktop]"`) instead of repo-only `uv sync --extra desktop`.
+
 ## [2.0.0] - 2026-12-30
 
 ### Breaking (CLI / SDK / Default Paths)

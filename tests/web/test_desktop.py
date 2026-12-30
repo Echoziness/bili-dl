@@ -448,3 +448,27 @@ def test_packaging_writes_netfx_config_and_unrelated_runtime_error_not_swallowed
             session_dir=tmp_path,
             single_instance=False,
         )
+
+
+def test_import_webview_missing_suggests_end_user_install_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import builtins
+
+    from bili_dl.core.errors import ConfigError
+    from bili_dl.web import desktop as desktop_mod
+
+    real_import = builtins.__import__
+
+    def fake_import(name: str, *args: object, **kwargs: object) -> object:
+        if name == "webview":
+            raise ImportError("No module named 'webview'")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    with pytest.raises(ConfigError) as exc_info:
+        desktop_mod._import_webview()
+    msg = exc_info.value.message
+    assert 'uv tool install --force "bili-dl[desktop]"' in msg
+    assert 'pip install "bili-dl[desktop]"' in msg
+    assert "uv sync" not in msg

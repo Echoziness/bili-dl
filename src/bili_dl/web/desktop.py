@@ -337,7 +337,7 @@ def _import_webview() -> Any:
     except ImportError as exc:
         raise ConfigError(
             ErrorCode.CONFIG_INVALID,
-            "桌面窗口模式需要可选依赖 pywebview。请执行 uv sync --extra desktop，或改用 bili-dl web。",
+            '桌面窗口模式需要可选依赖 pywebview。请执行 uv tool install --force "bili-dl[desktop]"（或 pip install "bili-dl[desktop]"），或改用 bili-dl web。',
         ) from exc
     return webview
 
