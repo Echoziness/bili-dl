@@ -1197,3 +1197,64 @@ def test_cli_commands_do_not_read_raw_global_options_after_merge_overrides() -> 
         "Read merged ctx.*/presenter.* instead of shadowed raw option parameters:\n"
         + "\n".join(offenders)
     )
+
+
+def test_conftest_isolates_all_platformdirs_user_dirs_used_in_paths() -> None:
+    """Global test fixture must monkeypatch every platformdirs.user_*_dir called by core/paths.py."""
+    paths_tree = ast.parse((SRC_ROOT / "core" / "paths.py").read_text(encoding="utf-8"))
+    used_funcs: set[str] = set()
+    for node in ast.walk(paths_tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "platformdirs"
+            and node.func.attr.startswith("user_")
+        ):
+            used_funcs.add(node.func.attr)
+    assert used_funcs, "Expected platformdirs.user_* calls in core/paths.py"
+
+    conftest_path = Path(__file__).resolve().parent / "conftest.py"
+    conftest_tree = ast.parse(conftest_path.read_text(encoding="utf-8"))
+    patched_funcs: set[str] = set()
+    for node in ast.walk(conftest_tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "setattr"
+            and len(node.args) >= 2
+            and isinstance(node.args[0], ast.Name)
+            and node.args[0].id == "platformdirs"
+            and isinstance(node.args[1], ast.Constant)
+            and isinstance(node.args[1].value, str)
+        ):
+            patched_funcs.add(node.args[1].value)
+
+    missing = sorted(used_funcs - patched_funcs)
+    assert not missing, (
+        f"tests/conftest.py leaks host OS directories for platformdirs functions: {missing}"
+    )
+
+
+def test_web_app_does_not_coerce_json_body_flags_with_raw_bool() -> None:
+    """Web JSON boolean fields must be strictly type-checked instead of coerced with bool(body.get(...))."""
+    web_app = SRC_ROOT / "web" / "app.py"
+    tree = ast.parse(web_app.read_text(encoding="utf-8"), filename=str(web_app))
+    offenders: list[str] = []
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "bool"
+            and len(node.args) == 1
+            and isinstance(node.args[0], ast.Call)
+            and isinstance(node.args[0].func, ast.Attribute)
+            and node.args[0].func.attr == "get"
+            and isinstance(node.args[0].func.value, ast.Name)
+            and node.args[0].func.value.id == "body"
+        ):
+            offenders.append(f"web/app.py:{node.lineno} {ast.unparse(node)}")
+    assert not offenders, (
+        "Use strict boolean JSON helper (_opt_bool) instead of raw bool(body.get(...)):\n"
+        + "\n".join(offenders)
+    )

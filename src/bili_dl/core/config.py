@@ -261,8 +261,11 @@ def load_config(path: Path) -> AppConfig:
             return AppConfig()
         with path.open("rb") as stream:
             data: dict[str, Any] = tomllib.load(stream)
-    except tomllib.TOMLDecodeError as exc:
-        raise ConfigError(ErrorCode.CONFIG_PARSE, f"配置文件 {path} TOML 语法错误: {exc}") from exc
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
+        raise ConfigError(
+            ErrorCode.CONFIG_PARSE,
+            f"配置文件 {path} 编码（需 UTF-8）或 TOML 语法错误: {exc}",
+        ) from exc
     except OSError as exc:
         raise ConfigError(ErrorCode.CONFIG_IO, f"无法读取配置文件 {path}: {exc}") from exc
 

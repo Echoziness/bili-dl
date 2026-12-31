@@ -52,6 +52,7 @@ class _FakeClient:
         self.saved_digest_calls = 0
         self.saved_search_calls = 0
         self.run_targets: list[str] = []
+        self.run_requests: list[Any] = []
 
     def __enter__(self) -> _FakeClient:
         return self
@@ -239,6 +240,7 @@ class _FakeClient:
         cancel: Optional[CancelToken] = None,
     ) -> TaskResult:
         self.run_targets.append(target)
+        self.run_requests.append(request)
         return self.download_media(target, request, on_event=on_event, cancel=cancel)
 
 
@@ -528,3 +530,101 @@ def test_strict_short_link_validation_batch_status_and_prepare_server(tmp_path: 
         assert prepared.launch_url.startswith(f"http://127.0.0.1:{prepared.port}/?token=")
     finally:
         prepared.sock.close()
+
+
+def test_event_bus_handles_closing_loop_race_without_blocking_other_subscribers() -> None:
+    import asyncio
+
+    from bili_dl.web.runtime import EventBus
+
+    class _ClosingLoop:
+        def is_closed(self) -> bool:
+            return False
+
+        def call_soon_threadsafe(self, *_args: object) -> None:
+            raise RuntimeError("Event loop is closed")
+
+    async def scenario() -> None:
+        bus = EventBus()
+        broken_q: asyncio.Queue[Optional[tuple[str, dict[str, Any]]]] = asyncio.Queue()
+        with bus._lock:
+            bus._subs.add((_ClosingLoop(), broken_q))  # type: ignore[arg-type]
+        healthy_q = bus.subscribe()
+
+        bus.publish("task_queued", {"id": "t1"})
+        await asyncio.sleep(0)
+        assert healthy_q.get_nowait() == ("task_queued", {"id": "t1"})
+
+        bus.close_all()
+        await asyncio.sleep(0)
+        assert healthy_q.get_nowait() is None
+
+    asyncio.run(scenario())
+
+
+def test_event_bus_slow_consumer_drops_oldest_events_without_blocking() -> None:
+    import asyncio
+
+    from bili_dl.web.runtime import _SSE_QUEUE_SIZE, EventBus
+
+    async def scenario() -> None:
+        bus = EventBus()
+        slow_q = bus.subscribe()
+        total = _SSE_QUEUE_SIZE + 72
+        for i in range(total):
+            bus.publish("sdk_event", {"seq": i})
+        await asyncio.sleep(0)
+
+        assert slow_q.qsize() == _SSE_QUEUE_SIZE
+        drained: list[int] = []
+        while not slow_q.empty():
+            item = slow_q.get_nowait()
+            assert item is not None
+            drained.append(item[1]["seq"])
+        assert drained == list(range(total - _SSE_QUEUE_SIZE, total))
+        bus.unsubscribe(slow_q)
+        assert len(bus._subs) == 0
+
+    asyncio.run(scenario())
+
+
+def test_web_api_validates_strict_booleans_and_preserves_explicit_subdir_on_text_batch(
+    tmp_path: Path,
+) -> None:
+    tc, app, fake, sec = _make_client(tmp_path)
+    with tc:
+        tc.get(f"/?token={sec.policy.launch_token}")
+
+        # Non-boolean flag payloads like "false" must return HTTP 400 (never coerced to True).
+        for endpoint, payload in (
+            (
+                "/api/tasks/run",
+                {"action": "cover", "text": "BV1ra411d7xU\n", "flat": "false"},
+            ),
+            (
+                "/api/tasks/run",
+                {"action": "subtitle", "target": "BV1ra411d7xU", "all_tracks": "false"},
+            ),
+            (
+                "/api/tasks/run",
+                {"action": "comments", "target": "BV1ra411d7xU", "with_replies": "false"},
+            ),
+            ("/api/tasks/cancel", {"all": "false"}),
+        ):
+            bad = tc.post(endpoint, json=payload)
+            assert bad.status_code == 400, f"{endpoint} {payload} -> {bad.status_code} {bad.text}"
+            assert bad.json()["error"]["code"] == "usage_error"
+
+        # Explicit subdir is preserved when text manifest has no # @dir: header.
+        ok = tc.post(
+            "/api/tasks/run",
+            json={
+                "action": "cover",
+                "text": "BV1ra411d7xU\nBV1Got26ZE5K\n",
+                "subdir": "手动合集",
+            },
+        )
+        assert ok.status_code == 202
+        _wait_idle(app)
+        assert len(fake.run_requests) == 2
+        assert all(req.subdir == "手动合集" for req in fake.run_requests)

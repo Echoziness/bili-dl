@@ -257,3 +257,193 @@ def test_http_resolve_redirect_stops_at_bilibili_and_blocks_untrusted_port() -> 
 
     with pytest.raises(ConfigError):
         BiliHttpClient(proxy="socks4://127.0.0.1:1080")
+
+
+def test_wbi_validation_and_concurrent_403_single_refresh() -> None:
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    img_v1 = "1" * 32
+    sub_v1 = "2" * 32
+    img_v2 = "a" * 32
+    sub_v2 = "b" * 32
+
+    # 1) Strict validation of keys, nav payload, params, and timestamps
+    with pytest.raises(WbiError):
+        mixin_key("short", sub_v1)
+    for bad_nav in (
+        {"code": -400, "data": {}},
+        {"code": 0, "data": None},
+        {"code": 0, "data": {"wbi_img": None}},
+        {"code": 0, "data": {"wbi_img": {"img_url": 123, "sub_url": ""}}},
+        {
+            "code": 0,
+            "data": {
+                "wbi_img": {
+                    "img_url": f"http://i0.hdslb.com/bfs/wbi/{img_v1}.png",
+                    "sub_url": f"https://i0.hdslb.com/bfs/wbi/{sub_v1}.png",
+                }
+            },
+        },
+        {
+            "code": 0,
+            "data": {
+                "wbi_img": {
+                    "img_url": f"https://i0.hdslb.com:8443/bfs/wbi/{img_v1}.png",
+                    "sub_url": f"https://i0.hdslb.com/bfs/wbi/{sub_v1}.png",
+                }
+            },
+        },
+        {
+            "code": 0,
+            "data": {
+                "wbi_img": {
+                    "img_url": "https://i0.hdslb.com/bfs/wbi/nothex.png",
+                    "sub_url": f"https://i0.hdslb.com/bfs/wbi/{sub_v1}.png",
+                }
+            },
+        },
+    ):
+        with pytest.raises(WbiError):
+            extract_keys(bad_nav)
+
+    with pytest.raises(WbiError):
+        sign_params({"x": 1.5}, img_v1, sub_v1)  # type: ignore[dict-item]
+    with pytest.raises(WbiError):
+        sign_params({"x": True}, img_v1, sub_v1)
+    with pytest.raises(WbiError):
+        sign_params({"x": "1"}, img_v1, sub_v1, timestamp=-1)
+    with pytest.raises(WbiError):
+        sign_params({"x": "1"}, img_v1, sub_v1, timestamp=True)  # type: ignore[arg-type]
+
+    # 2) 4 concurrent threads hitting -403 trigger only ONE nav refresh via double-checked lock
+    nav_calls = 0
+    nav_lock = threading.Lock()
+    barrier = threading.Barrier(4, timeout=3.0)
+    stale_expected_rid = sign_params({"aid": 1}, img_v1, sub_v1, timestamp=1700000000)["w_rid"]
+    del stale_expected_rid
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal nav_calls
+        if request.url.path == "/x/web-interface/nav":
+            with nav_lock:
+                nav_calls += 1
+                idx = nav_calls
+            img, sub = (img_v1, sub_v1) if idx == 1 else (img_v2, sub_v2)
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "wbi_img": {
+                            "img_url": f"https://i0.hdslb.com/bfs/wbi/{img}.png",
+                            "sub_url": f"https://i0.hdslb.com/bfs/wbi/{sub}.png",
+                        }
+                    },
+                },
+            )
+        # First request per thread arrives before any refresh; wait at barrier so all 4 see -403.
+        with nav_lock:
+            current_nav = nav_calls
+        if current_nav == 1:
+            barrier.wait()
+            return httpx.Response(200, json={"code": -403, "message": "stale"})
+        return httpx.Response(200, json={"code": 0, "data": {"ok": True}})
+
+    with BiliHttpClient(transport=httpx.MockTransport(handler)) as http:
+        signer = WbiSigner(http)
+        signer.ensure_keys()
+        assert nav_calls == 1
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(
+                pool.map(
+                    lambda i: signer.get_signed_json(
+                        "https://api.bilibili.com/x/test/wbi", {"aid": i}
+                    ),
+                    range(4),
+                )
+            )
+        assert all(res["code"] == 0 for res in results)
+        # 1 initial nav + exactly 1 shared refresh across all 4 racing threads.
+        assert nav_calls == 2
+        assert signer.keys == (img_v2, sub_v2)
+
+
+def test_http_redirect_faults_status_edges_and_concurrent_device_cookies() -> None:
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    # 1) Redirect loop, malformed Location, 3xx on JSON API, and invalid UTF-8 response
+    def edge_handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/loop":
+            return httpx.Response(302, headers={"Location": "https://b23.tv/loop"})
+        if path == "/malformed-loc":
+            return httpx.Response(302, headers={"Location": "https://b23.tv:notaport/x"})
+        if path == "/plain-ok":
+            return httpx.Response(200)
+        if path == "/api-302":
+            return httpx.Response(302, headers={"Location": "https://www.bilibili.com/"})
+        if path == "/bad-utf8":
+            return httpx.Response(200, content=b"\xff\xfe\x80")
+        return httpx.Response(404)
+
+    with BiliHttpClient(transport=httpx.MockTransport(edge_handler)) as http:
+        with pytest.raises(NetworkError) as exc_loop:
+            http.resolve_redirect("https://b23.tv/loop", max_hops=3)
+        assert exc_loop.value.code == ErrorCode.BAD_RESPONSE
+
+        with pytest.raises(NetworkError) as exc_loc:
+            http.resolve_redirect("https://b23.tv/malformed-loc")
+        assert exc_loc.value.code == ErrorCode.BAD_RESPONSE
+
+        assert http.resolve_redirect("https://b23.tv/plain-ok") == "https://b23.tv/plain-ok"
+
+        with pytest.raises(NetworkError) as exc_302:
+            http.get_json("https://api.bilibili.com/api-302")
+        assert exc_302.value.code == ErrorCode.BAD_RESPONSE
+
+        with pytest.raises(NetworkError) as exc_utf8:
+            http.get_text("https://api.bilibili.com/bad-utf8")
+        assert exc_utf8.value.code == ErrorCode.BAD_RESPONSE
+
+    # 2) Concurrent ensure_device_cookies hits finger/spi only once; transient error doesn't latch
+    spi_calls = 0
+    spi_lock = threading.Lock()
+    fail_first = {"mode": "ok"}
+
+    def spi_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal spi_calls
+        assert request.url.path == "/x/frontend/finger/spi"
+        with spi_lock:
+            spi_calls += 1
+        if fail_first["mode"] == "412":
+            return httpx.Response(412)
+        if fail_first["mode"] == "500":
+            fail_first["mode"] = "ok"
+            return httpx.Response(500)
+        return httpx.Response(200, json={"code": 0, "data": {"b_3": "b3_val", "b_4": "b4_val"}})
+
+    with BiliHttpClient(transport=httpx.MockTransport(spi_handler)) as http:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(lambda _: http.ensure_device_cookies(), range(4)))
+        assert spi_calls == 1
+        assert http.cookies.get("buvid3") == "b3_val"
+        assert http.cookies.get("buvid4") == "b4_val"
+        assert http.cookies.get("b_nut") is not None
+
+    fail_first["mode"] = "500"
+    spi_calls = 0
+    with BiliHttpClient(transport=httpx.MockTransport(spi_handler)) as http_retry:
+        http_retry.ensure_device_cookies()
+        assert http_retry.cookies.get("buvid3") is None
+        http_retry.ensure_device_cookies()
+        assert spi_calls == 2
+        assert http_retry.cookies.get("buvid3") == "b3_val"
+
+    fail_first["mode"] = "412"
+    with (
+        BiliHttpClient(transport=httpx.MockTransport(spi_handler)) as http_412,
+        pytest.raises(RateLimitedError),
+    ):
+        http_412.ensure_device_cookies()

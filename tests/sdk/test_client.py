@@ -306,3 +306,83 @@ def test_sdk_inspect_video_avoids_duplicate_view_and_mid_batch_cancel_keeps_leng
         )
     )
     assert exit_code_for_result(mixed) == EXIT_CANCELLED
+
+
+def test_sdk_public_search_falls_back_to_anonymous_when_session_file_corrupt(
+    tmp_path: Path,
+) -> None:
+    from bili_dl import FileSessionStore
+
+    store = FileSessionStore(tmp_path / "corrupt_session")
+    store.directory.mkdir(parents=True)
+    store.session_path.write_text("{broken-json", encoding="utf-8")
+
+    def search_handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/x/web-interface/nav":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "isLogin": False,
+                        "wbi_img": {
+                            "img_url": f"https://i0.hdslb.com/bfs/wbi/{IMG_KEY}.png",
+                            "sub_url": f"https://i0.hdslb.com/bfs/wbi/{SUB_KEY}.png",
+                        },
+                    },
+                },
+            )
+        if path == "/x/frontend/finger/spi":
+            return httpx.Response(200, json={"code": 0, "data": {"b_3": "b3", "b_4": "b4"}})
+        if path == "/x/web-interface/wbi/search/type":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "numResults": 1,
+                        "result": [
+                            {
+                                "bvid": BV1,
+                                "title": "匿名回退视频",
+                                "author": "UP",
+                                "mid": 1,
+                                "duration": "02:00",
+                                "pubdate": 1700000000,
+                                "play": 100,
+                            }
+                        ],
+                    },
+                },
+            )
+        return httpx.Response(404)
+
+    with BiliClient(
+        session_store=store,
+        proxy="",
+        transport=httpx.MockTransport(search_handler),
+        page_delay=0.0,
+    ) as client:
+        res = client.search(client.defaults.search(keyword="回退测试", max_items=5))
+    assert res.valid_count == 1
+    assert any(w.code == "auth_fallback_anonymous" for w in res.warnings)
+
+
+def test_sdk_run_short_circuits_pre_cancelled_token_without_auth_or_network(
+    tmp_path: Path,
+) -> None:
+    def fail_on_network(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"Pre-cancelled run() must not touch network: {request.url}")
+
+    token = CancelToken()
+    token.cancel()
+    with BiliClient(
+        session_store=MemorySessionStore(),
+        proxy="",
+        transport=httpx.MockTransport(fail_on_network),
+    ) as client:
+        res = client.run(BV1, client.defaults.cover(output_dir=tmp_path), cancel=token)
+
+    assert res.status == TaskStatus.CANCELLED
+    assert res.error is not None and res.error.code == ErrorCode.CANCELLED

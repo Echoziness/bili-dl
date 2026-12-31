@@ -257,3 +257,81 @@ def test_replace_with_retry_recovers_from_transient_permission_error(
     fs_mod._replace_with_retry(src, dst)
     assert tries == 3
     assert dst.read_bytes() == b"fresh"
+
+
+_ADVERSARIAL_SEGMENTS = [
+    "",
+    "   ",
+    ".",
+    "..",
+    "...",
+    "../escape",
+    r"..\escape",
+    "../../etc/passwd",
+    "a/../b/../../c",
+    "/etc/passwd",
+    r"C:\Windows\System32",
+    "C:/Windows/win.ini",
+    r"\\evil-host\share\payload",
+    "//evil-host/share",
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    "COM1",
+    "COM9",
+    "LPT1",
+    "LPT9",
+    "con.txt",
+    "LPT1.mp4",
+    "nul.",
+    "hello\x00world",
+    "ctrl\x01\x02\x1f\x7fchars",
+    "line1\r\nline2\tline3",
+    "超长多字节标题🚀" * 40,
+]
+
+_WIN_RESERVED = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+
+
+@pytest.mark.parametrize("evil", _ADVERSARIAL_SEGMENTS)
+def test_adversarial_sanitize_resolve_dir_and_render_path_invariants(
+    tmp_path: Path, evil: str
+) -> None:
+    from bili_dl.core import AppConfig, PathsConfig, StorageBucket
+
+    # 1) sanitize_segment invariants
+    seg = sanitize_segment(evil, max_bytes=80)
+    assert seg
+    assert len(seg.encode("utf-8")) <= 80
+    assert seg.encode("utf-8").decode("utf-8") == seg
+    assert seg not in {".", ".."}
+    assert "/" not in seg and "\\" not in seg
+    assert not any(ord(ch) < 32 or ord(ch) == 127 for ch in seg)
+    assert seg.split(".", 1)[0].upper() not in _WIN_RESERVED
+
+    # 2) AppConfig.resolve_dir(subdir=evil) never escapes bucket root and stays <= 1 level deep
+    root = (tmp_path / "bucket").resolve()
+    cfg = AppConfig(paths=PathsConfig(output_dir=root, audio_dir=root, doc_dir=root))
+    for bucket in (StorageBucket.VIDEO, StorageBucket.AUDIO, StorageBucket.DOC):
+        resolved = cfg.resolve_dir(bucket, subdir=evil).resolve()
+        assert resolved.is_relative_to(root)
+        assert resolved == root or resolved.parent == root
+        assert not str(resolved).startswith("\\\\")
+
+    # 3) render_output_path invariants under adversarial title values
+    out = render_output_path(
+        root,
+        "{title} [{bvid}]",
+        {"title": evil, "bvid": "BV1ra411d7xU"},
+        extension="mp4",
+    )
+    assert out.resolve().is_relative_to(root)
+    assert out.parent.resolve() == root
+    assert out.name.endswith("[BV1ra411d7xU].mp4")
+    assert len(out.name.encode("utf-8")) <= 255
+    assert not any(ord(ch) < 32 or ord(ch) == 127 for ch in out.name)

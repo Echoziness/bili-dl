@@ -87,20 +87,39 @@ class EventBus:
         with contextlib.suppress(asyncio.QueueFull):
             q.put_nowait(item)
 
+    def _deliver(
+        self,
+        targets: Sequence[
+            tuple[asyncio.AbstractEventLoop, asyncio.Queue[Optional[tuple[str, dict[str, Any]]]]]
+        ],
+        item: Optional[tuple[str, dict[str, Any]]],
+    ) -> None:
+        dead: list[
+            tuple[asyncio.AbstractEventLoop, asyncio.Queue[Optional[tuple[str, dict[str, Any]]]]]
+        ] = []
+        for entry in targets:
+            loop, q = entry
+            if loop.is_closed():
+                dead.append(entry)
+                continue
+            try:
+                loop.call_soon_threadsafe(self._push, q, item)
+            except RuntimeError:
+                dead.append(entry)
+        if dead:
+            with self._lock:
+                self._subs.difference_update(dead)
+
     def publish(self, event_type: str, data: dict[str, Any]) -> None:
         with self._lock:
             targets = list(self._subs)
-        for loop, q in targets:
-            if not loop.is_closed():
-                loop.call_soon_threadsafe(self._push, q, (event_type, data))
+        self._deliver(targets, (event_type, data))
 
     def close_all(self) -> None:
         with self._lock:
             targets = list(self._subs)
             self._subs.clear()
-        for loop, q in targets:
-            if not loop.is_closed():
-                loop.call_soon_threadsafe(self._push, q, None)
+        self._deliver(targets, None)
 
 
 class WebRuntime:

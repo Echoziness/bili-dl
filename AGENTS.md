@@ -26,7 +26,7 @@
 | 媒体工具与 LGPL / GPL 许可证边界 | [docs/third-party.md](docs/third-party.md) |
 | 本地凭证安全模型（DPAPI / `0o600`）与漏洞披露 | [SECURITY.md](SECURITY.md) |
 | 面向外部 AI Agent 的精简 `--help` 驱动技能契约 | [skills/bili-dl/SKILL.md](skills/bili-dl/SKILL.md) |
-| 28 项 AST/静态门禁、SDK 契约快照与跨层接缝测试 | [tests/test_architecture_guard.py](tests/test_architecture_guard.py) · [tests/test_seams.py](tests/test_seams.py) |
+| 30 项 AST/静态门禁、SDK 契约快照与跨层接缝测试 | [tests/test_architecture_guard.py](tests/test_architecture_guard.py) · [tests/test_seams.py](tests/test_seams.py) |
 | CI、原子发布、版本脚本、真网探针与便携包构建 | [.github/workflows/ci.yml](.github/workflows/ci.yml) · [.github/workflows/publish.yml](.github/workflows/publish.yml) · [scripts/release.py](scripts/release.py) · [scripts/live_smoke.py](scripts/live_smoke.py) · [packaging/build_windows.py](packaging/build_windows.py) |
 
 ## 架构边界与不变量
@@ -43,7 +43,7 @@
   - **安全与生命周期对称**：全栈强制系统 TLS 校验（无跳过开关），凭证/token/签名 URL 严禁进 `__repr__`、日志、报错或普通产物，仅 `bilibili.com` 及其子域带 Cookie（CDN/封面/字幕/短链走无 Cookie `http.public()`）；一切外部流与内存集合默认有界，开启的线程/订阅/句柄/锁须有对称幂等关闭路径；
   - **顺应框架原生机制**：Starlette 用原生 `exception_handlers` + 纯 ASGI 中间件（禁 `BaseHTTPMiddleware`）；Textual 配色走 `Theme.variables`（禁 `*` 覆写 `scrollbar-size`）；Windows 便携包 MOTW 问题走原生 `bili-dl.exe.config`。
 - **CLI / 退出码契约**：人类消息发 stderr，结构化/管道输出发 stdout（只读查询发单 JSON 对象，任务/登录发 NDJSON 事件流）；无参数或 `tui` / `auth login` 统一经 `cli/context.py::is_interactive_tty()` 拒绝非 TTY 与 `TERM=dumb`（退出码 `2`），云端/无交互登录走无状态两段式 `auth qr-init` + `auth qr-complete`；退出码：`0` 成功/跳过、`1` 失败或 `PARTIAL`、`2` 用法/配置错、`3` 未登录/待确认/过期、`130` 取消。
-- **28 项自动化门禁**：`pyproject.toml` 启用 Ruff `C901 <= 18`（零豁免），[tests/test_architecture_guard.py](tests/test_architecture_guard.py) 强制校验分层导入、通用 `*Service` / `.sign()` / 嵌套 `dict` 返回 / 异常文本别名分支 / `merge_overrides` 后禁读原始全局参数拦截、全量 SDK 签名与 50 个公开 dataclass 字段快照、以及 `web/static/*.js` API 路由/DOM ID 接缝一致性与零 DOM XSS 汇点。
+- **30 项自动化门禁**：`pyproject.toml` 启用 Ruff `C901 <= 18`（零豁免），[tests/test_architecture_guard.py](tests/test_architecture_guard.py) 强制校验分层导入、通用 `*Service` / `.sign()` / 嵌套 `dict` 返回 / 异常文本别名分支 / `merge_overrides` 后禁读原始全局参数 / `conftest` 全量 `platformdirs` 隔离 / Web 禁裸 `bool(body.get(...))` 拦截、全量 SDK 签名与 50 个公开 dataclass 字段快照、以及 `web/static/*.js` API 路由/DOM ID 接缝一致性与零 DOM XSS 汇点。
 
 ## 刻意不做与防倒退边界（勿“好心优化”破坏）
 

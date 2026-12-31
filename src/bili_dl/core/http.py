@@ -222,6 +222,8 @@ class BiliHttpClient:
             raise NetworkError(ErrorCode.NETWORK_ERROR, "代理连接失败，请检查代理配置") from exc
         except httpx.DecodingError as exc:
             raise NetworkError(ErrorCode.BAD_RESPONSE, "B 站响应解压失败") from exc
+        except httpx.RemoteProtocolError as exc:
+            raise NetworkError(ErrorCode.BAD_RESPONSE, "B 站响应协议格式异常") from exc
         except httpx.HTTPError as exc:
             raise NetworkError(ErrorCode.NETWORK_ERROR, generic_msg) from exc
 

@@ -420,21 +420,21 @@ class BiliClient:
         if requires_auth_for_query(scope, result_kind):
             _cred, http, wbi = self._ensure_http(on_event=on_event)
             return http, wbi, ()
-        if self.session_store.load() is not None:
-            try:
+        try:
+            if self.session_store.load() is not None:
                 _cred, http, wbi = self._ensure_http(on_event=on_event)
                 return http, wbi, ()
-            except AuthError as exc:
-                warn = WarningInfo(
-                    code="auth_fallback_anonymous",
-                    message=f"本地登录态不可用（{exc.message}），已自动回退为匿名公开检索",
-                )
-                emit_event(
-                    on_event,
-                    WarningEvent(task_id=task_id, code=warn.code, message=warn.message),
-                )
-                http, wbi = self._ensure_anon_http()
-                return http, wbi, (warn,)
+        except AuthError as exc:
+            warn = WarningInfo(
+                code="auth_fallback_anonymous",
+                message=f"本地登录态不可用（{exc.message}），已自动回退为匿名公开检索",
+            )
+            emit_event(
+                on_event,
+                WarningEvent(task_id=task_id, code=warn.code, message=warn.message),
+            )
+            http, wbi = self._ensure_anon_http()
+            return http, wbi, (warn,)
         http, wbi = self._ensure_anon_http()
         return http, wbi, ()
 
@@ -655,6 +655,12 @@ class BiliClient:
         """Execute any typed single-target request through one unified SDK entry point."""
         if not isinstance(request, _TASK_REQUEST_TYPES):
             raise TypeError(f"Unsupported TaskRequest type: {type(request).__name__}")
+        if cancel is not None and cancel.is_cancelled:
+            return TaskResult(
+                target=target,
+                status=TaskStatus.CANCELLED,
+                error=CancelledError().to_info(),
+            )
         try:
             cred, http, wbi = self._ensure_http(on_event=on_event)
         except BiliError as exc:

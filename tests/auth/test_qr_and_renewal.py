@@ -631,3 +631,130 @@ def test_renewal_preserves_old_session_on_failed_verify_and_handles_edge_guards(
     )
     svc_nc.ensure_session(on_warning=csrf_warnings.append)
     assert any(w.code == "renewal_missing_csrf" for w in csrf_warnings)
+
+
+def test_refresh_protocol_fault_branches_and_revoke_status_codes() -> None:
+    from bili_dl.auth import refresh
+    from bili_dl.core.errors import ErrorCode
+
+    cred = Credential(sessdata="s", bili_jct="j")
+    no_csrf = Credential(sessdata="s")
+
+    # 1) check_requirement validation & fault branches
+    with (
+        BiliHttpClient(
+            transport=httpx.MockTransport(
+                lambda _r: httpx.Response(200, json={"code": 0, "data": {}})
+            )
+        ) as http,
+        pytest.raises(AuthError),
+    ):
+        refresh.check_requirement(http, no_csrf)
+
+    for bad_payload in (
+        {"code": -101, "message": "expired"},
+        {"code": 0, "data": "not-a-dict"},
+        {"code": 0, "data": {"refresh": "yes"}},
+        {"code": 0, "data": {"refresh": True, "timestamp": True}},
+        {"code": 0, "data": {"refresh": True}},
+    ):
+        with (
+            BiliHttpClient(
+                transport=httpx.MockTransport(lambda _r, p=bad_payload: httpx.Response(200, json=p))
+            ) as http,
+            pytest.raises(AuthError) as exc_info,
+        ):
+            refresh.check_requirement(http, cred)
+        assert exc_info.value.code == ErrorCode.AUTH_RENEWAL_FAILED
+
+    with BiliHttpClient(
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(200, json={"code": 0, "data": {"refresh": False}})
+        )
+    ) as http:
+        req = refresh.check_requirement(http, cred)
+        assert req.required is False and req.timestamp is None
+
+    # 2) fetch_refresh_csrf missing or empty #1-name
+    for html in ("<html><body>no div</body></html>", '<div id="1-name">   </div>'):
+        with (
+            BiliHttpClient(
+                transport=httpx.MockTransport(lambda _r, h=html: httpx.Response(200, text=h))
+            ) as http,
+            pytest.raises(AuthError) as exc_info,
+        ):
+            refresh.fetch_refresh_csrf(http, 1700000000000)
+        assert exc_info.value.code == ErrorCode.AUTH_RENEWAL_FAILED
+
+    # 3) refresh_session missing csrf and non-0 / missing-token API failures
+    with (
+        BiliHttpClient(
+            transport=httpx.MockTransport(lambda _r: httpx.Response(200, json={"code": 0}))
+        ) as http,
+        pytest.raises(AuthError),
+    ):
+        refresh.refresh_session(http, no_csrf, "rt", 1700000000000)
+
+    def bad_refresh_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.startswith("/correspond/1/"):
+            return httpx.Response(200, text='<div id="1-name">csrf_tok</div>')
+        return httpx.Response(200, json={"code": 86095, "message": "refresh rejected"})
+
+    with (
+        BiliHttpClient(
+            cookies=cred.to_httpx_cookies(),
+            transport=httpx.MockTransport(bad_refresh_handler),
+        ) as http,
+        pytest.raises(AuthError) as exc_info,
+    ):
+        refresh.refresh_session(http, cred, "rt", 1700000000000)
+    assert exc_info.value.code == ErrorCode.AUTH_RENEWAL_FAILED
+
+    # 4) confirm_refresh missing csrf and non-0 rejection
+    with (
+        BiliHttpClient(
+            transport=httpx.MockTransport(lambda _r: httpx.Response(200, json={"code": 0}))
+        ) as http,
+        pytest.raises(AuthError),
+    ):
+        refresh.confirm_refresh(http, no_csrf, "old_rt")
+
+    with (
+        BiliHttpClient(
+            transport=httpx.MockTransport(
+                lambda _r: httpx.Response(200, json={"code": -400, "message": "bad"})
+            )
+        ) as http,
+        pytest.raises(AuthError) as exc_info,
+    ):
+        refresh.confirm_refresh(http, cred, "old_rt")
+    assert exc_info.value.code == ErrorCode.AUTH_RENEWAL_FAILED
+
+    # 5) revoke_session missing csrf, tolerates 0/-101/2202, rejects unknown codes
+    with (
+        BiliHttpClient(
+            transport=httpx.MockTransport(lambda _r: httpx.Response(200, json={"code": 0}))
+        ) as http,
+        pytest.raises(AuthError) as exc_info,
+    ):
+        refresh.revoke_session(http, no_csrf)
+    assert exc_info.value.code == ErrorCode.AUTH_INVALID_CREDENTIAL
+
+    for ok_code in (0, -101, 2202):
+        with BiliHttpClient(
+            transport=httpx.MockTransport(
+                lambda _r, c=ok_code: httpx.Response(200, json={"code": c})
+            )
+        ) as http:
+            refresh.revoke_session(http, cred)
+
+    with (
+        BiliHttpClient(
+            transport=httpx.MockTransport(
+                lambda _r: httpx.Response(200, json={"code": -500, "message": "fail"})
+            )
+        ) as http,
+        pytest.raises(AuthError) as exc_info,
+    ):
+        refresh.revoke_session(http, cred)
+    assert exc_info.value.code == ErrorCode.AUTH_EXPIRED

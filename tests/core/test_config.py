@@ -162,3 +162,12 @@ def test_config_rejects_non_finite_timeout_and_escapes_del_in_toml(tmp_path: Pat
 
     escaped = _toml_str("a\x7fb")
     assert "\x7f" not in escaped and "\\u007f" in escaped
+
+
+def test_load_config_rejects_non_utf8_bytes_as_config_parse_error(tmp_path: Path) -> None:
+    gbk_cfg = tmp_path / "gbk_config.toml"
+    gbk_cfg.write_bytes('[paths]\noutput_dir = "C:/下载/测试"\n'.encode("gbk"))
+
+    with pytest.raises(ConfigError) as exc_info:
+        load_config(gbk_cfg)
+    assert exc_info.value.code == ErrorCode.CONFIG_PARSE

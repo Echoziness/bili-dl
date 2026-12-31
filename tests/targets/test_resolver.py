@@ -242,3 +242,55 @@ def test_parse_user_input_and_extract_reference_text_multiline_seam() -> None:
     assert PartSelector.parse("5").select_pages(sparse_pages) == (sparse_pages[1],)
     with pytest.raises(PartNotFoundError):
         PartSelector.parse("1").select_pages(sparse_pages)
+
+
+@pytest.mark.parametrize(
+    "evil_subdir",
+    [
+        "正常合集名称",
+        "   \t\r\n   ",
+        "合集\nBV1evil123456",
+        "合集\r\nBV1evil123456\r\nhttps://www.bilibili.com/video/BV1xx411c7mD",
+        "首行\n# @dir: 劫持目录\nBV1evil123456",
+        "\x00\x1f../escape\\..\\evil",
+        "多行   标题\r\n\t带制表符",
+    ],
+)
+def test_batch_manifest_roundtrip_blocks_subdir_newline_target_injection(evil_subdir: str) -> None:
+    from bili_dl.content.search import SearchResult, VideoItem
+    from bili_dl.core.models import ScopeKind, SearchSort, SearchType
+    from bili_dl.targets import BatchManifest, QueryScope, parse_batch_manifest
+
+    orig_targets = ("BV1ra411d7xU", "BV1Got26ZE5K")
+
+    # 1) Direct BatchManifest.to_text() -> parse_batch_manifest() roundtrip
+    rendered = BatchManifest(targets=orig_targets, subdir=evil_subdir).to_text()
+    parsed = parse_batch_manifest(rendered)
+    assert parsed.targets == orig_targets
+    if parsed.subdir is not None:
+        assert "\n" not in parsed.subdir and "\r" not in parsed.subdir
+    if not evil_subdir.strip():
+        assert parsed.subdir is None
+
+    # 2) SearchResult.to_manifest() with adversarial title + multi-line note
+    sr = SearchResult(
+        scope=QueryScope(
+            kind=ScopeKind.COLLECTION,
+            canonical_url="https://space.bilibili.com/1/lists/2?type=season",
+            mid=1,
+            list_id=2,
+        ),
+        result_kind=SearchType.VIDEO,
+        keyword="",
+        sort=SearchSort.DEFAULT,
+        title=evil_subdir,
+        owner_name="UP\nBV1ownerInject",
+        items=(
+            VideoItem(bvid=orig_targets[0], title="视频1\nBV1titleInject"),
+            VideoItem(bvid=orig_targets[1], title="视频2\r\nBV1titleInject2"),
+        ),
+    )
+    sr_parsed = parse_batch_manifest(sr.to_manifest(note="测试备注\nBV1noteInject1"))
+    assert sr_parsed.targets == orig_targets
+    if sr_parsed.subdir is not None:
+        assert "\n" not in sr_parsed.subdir and "\r" not in sr_parsed.subdir

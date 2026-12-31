@@ -76,22 +76,42 @@ class _RetryableStreamError(Exception):
         self.slow_switch = slow_switch
 
 
-def _parse_total_bytes(
+@dataclass(frozen=True)
+class _StreamResponsePlan:
+    """Validated length and write-mode expectations parsed from HTTP 200/206 headers."""
+
+    total_bytes: Optional[int]
+    append_mode: bool
+    expected_chunk_bytes: Optional[int]
+
+
+def _parse_response_plan(
     status_code: int, headers: httpx.Headers, offset: int
-) -> tuple[Optional[int], bool]:
-    """Return ``(total_bytes, append_mode)`` from HTTP 200/206 response headers."""
+) -> _StreamResponsePlan:
+    """Validate HTTP 200/206 response headers and derive expected lengths."""
     if status_code == 206:
         raw_range = headers.get("content-range", "")
         match = _CONTENT_RANGE_RE.match(raw_range.strip())
-        if match and int(match.group(1)) == offset:
+        if match:
+            start = int(match.group(1))
+            end = int(match.group(2))
             total = int(match.group(3)) if match.group(3).isdigit() else None
-            return total, True
+            if start == offset and end >= start and (total is None or end < total):
+                return _StreamResponsePlan(
+                    total_bytes=total,
+                    append_mode=True,
+                    expected_chunk_bytes=end - start + 1,
+                )
         raise _RetryableStreamError("服务端返回的 Content-Range 与续传偏移不一致", reset_file=True)
 
     if status_code == 200:
         raw_len = headers.get("content-length")
         total = int(raw_len) if raw_len and raw_len.isdigit() else None
-        return total, False
+        return _StreamResponsePlan(
+            total_bytes=total,
+            append_mode=False,
+            expected_chunk_bytes=total,
+        )
 
     if status_code == 416 and offset > 0:
         raise _RetryableStreamError("续传偏移超出范围，重置重试", reset_file=True)
@@ -100,6 +120,28 @@ def _parse_total_bytes(
         f"CDN 返回 HTTP {status_code}",
         switch_url=(status_code in {403, 404, 410}),
     )
+
+
+def _verify_stream_completion(
+    *,
+    session_bytes: int,
+    written: int,
+    expected_chunk_bytes: Optional[int],
+    effective_total: Optional[int],
+) -> None:
+    """Verify the completed HTTP response delivered non-empty, untruncated bytes."""
+    if session_bytes <= 0 or written <= 0:
+        raise _RetryableStreamError("CDN 返回空响应体")
+    if expected_chunk_bytes is not None and session_bytes != expected_chunk_bytes:
+        raise _RetryableStreamError(
+            f"分段下载长度异常（本次写入 {session_bytes}/{expected_chunk_bytes} 字节）",
+            reset_file=(session_bytes > expected_chunk_bytes),
+        )
+    if effective_total is not None and written != effective_total:
+        raise _RetryableStreamError(
+            f"流下载长度异常（已写入 {written}/{effective_total} 字节）",
+            reset_file=(written > effective_total),
+        )
 
 
 def _stream_attempt(
@@ -118,7 +160,9 @@ def _stream_attempt(
 
     try:
         with public_http.stream_get(url, headers=headers, timeout=target.timeout) as response:
-            total, append_mode = _parse_total_bytes(response.status_code, response.headers, offset)
+            plan = _parse_response_plan(response.status_code, response.headers, offset)
+            total = plan.total_bytes
+            append_mode = plan.append_mode
             if (
                 append_mode
                 and state.expected_total is not None
@@ -197,13 +241,12 @@ def _stream_attempt(
     except httpx.HTTPError as exc:
         raise _RetryableStreamError(f"流传输中断：{type(exc).__name__}") from exc
 
-    if written <= 0:
-        raise _RetryableStreamError("CDN 返回空响应体")
-    if effective_total is not None and written != effective_total:
-        raise _RetryableStreamError(
-            f"流下载长度异常（已写入 {written}/{effective_total} 字节）",
-            reset_file=(written > effective_total),
-        )
+    _verify_stream_completion(
+        session_bytes=session_bytes,
+        written=written,
+        expected_chunk_bytes=plan.expected_chunk_bytes,
+        effective_total=effective_total,
+    )
     return written, effective_total
 
 

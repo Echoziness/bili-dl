@@ -193,3 +193,13 @@ def test_file_session_store_lock_separates_io_errors_and_body_exceptions(tmp_pat
 
     with store.lock(timeout=0.05):
         pass
+
+
+def test_file_session_store_rejects_non_utf8_bytes_as_auth_error(tmp_path: Path) -> None:
+    store = FileSessionStore(tmp_path / "bad_utf8_session")
+    store.directory.mkdir(parents=True)
+    store.session_path.write_bytes(b"\xff\xfe\x80\x81not-utf8-session")
+
+    with pytest.raises(AuthError) as exc_info:
+        store.load()
+    assert exc_info.value.code == ErrorCode.AUTH_STORE_IO

@@ -348,3 +348,92 @@ def test_bili_client_run_batch_concurrent_preserves_order_and_create_queue(tmp_p
             # Calling shutdown twice is strictly idempotent.
             q.shutdown(wait=True, timeout=2.0)
             q.shutdown(wait=True, timeout=2.0)
+
+
+def test_task_queue_fault_isolation_listener_safety_history_eviction_and_shutdown_reject(
+    tmp_path: Path,
+) -> None:
+    from bili_dl import BiliError, CancelledError
+
+    factory_attempts = 0
+
+    class FaultyExecutor:
+        def run(
+            self,
+            target: str,
+            _request: TaskRequest,
+            *,
+            on_event: Optional[EventSink] = None,
+            cancel: Optional[CancelToken] = None,
+        ) -> TaskResult:
+            del on_event, cancel
+            if target == "BOOM":
+                raise RuntimeError("secret_internal_traceback_token")
+            if target == "BILI":
+                raise BiliError(ErrorCode.NETWORK_ERROR, "网络抖动")
+            if target == "CANCEL":
+                raise CancelledError()
+            return TaskResult(target, TaskStatus.SUCCEEDED)
+
+        def close(self) -> None:
+            return None
+
+    def flaky_factory() -> FaultyExecutor:
+        nonlocal factory_attempts
+        factory_attempts += 1
+        if factory_attempts == 1:
+            raise RuntimeError("factory boom")
+        return FaultyExecutor()
+
+    good_events: list[QueueEvent] = []
+
+    def exploding_listener(_ev: QueueEvent) -> None:
+        raise RuntimeError("listener crash")
+
+    queue = TaskQueue(flaky_factory, max_workers=1, max_history=2)
+    queue.subscribe(exploding_listener)
+    queue.subscribe(good_events.append)
+    req = _cover_req(tmp_path)
+    try:
+        # 1) Factory failure fails task cleanly with INTERNAL_ERROR without killing worker.
+        s_factory = queue.submit(TaskSpec("FIRST", req))
+        assert queue.wait_idle(timeout=3.0)
+        h1 = queue.snapshot().history
+        assert len(h1) == 1 and h1[0].id == s_factory.id
+        assert h1[0].state == JobState.FAILED
+        assert h1[0].error is not None and h1[0].error.code == ErrorCode.INTERNAL_ERROR
+
+        # 2) Uncaught RuntimeError, BiliError, CancelledError, and normal success all recover.
+        s_boom = queue.submit(TaskSpec("BOOM", req))
+        s_bili = queue.submit(TaskSpec("BILI", req))
+        s_cancel = queue.submit(TaskSpec("CANCEL", req))
+        s_ok = queue.submit(TaskSpec("OK", req))
+        assert queue.wait_idle(timeout=3.0)
+
+        # Good listener received all events despite exploding_listener raising on every emit.
+        finished_by_id = {
+            ev.task.id: ev.task
+            for ev in good_events
+            if ev.kind == "task_finished" and ev.task is not None
+        }
+        assert finished_by_id[s_boom.id].state == JobState.FAILED
+        assert finished_by_id[s_boom.id].error is not None
+        assert finished_by_id[s_boom.id].error.code == ErrorCode.INTERNAL_ERROR
+        assert "secret_internal_traceback_token" not in finished_by_id[s_boom.id].error.message
+
+        assert finished_by_id[s_bili.id].state == JobState.FAILED
+        assert finished_by_id[s_bili.id].error is not None
+        assert finished_by_id[s_bili.id].error.code == ErrorCode.NETWORK_ERROR
+
+        assert finished_by_id[s_cancel.id].state == JobState.CANCELLED
+        assert finished_by_id[s_ok.id].state == JobState.SUCCEEDED
+
+        # 3) Bounded max_history=2 keeps only the two newest tasks (newest first).
+        history = queue.snapshot().history
+        assert [item.id for item in history] == [s_ok.id, s_cancel.id]
+    finally:
+        queue.shutdown(wait=True, timeout=2.0)
+
+    # 4) Submitting after shutdown raises RuntimeError.
+    with pytest.raises(RuntimeError):
+        queue.submit(TaskSpec("AFTER_SHUTDOWN", req))

@@ -248,7 +248,7 @@ class FileSessionStore:
             if not path.is_file():
                 return None
             raw = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise AuthError(ErrorCode.AUTH_STORE_IO, "会话文件无法读取或已损坏") from exc
         if not isinstance(raw, dict):
             raise AuthError(ErrorCode.AUTH_STORE_IO, "会话文件格式无效")

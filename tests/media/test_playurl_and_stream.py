@@ -602,3 +602,80 @@ def test_download_stream_reuses_slow_healthy_upos_before_pcdn_when_backup_fails(
     assert seen_hosts[0] == "upos-slow.bilivideo.com"
     assert "upos-broken.bilivideo.com" in seen_hosts
     assert seen_hosts[-1] == "upos-slow.bilivideo.com"
+
+
+def test_download_stream_rejects_empty_or_truncated_206_without_total_and_invalid_range(
+    tmp_path: Path,
+) -> None:
+    # 1) 206 resume without total length (`/*`) returning 0 bytes or fewer bytes than declared
+    #    in Content-Range MUST NOT silently succeed with a truncated partial file.
+    partial_dest = tmp_path / "trunc206.m4s"
+    partial_dest.write_bytes(b"A" * 2048)
+
+    def empty_206_handler(request: httpx.Request) -> httpx.Response:
+        if request.headers.get("range") == "bytes=2048-":
+            return httpx.Response(
+                206,
+                headers={"Content-Range": "bytes 2048-4095/*"},
+                content=b"",
+            )
+        return httpx.Response(502)
+
+    with (
+        BiliHttpClient(transport=httpx.MockTransport(empty_206_handler)) as http,
+        pytest.raises(MediaError),
+    ):
+        stream.download_stream(
+            http,
+            ["https://upos-sz-estgoss.bilivideo.com/v.m4s"],
+            partial_dest,
+        )
+
+    short_dest = tmp_path / "short206.m4s"
+    short_dest.write_bytes(b"A" * 2048)
+
+    def short_206_handler(request: httpx.Request) -> httpx.Response:
+        if request.headers.get("range") == "bytes=2048-":
+            return httpx.Response(
+                206,
+                headers={"Content-Range": "bytes 2048-4095/*"},
+                content=b"B" * 512,  # declared 2048 bytes, only delivered 512
+            )
+        return httpx.Response(502)
+
+    with (
+        BiliHttpClient(transport=httpx.MockTransport(short_206_handler)) as http,
+        pytest.raises(MediaError),
+    ):
+        stream.download_stream(
+            http,
+            ["https://upos-sz-estgoss.bilivideo.com/v.m4s"],
+            short_dest,
+        )
+
+    # 2) Malformed Content-Range with end < start resets partial file and downloads cleanly.
+    payload = b"Z" * 1024
+    bad_range_dest = tmp_path / "badrange.m4s"
+    bad_range_dest.write_bytes(b"stale" * 100)
+    seen_ranges: list[str | None] = []
+
+    def inverted_range_handler(request: httpx.Request) -> httpx.Response:
+        rng = request.headers.get("range")
+        seen_ranges.append(rng)
+        if rng is not None:
+            return httpx.Response(
+                206,
+                headers={"Content-Range": "bytes 500-100/1024"},
+                content=b"",
+            )
+        return httpx.Response(200, headers={"Content-Length": str(len(payload))}, content=payload)
+
+    with BiliHttpClient(transport=httpx.MockTransport(inverted_range_handler)) as http:
+        res = stream.download_stream(
+            http,
+            ["https://upos-sz-estgoss.bilivideo.com/v.m4s"],
+            bad_range_dest,
+        )
+    assert res.bytes_written == len(payload)
+    assert bad_range_dest.read_bytes() == payload
+    assert seen_ranges == ["bytes=500-", None]

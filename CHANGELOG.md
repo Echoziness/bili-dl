@@ -22,12 +22,22 @@ breaking adjustments; `MACRO` (`X.0.0`) releases are reserved for substantial hi
 - **Consistent single-line CLI `--json` output channel (`cli/`)**:
   - Tightened `CliPresenter.error()` to accept typed `ErrorCode` only (default `ErrorCode.USAGE_ERROR`), added `CliPresenter.present_logout_result()`, routed `auth qr-init --json` and `info --json` through `CliPresenter.emit_json()` (single-line JSON everywhere), and rejected `--json` on `bili-dl web` symmetrically with `bili-dl tui`.
   - Added AST architecture guard #28 (`test_cli_commands_do_not_read_raw_global_options_after_merge_overrides`) to prevent CLI commands from reading shadowed raw global flag parameters after `merge_overrides()`.
+- **Red-team TDD test & guard hardening (`tests/`)**:
+  - Expanded AST/static guards from 28 to 30 (`#29` enforcing `tests/conftest.py` isolation of all `platformdirs.user_*_dir` helpers referenced in `core/paths.py`; `#30` forbidding raw `bool(body.get(...))` coercion on Web JSON body flags).
+  - Added real ASGI SSE E2E lifecycle/zero-leak seam (`GET /api/events`), slow-consumer backpressure tests, the first real-client Textual TUI cross-layer seam (`BiliClient + MockTransport`), fault-injection & concurrency tests (`TaskQueue`, `auth/refresh.py`, `WbiSigner`, `BiliHttpClient`), and adversarial path/manifest invariant matrices.
 
 ### Fixed
 
 - Fixed `bili-dl --json auth logout` (leading global `--json`) producing empty stdout because `auth_logout` checked the shadowed local `json_mode` parameter instead of `ctx.json_mode` / `presenter.json_mode`.
 - Fixed `bili-dl --json <cmd> --batch <empty.txt>` exiting 0 with empty stdout by emitting an empty `batch_result` JSON event.
 - Fixed `bili-dl web` startup `OSError` reporting `"config_invalid"` with exit code `2` instead of `"network_error"` with exit code `1`.
+- Fixed non-UTF-8 `session.json` and `config.toml` files raising raw `UnicodeDecodeError` instead of display-safe `AuthError(AUTH_STORE_IO)` / `ConfigError(CONFIG_PARSE)`.
+- Fixed corrupt `session.json` crashing public anonymous `BiliClient.search()` before the `auth_fallback_anonymous` downgrade path could run.
+- Fixed `media/stream.py` accepting empty or truncated HTTP `206` responses when total size is wildcard (`/*`) and added strict `Content-Range` bounds validation (`end >= start` and `end < total`).
+- Fixed `BiliClient.run()` not short-circuiting a pre-cancelled `CancelToken` before session validation/network calls, aligning behavior with `run_batch()`.
+- Fixed `web/runtime.py::EventBus` TOCTOU race when an SSE event loop closes mid-broadcast, pruning closed loops without interrupting delivery to healthy subscribers.
+- Fixed `web/app.py` silently coercing non-boolean JSON flags (e.g. `"false"` → `True`) via strict `_opt_bool()` validation (HTTP 400 `usage_error`), and preserved explicit `subdir` on multi-line `text` batch requests without a `# @dir:` header.
+- Fixed `core/http.py` classifying `httpx.RemoteProtocolError` (e.g. malformed redirect `Location` headers) as `ErrorCode.NETWORK_ERROR` instead of `ErrorCode.BAD_RESPONSE`.
 
 ## [2.1.0] - 2026-12-30
 

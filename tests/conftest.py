@@ -29,6 +29,7 @@ def isolate_host_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) ->
     xdg_download = host_root / "downloads"
     videos = host_root / "videos"
     music = host_root / "music"
+    documents = host_root / "documents"
 
     monkeypatch.setenv("APPDATA", str(appdata))
     monkeypatch.setenv("LOCALAPPDATA", str(local_appdata))
@@ -54,4 +55,5 @@ def isolate_host_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) ->
     )
     monkeypatch.setattr(platformdirs, "user_videos_dir", lambda *_a, **_kw: str(videos))
     monkeypatch.setattr(platformdirs, "user_music_dir", lambda *_a, **_kw: str(music))
+    monkeypatch.setattr(platformdirs, "user_documents_dir", lambda *_a, **_kw: str(documents))
     monkeypatch.setattr(platformdirs, "user_downloads_dir", lambda *_a, **_kw: str(xdg_download))

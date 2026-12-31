@@ -766,3 +766,222 @@ def test_seam_cli_real_client_search_save_batch_cover_and_digest_stdout(
     assert payload["video"]["bvid"] == BV1
     assert "warnings" not in payload
     assert payload["comments"]["status"] == "rate_limited"
+
+
+# ── Seam 10: Real ASGI SSE Stream (/api/events) -> TaskQueue -> Clean Shutdown ──
+
+
+def test_seam_web_sse_real_asgi_stream_lifecycle_and_zero_leak(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    from typing import Any
+
+    import bili_dl.web.app as web_app_mod
+    from bili_dl.web.security import SESSION_COOKIE_NAME
+
+    monkeypatch.setattr(web_app_mod, "_SSE_KEEPALIVE_SECONDS", 0.02)
+
+    cfg = AppConfig(paths=PathsConfig(output_dir=tmp_path / "out", audio_dir=tmp_path / "audio"))
+    sec = SecurityManager.for_bind("127.0.0.1")
+    app = create_app(
+        config=cfg,
+        config_path=tmp_path / "config.toml",
+        security=sec,
+        client_factory=lambda: _make_client(tmp_path),
+    )
+    sid = sec.issue_session()
+
+    async def scenario() -> None:
+        raw_chunks: list[bytes] = []
+        parsed_events: list[tuple[str, dict[str, Any]]] = []
+        got_snapshot = asyncio.Event()
+        got_keepalive = asyncio.Event()
+        got_finished = asyncio.Event()
+        buf = ""
+        response_status: list[int] = []
+        response_headers: dict[str, str] = {}
+
+        async def receive() -> dict[str, Any]:
+            await asyncio.sleep(30.0)
+            return {"type": "http.disconnect"}
+
+        async def send(message: dict[str, Any]) -> None:
+            nonlocal buf
+            if message["type"] == "http.response.start":
+                response_status.append(int(message["status"]))
+                for k, v in message.get("headers", []):
+                    response_headers[k.decode("latin1").lower()] = v.decode("latin1")
+                return
+            if message["type"] != "http.response.body":
+                return
+            body = bytes(message.get("body", b""))
+            if not body:
+                return
+            raw_chunks.append(body)
+            buf += body.decode("utf-8")
+            while "\n\n" in buf:
+                frame, buf = buf.split("\n\n", 1)
+                if frame.startswith(": keepalive"):
+                    got_keepalive.set()
+                    continue
+                ev_type = ""
+                ev_data = ""
+                for line in frame.splitlines():
+                    if line.startswith("event: "):
+                        ev_type = line[7:].strip()
+                    elif line.startswith("data: "):
+                        ev_data = line[6:].strip()
+                if ev_type and ev_data:
+                    parsed_events.append((ev_type, json.loads(ev_data)))
+                    if ev_type == "snapshot":
+                        got_snapshot.set()
+                    elif ev_type == "task_finished":
+                        got_finished.set()
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/api/events",
+            "raw_path": b"/api/events",
+            "query_string": b"",
+            "headers": [
+                (b"host", b"127.0.0.1"),
+                (b"cookie", f"{SESSION_COOKIE_NAME}={sid}".encode("ascii")),
+            ],
+            "client": ("127.0.0.1", 50000),
+            "server": ("127.0.0.1", 80),
+        }
+
+        sse_task = asyncio.create_task(app(scope, receive, send))
+        try:
+            await asyncio.wait_for(got_snapshot.wait(), timeout=3.0)
+            await asyncio.wait_for(got_keepalive.wait(), timeout=3.0)
+            assert response_status == [200]
+            assert "text/event-stream" in response_headers.get("content-type", "")
+            assert len(app.state.runtime.bus._subs) == 1
+
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://127.0.0.1",
+                cookies={SESSION_COOKIE_NAME: sid},
+            ) as ac:
+                resp = await ac.post(
+                    "/api/tasks/run",
+                    json={"action": "cover", "target": BV1},
+                    headers={"Origin": "http://127.0.0.1"},
+                )
+                assert resp.status_code == 202
+
+            await asyncio.wait_for(got_finished.wait(), timeout=5.0)
+        finally:
+            app.state.runtime.shutdown()
+
+        await asyncio.wait_for(sse_task, timeout=3.0)
+        assert len(app.state.runtime.bus._subs) == 0
+
+        event_names = [name for name, _ in parsed_events]
+        assert event_names[0] == "snapshot"
+        assert "task_queued" in event_names
+        assert "task_started" in event_names
+        assert "sdk_event" in event_names
+        assert "task_finished" in event_names
+        assert event_names.index("task_queued") < event_names.index("task_started")
+        assert event_names.index("task_started") < event_names.index("task_finished")
+        finished_payload = next(data for name, data in parsed_events if name == "task_finished")
+        assert finished_payload["status"] == "succeeded"
+        assert len(list((tmp_path / "out").glob(f"*{BV1}*.jpg"))) == 1
+
+    asyncio.run(scenario())
+
+
+# ── Seam 11: Real Textual Headless TUI -> Real BiliClient + MockTransport ──
+
+
+def test_seam_tui_real_client_inspect_cover_and_digest_buckets(tmp_path: Path) -> None:
+    import asyncio
+    from typing import Any
+
+    from textual.widgets import Button, Input
+
+    from bili_dl.tui import BiliTuiApp
+    from bili_dl.tui.widgets import PillGroup
+
+    vdir = tmp_path / "bili_videos"
+    adir = tmp_path / "bili_audio"
+    ddir = tmp_path / "bili_docs"
+    cfg = AppConfig(paths=PathsConfig(output_dir=vdir, audio_dir=adir, doc_dir=ddir))
+    store = MemorySessionStore(
+        SessionSnapshot(
+            credential=Credential(sessdata="s", bili_jct="j", dedeuserid="1"),
+            renewal=None,
+        )
+    )
+    transport = _make_seam_transport()
+
+    def _real_factory() -> BiliClient:
+        return BiliClient(
+            config=cfg,
+            session_store=store,
+            proxy="",
+            transport=transport,
+            page_delay=0.0,
+        )
+
+    async def _wait_until(pilot: Any, predicate: Any, *, timeout: float = 5.0) -> None:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while not predicate():
+            if loop.time() >= deadline:
+                raise AssertionError("Timed out waiting for real-client TUI condition")
+            await pilot.pause(0.02)
+
+    async def scenario() -> None:
+        app = BiliTuiApp(
+            config=cfg,
+            config_path=tmp_path / "config.toml",
+            client_factory=_real_factory,
+        )
+        async with app.run_test(size=(100, 32)) as pilot:
+            await pilot.pause()
+            # Paste noisy mobile share text with b23.tv short link -> redirect -> inspect + WBI subtitle probe
+            app.query_one("#stage-input", Input).value = "【手机分享推荐】 https://b23.tv/abc123"
+            await pilot.press("enter")
+
+            await _wait_until(
+                pilot,
+                lambda: (
+                    not app._busy
+                    and app.query_one("#main-stage").has_content
+                    and app.focused is app.query_one("#btn-act-video", Button)
+                ),
+            )
+            assert app.query_one("#btn-act-subtitle", Button).disabled is False
+
+            # Download cover -> lands in video bucket (bili_videos)
+            await pilot.press("c")
+            await _wait_until(
+                pilot,
+                lambda: not app._busy and len(list(vdir.glob(f"*{BV1}*.jpg"))) == 1,
+            )
+
+            # Generate JSON brief digest -> lands in doc bucket (bili_docs) without schema pollution
+            app.query_one("#opt-digest-depth", PillGroup).value = "brief"
+            app.query_one("#opt-digest-format", PillGroup).value = "json"
+            await pilot.pause()
+            await pilot.press("d")
+            await _wait_until(
+                pilot,
+                lambda: not app._busy and len(list(ddir.glob(f"*{BV1}*.json"))) == 1,
+            )
+
+            exported = json.loads(next(ddir.glob(f"*{BV1}*.json")).read_text(encoding="utf-8"))
+            assert exported["video"]["bvid"] == BV1
+            assert "warnings" not in exported
+            assert exported["comments"]["status"] == "rate_limited"
+            assert not list(vdir.glob("*.json"))
+
+    asyncio.run(scenario())

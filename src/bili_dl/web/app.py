@@ -131,6 +131,15 @@ def _opt_str(body: dict[str, Any], key: str) -> Optional[str]:
     return val.strip() or None
 
 
+def _opt_bool(body: dict[str, Any], key: str, *, default: bool = False) -> bool:
+    val = body.get(key)
+    if val is None:
+        return default
+    if not isinstance(val, bool):
+        raise UsageError(f"参数 {key} 必须是布尔值。")
+    return val
+
+
 def _opt_enum(body: dict[str, Any], key: str, cls: type[_EnumT], default: _EnumT) -> _EnumT:
     raw = _opt_str(body, key)
     if raw is None:
@@ -252,7 +261,7 @@ def _build_request(
     if action == "subtitle":
         return defaults.subtitle(
             output_dir=out_dir,
-            all_tracks=bool(body.get("all_tracks", False)),
+            all_tracks=_opt_bool(body, "all_tracks", default=False),
             conflict=conflict,
             parts=parts,
             subdir=subdir,
@@ -266,7 +275,7 @@ def _build_request(
             sort=_opt_enum(body, "sort", CommentSort, cfg.comments.sort),
             limit=(None if raw_limit == 0 else raw_limit),
             conflict=conflict,
-            with_replies=bool(body.get("with_replies", False)),
+            with_replies=_opt_bool(body, "with_replies", default=False),
             subdir=subdir,
         )
     raise UsageError("不支持的任务类型。")
@@ -535,8 +544,8 @@ def _enqueue_task(
     if raw_text:
         manifest = parse_batch_manifest(raw_text)
         targets = list(manifest.targets)
-        if not bool(body.get("flat", False)):
-            subdir = manifest.subdir
+        if not _opt_bool(body, "flat", default=False):
+            subdir = manifest.subdir or _opt_str(body, "subdir")
     else:
         targets = [single] if single else []
         subdir = _opt_str(body, "subdir")
@@ -778,7 +787,7 @@ async def _post_cancel(request: Request) -> Response:
     res = ctx.runtime.cancel_tasks(
         task_id=_opt_str(body, "task_id"),
         group_id=_opt_str(body, "group_id"),
-        cancel_all=bool(body.get("all", False)),
+        cancel_all=_opt_bool(body, "all", default=False),
     )
     return JSONResponse({**res, "queue": ctx.runtime.queue.snapshot().to_dict()})
 
