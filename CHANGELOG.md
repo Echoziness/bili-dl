@@ -38,6 +38,7 @@ breaking adjustments; `MACRO` (`X.0.0`) releases are reserved for substantial hi
 - Fixed `web/runtime.py::EventBus` TOCTOU race when an SSE event loop closes mid-broadcast, pruning closed loops without interrupting delivery to healthy subscribers.
 - Fixed `web/app.py` silently coercing non-boolean JSON flags (e.g. `"false"` → `True`) via strict `_opt_bool()` validation (HTTP 400 `usage_error`), and preserved explicit `subdir` on multi-line `text` batch requests without a `# @dir:` header.
 - Fixed `core/http.py` classifying `httpx.RemoteProtocolError` (e.g. malformed redirect `Location` headers) as `ErrorCode.NETWORK_ERROR` instead of `ErrorCode.BAD_RESPONSE`.
+- Fixed `core/queue.py::TaskQueue` event-ordering race where fast worker threads could emit `task_started` before the submitting thread emitted `task_queued`, by enqueuing lifecycle events under the queue condition lock and draining listeners through a serialized lock-free outbox.
 
 ## [2.1.0] - 2026-12-30
 

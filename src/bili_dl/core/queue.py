@@ -285,8 +285,7 @@ class _PopOutcome:
     """Structured result of popping the next unit of work on a worker thread."""
 
     job: Optional[_Job] = None
-    started: Optional[TaskSnapshot] = None
-    pre_cancelled: Optional[TaskSnapshot] = None
+    pre_cancelled: bool = False
     generation: int = 0
     executor: Optional[TaskExecutor] = None
 
@@ -319,6 +318,8 @@ class TaskQueue:
         self._running: dict[str, _Job] = {}
         self._history: deque[TaskSnapshot] = deque(maxlen=max_history)
         self._listeners: list[QueueListener] = []
+        self._event_outbox: deque[QueueEvent] = deque()
+        self._draining = False
         self._workers: list[threading.Thread] = []
         self._shutdown = False
         self._executor_generation = 0
@@ -351,12 +352,33 @@ class TaskQueue:
         with self._cond:
             self._listeners = [item for item in self._listeners if item is not listener]
 
-    def _emit(self, event: QueueEvent) -> None:
+    def _enqueue_event_locked(self, event: QueueEvent) -> None:
+        """Append *event* under ``self._cond`` to preserve strict causal state-transition order."""
+        self._event_outbox.append(event)
+
+    def _drain_events(self) -> None:
+        """Serialize listener delivery outside ``self._cond`` (deadlock-free, re-entrant safe)."""
         with self._cond:
-            listeners = list(self._listeners)
-        for listener in listeners:
-            with contextlib.suppress(Exception):
-                listener(event)
+            if self._draining:
+                return
+            self._draining = True
+        try:
+            while True:
+                with self._cond:
+                    if not self._event_outbox:
+                        self._draining = False
+                        self._cond.notify_all()
+                        return
+                    event = self._event_outbox.popleft()
+                    listeners = list(self._listeners)
+                for listener in listeners:
+                    with contextlib.suppress(Exception):
+                        listener(event)
+        except BaseException:
+            with self._cond:
+                self._draining = False
+                self._cond.notify_all()
+            raise
 
     def _ensure_workers_locked(self) -> None:
         self._workers = [w for w in self._workers if w.is_alive()]
@@ -390,6 +412,7 @@ class TaskQueue:
         self._running.pop(job.id, None)
         if self._max_history > 0:
             self._history.appendleft(snap)
+        self._enqueue_event_locked(QueueEvent(kind="task_finished", task=snap))
         self._cond.notify_all()
         return snap
 
@@ -429,12 +452,13 @@ class TaskQueue:
                     label=spec.resolved_label,
                 )
                 self._pending.append(job)
-                created.append(job.snapshot())
+                snap = job.snapshot()
+                created.append(snap)
+                self._enqueue_event_locked(QueueEvent(kind="task_queued", task=snap))
             self._ensure_workers_locked()
             self._cond.notify_all()
 
-        for snap in created:
-            self._emit(QueueEvent(kind="task_queued", task=snap))
+        self._drain_events()
         return tuple(created)
 
     def snapshot(self) -> QueueSnapshot:
@@ -485,20 +509,26 @@ class TaskQueue:
 
         for token in cancelled_tokens:
             token.cancel()
-        for snap in finished_snaps:
-            self._emit(QueueEvent(kind="task_finished", task=snap))
+        if finished_snaps:
+            self._drain_events()
         return len(cancelled_tokens) + len(finished_snaps)
 
     def clear_history(self) -> None:
         with self._cond:
             self._history.clear()
-        self._emit(QueueEvent(kind="queue_changed"))
+            self._enqueue_event_locked(QueueEvent(kind="queue_changed"))
+        self._drain_events()
 
     def wait_idle(self, timeout: Optional[float] = None) -> bool:
-        """Block until no tasks are queued or running; returns False on timeout."""
+        """Block until no tasks are queued/running and all events have drained."""
         with self._cond:
             return self._cond.wait_for(
-                lambda: not self._pending and not self._running,
+                lambda: (
+                    not self._pending
+                    and not self._running
+                    and not self._event_outbox
+                    and not self._draining
+                ),
                 timeout=timeout,
             )
 
@@ -536,31 +566,30 @@ class TaskQueue:
                     job.warnings.append(WarningInfo(code=bound.code, message=bound.message))
             elif isinstance(bound, ArtifactEvent):
                 job.artifacts.append(bound.artifact)
-            return bound, job.snapshot()
+            snap = job.snapshot()
+            self._enqueue_event_locked(QueueEvent(kind="task_updated", task=snap, sdk_event=bound))
+            return bound, snap
 
-    def _short_circuit_group_auth_error(
-        self, group_id: Optional[str], error: ErrorInfo
-    ) -> list[TaskSnapshot]:
+    def _short_circuit_group_auth_error(self, group_id: Optional[str], error: ErrorInfo) -> bool:
         if group_id is None or error.code not in _AUTH_SHORT_CIRCUIT_CODES:
-            return []
-        failed_snaps: list[TaskSnapshot] = []
+            return False
+        short_circuited = False
         with self._cond:
             remaining: deque[_Job] = deque()
             for pending in self._pending:
                 if pending.group_id == group_id:
-                    failed_snaps.append(
-                        self._finalize_job_locked(pending, JobState.FAILED, error=error)
-                    )
+                    self._finalize_job_locked(pending, JobState.FAILED, error=error)
+                    short_circuited = True
                 else:
                     remaining.append(pending)
             self._pending = remaining
-        return failed_snaps
+        return short_circuited
 
     def _execute_job(self, executor: TaskExecutor, job: _Job) -> TaskSnapshot:
         def on_event(event: Event) -> None:
-            bound, snap = self._apply_sdk_event(job, event)
+            _, snap = self._apply_sdk_event(job, event)
             if snap is not None:
-                self._emit(QueueEvent(kind="task_updated", task=snap, sdk_event=bound))
+                self._drain_events()
 
         artifacts: Optional[list[Artifact]] = None
         warnings: Optional[list[WarningInfo]] = None
@@ -608,20 +637,18 @@ class TaskQueue:
             job = self._pending.popleft()
             gen = self._executor_generation
             if self._shutdown or job.cancel.is_cancelled:
-                snap = self._finalize_job_locked(
-                    job, JobState.CANCELLED, error=CancelledError().to_info()
-                )
+                self._finalize_job_locked(job, JobState.CANCELLED, error=CancelledError().to_info())
                 return _PopOutcome(
-                    pre_cancelled=snap,
+                    pre_cancelled=True,
                     generation=gen,
                     executor=executor,
                 )
 
             job.state, job.stage = JobState.RUNNING, "starting"
             self._running[job.id] = job
+            self._enqueue_event_locked(QueueEvent(kind="task_started", task=job.snapshot()))
             return _PopOutcome(
                 job=job,
-                started=job.snapshot(),
                 generation=gen,
                 executor=executor,
             )
@@ -633,14 +660,14 @@ class TaskQueue:
             while True:
                 popped = self._pop_next_job(executor)
                 executor = popped.executor
-                if popped.pre_cancelled is not None:
-                    self._emit(QueueEvent(kind="task_finished", task=popped.pre_cancelled))
+                if popped.pre_cancelled:
+                    self._drain_events()
                     continue
-                if popped.job is None or popped.started is None:
+                if popped.job is None:
                     break
-                job, started, gen = popped.job, popped.started, popped.generation
+                job, gen = popped.job, popped.generation
 
-                self._emit(QueueEvent(kind="task_started", task=started))
+                self._drain_events()
 
                 if executor is None or executor_gen != gen:
                     self._close_executor(executor)
@@ -649,22 +676,21 @@ class TaskQueue:
                     except Exception:
                         executor = None
                         with self._cond:
-                            failed = self._finalize_job_locked(
+                            self._finalize_job_locked(
                                 job,
                                 JobState.FAILED,
                                 error=ErrorInfo(
                                     code=ErrorCode.INTERNAL_ERROR, message="无法初始化任务执行器"
                                 ),
                             )
-                        self._emit(QueueEvent(kind="task_finished", task=failed))
+                        self._drain_events()
                         continue
 
                 finished = self._execute_job(executor, job)
-                self._emit(QueueEvent(kind="task_finished", task=finished))
-                if finished.error is not None:
-                    for short_snap in self._short_circuit_group_auth_error(
-                        finished.group_id, finished.error
-                    ):
-                        self._emit(QueueEvent(kind="task_finished", task=short_snap))
+                self._drain_events()
+                if finished.error is not None and self._short_circuit_group_auth_error(
+                    finished.group_id, finished.error
+                ):
+                    self._drain_events()
         finally:
             self._close_executor(executor)

@@ -437,3 +437,59 @@ def test_task_queue_fault_isolation_listener_safety_history_eviction_and_shutdow
     # 4) Submitting after shutdown raises RuntimeError.
     with pytest.raises(RuntimeError):
         queue.submit(TaskSpec("AFTER_SHUTDOWN", req))
+
+
+def test_task_queue_strict_causal_event_order_and_reentrant_listener(tmp_path: Path) -> None:
+    """Lifecycle events must strictly follow queued -> started -> updated -> finished per task."""
+
+    class FastExecutor:
+        def run(
+            self,
+            target: str,
+            _request: TaskRequest,
+            *,
+            on_event: Optional[EventSink] = None,
+            cancel: Optional[CancelToken] = None,
+        ) -> TaskResult:
+            del cancel
+            if on_event is not None:
+                on_event(StageEvent("raw", "downloading", target))
+            return TaskResult(target, TaskStatus.SUCCEEDED)
+
+        def close(self) -> None:
+            return None
+
+    per_task: dict[str, list[str]] = {}
+    queue_changed_count = 0
+    queue = TaskQueue(FastExecutor, max_workers=2)
+
+    def listener(ev: QueueEvent) -> None:
+        nonlocal queue_changed_count
+        # Re-entrant queue.snapshot() inside a listener must never deadlock.
+        _ = queue.snapshot()
+        if ev.kind == "queue_changed":
+            queue_changed_count += 1
+            return
+        if ev.task is not None:
+            per_task.setdefault(ev.task.id, []).append(ev.kind)
+            # Re-entrant clear_history() on terminal event must queue cleanly without deadlock.
+            if ev.kind == "task_finished" and ev.task.target == "BV-0":
+                queue.clear_history()
+
+    queue.subscribe(listener)
+    req = _cover_req(tmp_path)
+    try:
+        # Both batch submit_many() and individual submit() bursts must emit strict causal order.
+        snaps = list(queue.submit_many([TaskSpec(f"BV-{i}", req) for i in range(30)]))
+        snaps.extend(queue.submit(TaskSpec(f"BV-single-{i}", req)) for i in range(30))
+        assert queue.wait_idle(timeout=5.0)
+        for snap in snaps:
+            assert per_task.get(snap.id) == [
+                "task_queued",
+                "task_started",
+                "task_updated",
+                "task_finished",
+            ], f"Out-of-order lifecycle for {snap.target}: {per_task.get(snap.id)}"
+        assert queue_changed_count == 1
+    finally:
+        queue.shutdown(wait=True, timeout=2.0)
